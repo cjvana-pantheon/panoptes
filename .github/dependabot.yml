@@ -49,7 +49,9 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: docker
-    directory: /
+    directories:
+      - /
+      - /sensor/ebpf
     target-branch: nightly
     schedule:
       interval: weekly

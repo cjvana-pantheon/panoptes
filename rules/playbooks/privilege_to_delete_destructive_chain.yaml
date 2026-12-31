@@ -1,0 +1,15 @@
+key: privilege_to_delete_destructive_chain
+version: 1
+title: Privilege elevation to destructive delete review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Identify all deleted records, resources, or accounts and verify point-in-time backup and recovery availability immediately.
+      - Suspend the acting account or token and revoke the elevated privileges pending incident confirmation.
+      - Audit preceding sign-in and IAM change telemetry to determine whether the actor account was compromised.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

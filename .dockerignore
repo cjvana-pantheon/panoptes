@@ -43,6 +43,7 @@
 !packages/*/package.json
 !packages/*/tsconfig.json
 !packages/*/src/**/*.ts
+!packages/core/src/behavioral-model-weights.json
 !packages/db/migrations/*.sql
 !rules/detections/*.yaml
 !rules/opengrep/*.yaml

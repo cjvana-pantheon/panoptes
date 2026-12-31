@@ -611,6 +611,194 @@ describe('ci_gate capabilities', () => {
       );
     }));
 
+  describe('binds an audit to the commit it reviewed', () => {
+    const HEAD_1 = '1'.repeat(40);
+    const HEAD_2 = '2'.repeat(40);
+    const HASH_1 = 'a1'.repeat(32);
+    const HASH_2 = 'b2'.repeat(32);
+    const pullRequest = {
+      repo: 'acme/app',
+      branch: 'feat/auth',
+      base_branch: 'main',
+      pr_number: 42,
+      changed_files: ['src/auth/login.ts'],
+    };
+
+    async function openGate(db: Sql) {
+      const { admin, runToken } = await setupActors(db);
+      await invoke(ctxFor(db, admin, NOW), 'ci_gate.policy_set', {
+        repo: 'acme/app',
+        llm_audit_mode: 'risk_triggered',
+        llm_audit_per_pr_budget_micros: 100_000,
+        llm_audit_monthly_budget_micros: 5_000_000,
+      });
+      await enableModels(db, admin, { monthly: 5_000_000, daily: 5_000_000 });
+      return async (input: Record<string, unknown>) =>
+        ciGateAuditRequest.output.parse(
+          await invoke(ctxFor(db, runToken, NOW), 'ci_gate.audit_request', {
+            ...pullRequest,
+            ...input,
+          })
+        );
+    }
+
+    /** Finishes a run the way the scanner does: it records the commit it really checked out. */
+    async function finish(db: Sql, runId: string | null, commit: string) {
+      await db`
+        update deep_audit_runs set state = 'done', commit = ${commit}, finished_at = ${NOW}
+        where id = ${runId}::uuid`;
+      await db`update scan_jobs set state = 'done', finished_at = ${NOW}`;
+    }
+
+    it('queues a run of its own for a new push while the last commit is still under review', () =>
+      withRuntimeTestDb(async (db) => {
+        const request = await openGate(db);
+        const first = await request({ head_sha: HEAD_1, diff_hash: HASH_1 });
+        const second = await request({ head_sha: HEAD_2, diff_hash: HASH_2 });
+
+        expect(first.action).toBe('queued');
+        expect(second.action).toBe('queued');
+        expect(second.run_id).not.toBe(first.run_id);
+
+        // Every run has a live job of its own, and that job names the commit to review.
+        const jobs = await db<{ run_id: string; head_sha: string }[]>`
+          select payload ->> 'run_id' as run_id, payload ->> 'head_sha' as head_sha
+          from scan_jobs where state = 'queued' order by payload ->> 'head_sha'`;
+        expect([...jobs]).toEqual([
+          { run_id: first.run_id, head_sha: HEAD_1 },
+          { run_id: second.run_id, head_sha: HEAD_2 },
+        ]);
+
+        // The same commit still shares one run.
+        expect(await request({ head_sha: HEAD_2, diff_hash: HASH_2 })).toMatchObject({
+          action: 'in_progress',
+          run_id: second.run_id,
+        });
+        expect(await db`select id from scan_jobs`).toHaveLength(2);
+      }));
+
+    it('does not share a live run on the strength of the claimed diff hash', () =>
+      withRuntimeTestDb(async (db) => {
+        const request = await openGate(db);
+        const first = await request({ head_sha: HEAD_1, diff_hash: HASH_1 });
+        const second = await request({ head_sha: HEAD_2, diff_hash: HASH_1 });
+        expect(second).toMatchObject({ action: 'queued' });
+        expect(second.run_id).not.toBe(first.run_id);
+      }));
+
+    it('does not share a live run that compares the commit with another base branch', () =>
+      withRuntimeTestDb(async (db) => {
+        const request = await openGate(db);
+        const first = await request({ head_sha: HEAD_1, base_branch: 'feat/stacked' });
+        const second = await request({ head_sha: HEAD_1 });
+        expect(second).toMatchObject({ action: 'queued' });
+        expect(second.run_id).not.toBe(first.run_id);
+        expect(await db`select id from scan_jobs where state = 'queued'`).toHaveLength(2);
+      }));
+
+    it('serves a cached verdict at no cost for the commit the scanner reviewed', () =>
+      withRuntimeTestDb(async (db) => {
+        const request = await openGate(db);
+        const run = await request({ head_sha: HEAD_1, diff_hash: HASH_1 });
+        await finish(db, run.run_id, HEAD_1);
+        expect(await request({ head_sha: HEAD_1, diff_hash: HASH_1 })).toMatchObject({
+          action: 'cached',
+          run_id: run.run_id,
+          spent_micros: 0,
+        });
+      }));
+
+    it('does not serve a cached verdict when the scanner reviewed another commit', () =>
+      withRuntimeTestDb(async (db) => {
+        const request = await openGate(db);
+        const run = await request({ head_sha: HEAD_1, diff_hash: HASH_1 });
+        await finish(db, run.run_id, HEAD_2);
+        expect(await request({ head_sha: HEAD_1, diff_hash: HASH_1 })).toMatchObject({
+          action: 'queued',
+        });
+        await db`update deep_audit_runs set state = 'failed' where state = 'queued'`;
+        await db`update scan_jobs set state = 'done', finished_at = ${NOW}`;
+        // A caller that names no commit gets no verdict of a run that reviewed the wrong one.
+        expect(await request({ diff_hash: HASH_1 })).toMatchObject({ action: 'queued' });
+      }));
+
+    it('audits a commit again when the branch is moved back to it', () =>
+      withRuntimeTestDb(async (db) => {
+        const request = await openGate(db);
+        const first = await request({ head_sha: HEAD_1, diff_hash: HASH_1 });
+        await request({ head_sha: HEAD_2, diff_hash: HASH_2 });
+        // The scanner found the second commit when it came to review the first, and stopped.
+        await finish(db, first.run_id, HEAD_2);
+        await db`update deep_audit_runs set state = 'failed' where id = ${first.run_id}::uuid`;
+
+        const again = await request({ head_sha: HEAD_1, diff_hash: HASH_1 });
+        expect(again).toMatchObject({ action: 'queued', verdict: 'pending' });
+        expect(again.run_id).not.toBe(first.run_id);
+      }));
+
+    it('does not serve a cached verdict of a review against another base branch', () =>
+      withRuntimeTestDb(async (db) => {
+        const request = await openGate(db);
+        const run = await request({
+          head_sha: HEAD_1,
+          diff_hash: HASH_1,
+          base_branch: 'feat/stacked',
+        });
+        await finish(db, run.run_id, HEAD_1);
+        expect(await request({ head_sha: HEAD_1, diff_hash: HASH_1 })).toMatchObject({
+          action: 'queued',
+        });
+      }));
+
+    it('lets a burst of pushes reserve the budget of one run, not of every queued one', () =>
+      withRuntimeTestDb(async (db) => {
+        const request = await openGate(db);
+        // Room for two and a half runs of 100,000.
+        await db`update ci_gate_policies set llm_audit_monthly_budget_micros = 250000`;
+        const head = (n: number) => String(n).repeat(40);
+        const runs = [];
+        for (const n of [1, 2, 3, 4, 5]) runs.push(await request({ head_sha: head(n) }));
+        expect(runs.map((run) => [run.action, run.budget_micros])).toEqual(
+          runs.map(() => ['queued', 100_000])
+        );
+
+        // Another pull request sees one reservation for that branch, not five.
+        const other = { branch: 'feat/other', pr_number: 43, head_sha: head(6) };
+        expect(await request(other)).toMatchObject({ action: 'queued', budget_micros: 100_000 });
+
+        // A run the scanner has started can spend, so it counts beside the queued ones.
+        await db`update deep_audit_runs set state = 'running' where id = ${runs[0]!.run_id}::uuid`;
+        expect(await request({ head_sha: head(7) })).toMatchObject({
+          action: 'queued',
+          budget_micros: 50_000,
+        });
+      }));
+
+    it('counts every queued run that reviews the same commit', () =>
+      withRuntimeTestDb(async (db) => {
+        const request = await openGate(db);
+        await db`update ci_gate_policies set llm_audit_monthly_budget_micros = 150000`;
+        await request({ head_sha: HEAD_1, base_branch: 'feat/stacked' });
+        // Both reviews of the tip will run, so the second gets what the first leaves.
+        expect(await request({ head_sha: HEAD_1 })).toMatchObject({ budget_micros: 50_000 });
+      }));
+
+    it('reports the reviewed commit in ci_gate.audit_status', () =>
+      withRuntimeTestDb(async (db) => {
+        const { runToken } = await setupActors(db);
+        const [run] = await db<{ id: string }[]>`
+          insert into deep_audit_runs (
+            repo, branch, commit, mode, budget_micros, state, skill_commit, skill_version
+          )
+          values ('acme/app', 'feat/auth', ${HEAD_1}, 'diff', 0, 'done',
+            ${DEEP_AUDIT_SKILL_COMMIT}, ${DEEP_AUDIT_SKILL_VERSION})
+          returning id`;
+        expect(
+          await invoke(ctxFor(db, runToken, NOW), 'ci_gate.audit_status', { run_id: run!.id })
+        ).toMatchObject({ run_id: run!.id, commit: HEAD_1 });
+      }));
+  });
+
   it('computes accurate verdicts in ci_gate.audit_status across advisory, confirmed_critical, confirmed_high_critical, and budget_capped', () =>
     withRuntimeTestDb(async (db) => {
       const { admin, member, runToken } = await setupActors(db);

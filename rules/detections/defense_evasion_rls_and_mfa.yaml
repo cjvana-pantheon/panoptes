@@ -1,0 +1,134 @@
+key: 'defense_evasion_rls_and_mfa'
+title: 'Defense evasion security control tamper burst'
+description: 'At least two explicit security control weakening events (RLS disabled, unpinned definer, MFA bypassed, or audit/guardrail security control tamper) by one identity within 30 minutes.'
+severity: 'critical'
+events:
+  {
+    'actions':
+      [
+        'catalog_rls_disabled',
+        'catalog_definer_unpinned',
+        'idp_mfa_bypassed',
+        'cloud_config_changed',
+      ],
+    'where': [{ 'field': 'outcome', 'equals': 'success' }],
+    'action_where':
+      {
+        'cloud_config_changed':
+          [
+            {
+              'field': 'target_kind',
+              'in':
+                [
+                  'audit_log',
+                  'audit_trail',
+                  'cloudtrail',
+                  'aws::cloudtrail::trail',
+                  'logging_sink',
+                  'security_control',
+                  'guardrail',
+                  'guardduty',
+                  'security_hub',
+                  'mfa_policy',
+                  'rls_policy',
+                  'waf_policy',
+                  'branch_protection',
+                ],
+            },
+            { 'field': 'target_id', 'exists': true },
+          ],
+      },
+  }
+match: { 'threshold': { 'window': '30m', 'group_by': ['identity'], 'count': 2 } }
+alert:
+  {
+    'title': 'Defense evasion security control tamper burst ({count} records)',
+    'subject': ['identity'],
+  }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'idp_mfa_bypassed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'northwind-dba' },
+            'target': { 'kind': 'account', 'id': 'northwind-dba' },
+          },
+          {
+            'at': '4m',
+            'action': 'catalog_rls_disabled',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'northwind-dba' },
+            'target': { 'kind': 'db_table', 'id': 'public.ledger_entries' },
+          },
+        ],
+    },
+    {
+      'name': 'Audit trail and RLS tamper burst',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'cloud_config_changed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'northwind-dba' },
+            'target': { 'kind': 'audit_log', 'id': 'acme-cloud-audit-trail' },
+          },
+          {
+            'at': '4m',
+            'action': 'catalog_rls_disabled',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'northwind-dba' },
+            'target': { 'kind': 'db_table', 'id': 'public.ledger_entries' },
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'cloud_config_changed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'northwind-dba' },
+            'target': { 'kind': 'audit_log', 'id': 'acme-staging-trail' },
+          },
+        ],
+    },
+    {
+      'name': 'Routine cloud writes CreateTags and StartInstances',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'cloud_config_changed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-cloud-ops' },
+            'target': { 'kind': 'ec2_instance', 'id': 'CreateTags:i-0123456789' },
+          },
+          {
+            'at': '2m',
+            'action': 'cloud_config_changed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-cloud-ops' },
+            'target': { 'kind': 'vm_instance', 'id': 'StartInstances:i-0123456789' },
+          },
+          {
+            'at': '4m',
+            'action': 'cloud_config_changed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-cloud-ops' },
+            'target': { 'kind': 'cloud_account', 'id': 'acme-staging' },
+          },
+        ],
+    },
+  ]

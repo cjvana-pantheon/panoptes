@@ -1,0 +1,75 @@
+# Optional strictly defensive, read-only Linux eBPF CO-RE Kernel EDR sensor overlay.
+# Layer alongside compose.yaml by setting COMPOSE_FILE=compose.yaml:compose.edr.yaml
+# or passing -f compose.yaml -f compose.edr.yaml. Off by default.
+# See sensor/ebpf/README.md before placing the 0400 collector token file.
+services:
+  edr-sensor:
+    build:
+      context: ./sensor/ebpf
+      dockerfile: Dockerfile
+    init: true
+    # Native eBPF mode runs as 0:0 with cap_drop: [ALL] + cap_add: [BPF, PERFMON] so
+    # the container retains CAP_BPF/CAP_PERFMON and reads the 0440 root-owned secret file.
+    # For non-ebpf adapter modes (tetragon, falco, auditd, proc), set
+    # PANOPTES_EDR_USER=1000:1000 (and align edr_token file ownership/group accordingly).
+    user: '${PANOPTES_EDR_USER:-0:0}'
+    read_only: true
+    privileged: false
+    pid: host
+    cap_drop: [ALL]
+    cap_add: [BPF, PERFMON]
+    security_opt: ['no-new-privileges:true']
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=0700
+    stop_grace_period: 20s
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 64
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      # Plaintext HTTP is explicitly opted in ONLY for the internal Docker Compose bridge network
+      # (http://api:58080). For any external or remote API endpoint, use https:// and set
+      # PANOPTES_EDR_ALLOW_INSECURE_HTTP=false so the collector bearer token is encrypted in transit.
+      PANOPTES_EDR_ENDPOINT: ${PANOPTES_EDR_ENDPOINT:-http://api:58080}
+      PANOPTES_EDR_ALLOW_PRIVATE_ENDPOINT: ${PANOPTES_EDR_ALLOW_PRIVATE_ENDPOINT:-true}
+      PANOPTES_EDR_ALLOW_INSECURE_HTTP: ${PANOPTES_EDR_ALLOW_INSECURE_HTTP:-true}
+      PANOPTES_EDR_ALLOWED_HOSTS: ${PANOPTES_EDR_ALLOWED_HOSTS:-api}
+      PANOPTES_EDR_TOKEN_FILE: /run/secrets/edr_token
+      PANOPTES_EDR_MODE: ${PANOPTES_EDR_MODE:-ebpf}
+      PANOPTES_EDR_INPUT: ${PANOPTES_EDR_INPUT:-}
+      PANOPTES_EDR_SENSOR_KEY: ${PANOPTES_EDR_SENSOR_KEY:-}
+      PANOPTES_EDR_FLUSH_INTERVAL_MS: ${PANOPTES_EDR_FLUSH_INTERVAL_MS:-2000}
+      PANOPTES_EDR_HEARTBEAT_INTERVAL_MS: ${PANOPTES_EDR_HEARTBEAT_INTERVAL_MS:-30000}
+      PANOPTES_EDR_QUEUE_CAPACITY: ${PANOPTES_EDR_QUEUE_CAPACITY:-4096}
+      PANOPTES_EDR_DEDUP_WINDOW_MS: ${PANOPTES_EDR_DEDUP_WINDOW_MS:-2000}
+      PANOPTES_EDR_MAX_BATCH_EVENTS: ${PANOPTES_EDR_MAX_BATCH_EVENTS:-200}
+      PANOPTES_EDR_GZIP: ${PANOPTES_EDR_GZIP:-true}
+      PANOPTES_EDR_HEALTHCHECK_FILE: /tmp/panoptes-edr-ready
+    secrets:
+      - source: edr_token
+        target: /run/secrets/edr_token
+        mode: 0440
+    volumes:
+      - /sys/kernel/btf:/sys/kernel/btf:ro
+      - /sys/kernel/tracing:/sys/kernel/tracing:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const state = require('node:fs').statSync('/tmp/panoptes-edr-ready', { throwIfNoEntry: false });
+          process.exit(state && Date.now() - state.mtimeMs < 120000 ? 0 : 1)
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+secrets:
+  # Host file (chmod 0400) holding the least-privilege EDR collector bearer token.
+  # Mounted read-only and never baked into images, environment variables, or logs.
+  edr_token:
+    file: ${PANOPTES_EDR_TOKEN_PATH:-./edr-token.private}

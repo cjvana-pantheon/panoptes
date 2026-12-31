@@ -7,12 +7,13 @@ import { invokeWith } from '../invoke.js';
 import { ctxFor, SYSTEM } from '../test-support.js';
 import { platformRules } from './registry.js';
 import { asEvent, targetSubjectKeyOf, userAgentSubjectKeyOf } from './engine.js';
-import { runHunt } from './hunt.js';
+import { readsAddressData, runHunt } from './hunt.js';
 import { compileRule, evaluateRule, runRuleTests } from './language.js';
 import { addressInBlock, isAddress, isAddressOrBlock, networkOf } from './net.js';
 import {
   ensureDetectionRows,
   evaluateNewEvents,
+  evaluatePage,
   refreshBaselines,
   rerunDetection,
 } from './store.js';
@@ -20,12 +21,15 @@ import {
 describe('application events', () => {
   it('ships passing positive and ordinary examples for each installed rule', () => {
     const installed = platformRules();
-    expect(installed.length).toBe(27);
-    expect(new Set(installed.map((r) => r.key)).size).toBe(27);
+    expect(installed.length).toBe(39);
+    expect(new Set(installed.map((r) => r.key)).size).toBe(39);
     for (const rule of installed) {
       const results = runRuleTests(rule.document);
-      expect(results.every((r) => r.passed)).toBe(true);
-      expect(results.map((r) => r.expect)).toEqual(['fire', 'no_fire']);
+      expect(
+        results.every((r) => r.passed),
+        rule.key
+      ).toBe(true);
+      expect(new Set(results.map((r) => r.expect)), rule.key).toEqual(new Set(['fire', 'no_fire']));
     }
   });
   it('rejects executable fields, malformed thresholds and unsupported references', () => {
@@ -170,7 +174,7 @@ describe('application events', () => {
       });
       expect(closed.alerts_opened).toBe(0);
       expect(await db`select status from cases`).toEqual([{ status: 'closed' }]);
-      expect(await db`select count(*)::int n from detection_versions`).toEqual([{ n: 27 }]);
+      expect(await db`select count(*)::int n from detection_versions`).toEqual([{ n: 39 }]);
       expect(await refreshBaselines(db, now)).toEqual({ events: 3, identities: 1 });
     }));
 
@@ -452,5 +456,484 @@ describe('application events', () => {
       expect(res.alerts_opened).toBe(1);
       const [alert] = await db<{ subject_key: string | null }[]>`select subject_key from alerts`;
       expect(alert?.subject_key).toBe('ua=SyntheticBrowser/10.0');
+    }));
+
+  it('scales sub-hour anomaly baselines to the actual window duration rather than flooring at 1h', () => {
+    const checked = validateRuleDocument({
+      key: 'short_window_velocity_anomaly',
+      title: 'Short window velocity anomaly',
+      description: 'Verifies 15-minute baseline scaling.',
+      severity: 'high',
+      events: { actions: ['export'], where: [{ field: 'outcome', equals: 'success' }] },
+      match: {
+        anomaly: {
+          window: '15m',
+          by: 'identity',
+          baseline_multiplier: 3,
+          needs_history: true,
+        },
+      },
+      alert: { subject: ['identity'], title: 'Burst ({count} records)' },
+    });
+    if (!checked.ok) throw new Error('Rule invalid');
+    const compiled = compileRule(checked.document, { knownLists: new Set() });
+    if (!compiled.ok) throw new Error('Rule failed compile');
+
+    const baselines = new Map([
+      [
+        'user:northwind-analyst',
+        {
+          active_days: 10,
+          events: 960,
+          enough_history: true,
+          countries: ['US'],
+          network_numbers: [64512],
+          networks: 1,
+          usual_hours_utc: [12],
+          busiest_day: { export: 120 },
+          // Daily median 96 => 1 expected event per 15-minute window (96 * 15 / 1440 = 1), NOT 4!
+          action_daily_median: { export: 96 },
+          action_daily_mad: { export: 9.6 },
+        },
+      ],
+    ]);
+
+    const makeExport = (id: number, offsetSec: number) =>
+      asEvent({
+        id: String(id),
+        at: new Date(Date.UTC(2026, 4, 15, 12, 0, offsetSec)),
+        action: 'export',
+        source: 'northwind-app',
+        outcome: 'success',
+        actor_kind: 'user',
+        actor_id: 'northwind-analyst',
+        target_kind: 'record',
+        target_id: 'ledger',
+        ip: null,
+        asn: null,
+        country: null,
+        user_agent: null,
+        address_lists: [],
+      });
+
+    // 2 events in 15m => 2 / 1 = 2x < 3x -> no fire
+    const twoRows = [makeExport(1, 0), makeExport(2, 60)];
+    expect(
+      evaluateRule(compiled.rule, twoRows, {
+        accepted: new Set(twoRows.map((r) => r.id)),
+        lists: () => false,
+        admins: new Set(),
+        baselines,
+      }).alerts
+    ).toHaveLength(0);
+
+    // 3 events in 15m => 3 / 1 = 3x >= 3x -> fires! (Would have missed if floored at 1h expecting 4.)
+    const threeRows = [makeExport(1, 0), makeExport(2, 60), makeExport(3, 120)];
+    const hit = evaluateRule(compiled.rule, threeRows, {
+      accepted: new Set(threeRows.map((r) => r.id)),
+      lists: () => false,
+      admins: new Set(),
+      baselines,
+    });
+    expect(hit.alerts).toHaveLength(1);
+    expect(hit.alerts[0]?.eventIds).toEqual(['1', '2', '3']);
+  });
+
+  it('maintains incremental spray_entropy counts across 20,000 rows, window expiration, and null values', () => {
+    const rule = platformRules().find((r) => r.key === 'ai_agent_mcp_runaway_enumeration');
+    if (!rule) throw new Error('Missing ai_agent_mcp_runaway_enumeration rule');
+    const baseMs = Date.UTC(2026, 4, 15, 12, 0, 0);
+    const rows = Array.from({ length: 20_000 }, (_, i) =>
+      asEvent({
+        id: String(i + 1),
+        at: new Date(baseMs + i * 25), // 500s total (< 10m window)
+        action: 'key_used',
+        source: 'northwind-mcp',
+        outcome: 'success',
+        actor_kind: 'api_key',
+        actor_id: 'mcp-agent-key-01',
+        target_kind: 'mcp_server',
+        target_id: `mcp-resource-${i + 1}`,
+        ip: null,
+        asn: null,
+        country: null,
+        user_agent: null,
+        address_lists: [],
+      })
+    );
+    const started = performance.now();
+    const res = evaluateRule(rule, rows, {
+      accepted: new Set(rows.map((r) => r.id)),
+      lists: () => false,
+      admins: new Set(),
+    });
+    const elapsedMs = performance.now() - started;
+    expect(res.alerts).toHaveLength(1);
+    expect(res.alerts[0]?.eventIds).toHaveLength(20_000);
+    expect(elapsedMs).toBeLessThan(3000);
+
+    // Sliding expiration & null handling on country spray_entropy
+    const geoSprayDoc = validateRuleDocument({
+      key: 'geo_spray_test',
+      title: 'Geo spray test',
+      description: 'Verifies sliding expiration and null skipping for spray_entropy.',
+      severity: 'high',
+      events: { actions: ['read'] },
+      match: {
+        anomaly: {
+          window: '10m',
+          by: 'identity',
+          min_events: 4,
+          spray_entropy: { field: 'country', min_distinct: 4, min_entropy: 0.75 },
+          needs_history: false,
+        },
+      },
+      alert: { subject: ['identity'], title: 'Geo spray ({count} records)' },
+    });
+    if (!geoSprayDoc.ok) throw new Error('Geo spray invalid');
+    const geoBuilt = compileRule(geoSprayDoc.document, { knownLists: new Set() });
+    if (!geoBuilt.ok) throw new Error('Geo spray compile failed');
+
+    const geoRows = [
+      // 3 distinct countries + 2 nulls in first minute, then 11 minutes later (expired!) 3 distinct countries
+      ...(['US', 'DE', 'JP', null, null] as const).map((country, i) =>
+        asEvent({
+          id: String(i + 1),
+          at: new Date(baseMs + i * 10_000),
+          action: 'read',
+          source: 'northwind-app',
+          outcome: 'success',
+          actor_kind: 'user',
+          actor_id: 'alice',
+          target_kind: null,
+          target_id: null,
+          ip: null,
+          asn: null,
+          country,
+          user_agent: null,
+          address_lists: [],
+        })
+      ),
+      ...(['GB', 'FR', 'CA'] as const).map((country, i) =>
+        asEvent({
+          id: String(i + 10),
+          at: new Date(baseMs + 11 * 60_000 + i * 10_000),
+          action: 'read',
+          source: 'northwind-app',
+          outcome: 'success',
+          actor_kind: 'user',
+          actor_id: 'alice',
+          target_kind: null,
+          target_id: null,
+          ip: null,
+          asn: null,
+          country,
+          user_agent: null,
+          address_lists: [],
+        })
+      ),
+    ];
+    expect(
+      evaluateRule(geoBuilt.rule, geoRows, {
+        accepted: new Set(geoRows.map((r) => r.id)),
+        lists: () => false,
+        admins: new Set(),
+      }).alerts
+    ).toHaveLength(0);
+  });
+
+  it('reports readsAddressData for anomaly spray_entropy address-derived fields', () => {
+    const makeSprayDoc = (
+      field:
+        'country' | 'asn' | 'network' | 'target_id' | 'identity' | 'target_identity' | 'user_agent'
+    ) => {
+      const parsed = validateRuleDocument({
+        key: `spray_${field}`,
+        title: `Spray on ${field}`,
+        description: 'Checks readsAddressData detection for spray_entropy fields.',
+        severity: 'medium',
+        events: { actions: ['read'] },
+        match: {
+          anomaly: {
+            window: '10m',
+            by: 'identity',
+            spray_entropy: { field, min_distinct: 5, min_entropy: 0.7 },
+            needs_history: false,
+          },
+        },
+        alert: { subject: ['identity'], title: 'Spray ({count} records)' },
+      });
+      if (!parsed.ok) throw new Error(`Invalid spray rule for ${field}`);
+      return parsed.document;
+    };
+
+    expect(readsAddressData(makeSprayDoc('country'))).toBe(true);
+    expect(readsAddressData(makeSprayDoc('asn'))).toBe(true);
+    expect(readsAddressData(makeSprayDoc('network'))).toBe(true);
+    expect(readsAddressData(makeSprayDoc('target_id'))).toBe(false);
+    expect(readsAddressData(makeSprayDoc('identity'))).toBe(false);
+    expect(readsAddressData(makeSprayDoc('target_identity'))).toBe(false);
+    expect(readsAddressData(makeSprayDoc('user_agent'))).toBe(false);
+  });
+
+  it('preserves separate baseline history across small live pages for network and target anomalies', () =>
+    withRuntimeTestDb(async (db) => {
+      const now = new Date('2026-05-15T14:30:00Z');
+      const netDoc = validateRuleDocument({
+        key: 'network_velocity_anomaly_pg',
+        title: 'Network velocity anomaly',
+        description: 'Fires when a network surges 4x above its prior baseline.',
+        severity: 'high',
+        events: { actions: ['read'], where: [{ field: 'outcome', equals: 'success' }] },
+        match: {
+          anomaly: {
+            window: '1h',
+            by: 'network',
+            min_events: 4,
+            baseline_multiplier: 4,
+            needs_history: true,
+          },
+        },
+        alert: { subject: ['network'], title: 'Network surge ({count} records)' },
+      });
+      const tgtDoc = validateRuleDocument({
+        key: 'target_velocity_anomaly_pg',
+        title: 'Target velocity anomaly',
+        description: 'Fires when a target surges 4x above its prior baseline.',
+        severity: 'high',
+        events: { actions: ['read'], where: [{ field: 'outcome', equals: 'success' }] },
+        match: {
+          anomaly: {
+            window: '1h',
+            by: 'target',
+            min_events: 4,
+            baseline_multiplier: 4,
+            needs_history: true,
+          },
+        },
+        alert: { subject: ['target'], title: 'Target surge ({count} records)' },
+      });
+      if (!netDoc.ok || !tgtDoc.ok) throw new Error('Anomaly rules invalid');
+      const netRule = compileRule(netDoc.document, { knownLists: new Set() });
+      const tgtRule = compileRule(tgtDoc.document, { knownLists: new Set() });
+      if (!netRule.ok || !tgtRule.ok) throw new Error('Anomaly rules compile failed');
+
+      // Seed 3 prior days of quiet baseline (1 event per day) for network 198.51.100.0/24 and target storage_bucket:ledger-a.
+      for (const dayOffset of [3, 2, 1]) {
+        const at = new Date(now.getTime() - dayOffset * 86_400_000);
+        await db`
+          insert into events (source, actor_kind, actor_id, target_kind, target_id, ip, at, action, outcome, ingest_key)
+          values (
+            'northwind-prod', 'user', 'alice', 'storage_bucket', 'ledger-a', '198.51.100.14',
+            ${at}, 'read', 'success', ${'hist-' + String(dayOffset)}
+          )`;
+      }
+      // Also seed 1 quiet normal event on day 4 for another network/target WITH history (should NOT fire).
+      for (const dayOffset of [3, 2, 1]) {
+        const at = new Date(now.getTime() - dayOffset * 86_400_000);
+        await db`
+          insert into events (source, actor_kind, actor_id, target_kind, target_id, ip, at, action, outcome, ingest_key)
+          values (
+            'northwind-prod', 'user', 'bob', 'storage_bucket', 'ledger-quiet', '203.0.113.10',
+            ${at}, 'read', 'success', ${'quiet-hist-' + String(dayOffset)}
+          )`;
+      }
+      const enabledAt = new Date(now.getTime() - 2 * 3_600_000);
+      // Day 4 quiet event (only 1 event in matching window -> baseline history must NOT inflate matching window count).
+      await db`
+        insert into events (source, actor_kind, actor_id, target_kind, target_id, ip, at, action, outcome, ingest_key)
+        values (
+          'northwind-prod', 'user', 'bob', 'storage_bucket', 'ledger-quiet', '203.0.113.10',
+          ${new Date(now.getTime() - 20 * 60_000)}, 'read', 'success', 'quiet-live-1'
+        )`;
+      // Day 4 burst of 4 events for network 198.51.100.0/24 and target storage_bucket:ledger-a (4x median 1 -> fire!).
+      for (let i = 1; i <= 4; i += 1) {
+        await db`
+          insert into events (source, actor_kind, actor_id, target_kind, target_id, ip, at, action, outcome, ingest_key)
+          values (
+            'northwind-prod', 'user', 'alice', 'storage_bucket', 'ledger-a', '198.51.100.14',
+            ${new Date(now.getTime() - (10 - i) * 60_000)}, 'read', 'success', ${'live-' + String(i)}
+          )`;
+      }
+      // Day 4 burst of 4 events for brand-new network/target with NO prior history -> must skip (no fire).
+      for (let i = 1; i <= 4; i += 1) {
+        await db`
+          insert into events (source, actor_kind, actor_id, target_kind, target_id, ip, at, action, outcome, ingest_key)
+          values (
+            'northwind-prod', 'user', 'carol', 'storage_bucket', 'ledger-brand-new', '192.0.2.50',
+            ${new Date(now.getTime() - (10 - i) * 60_000)}, 'read', 'success', ${'new-' + String(i)}
+          )`;
+      }
+
+      const [maxRow] = await db<{ maxId: string }[]>`select max(id)::text as "maxId" from events`;
+      const maxId = maxRow!.maxId;
+
+      // Page 1 event at a time (limit: 1) so each page sees only a tiny live slice!
+      const runPaged = async (rule: typeof netRule.rule) => {
+        let after = '0';
+        const firedSubjects: string[] = [];
+        let skipped = 0;
+        for (;;) {
+          const page = await db.begin((tx) =>
+            evaluatePage(tx, rule, { after, through: maxId, limit: 1, now, enabledAt })
+          );
+          for (const a of page.alerts) {
+            firedSubjects.push(a.network ?? a.subjectKey ?? '');
+          }
+          skipped += page.skippedNoHistory;
+          after = page.cursor;
+          if (page.done) break;
+        }
+        return { firedSubjects, skipped };
+      };
+
+      const netRes = await runPaged(netRule.rule);
+      expect(netRes.firedSubjects).toEqual(['198.51.100.0/24']);
+      expect(netRes.skipped).toBeGreaterThanOrEqual(1);
+
+      const tgtRes = await runPaged(tgtRule.rule);
+      expect(tgtRes.firedSubjects).toEqual(['storage_bucket:ledger-a']);
+      expect(tgtRes.skipped).toBeGreaterThanOrEqual(1);
+    }));
+
+  it('compares a user_agent anomaly with the history of the same normalized user agent only', () =>
+    withRuntimeTestDb(async (db) => {
+      const now = new Date('2026-05-15T14:30:00Z');
+      const checked = validateRuleDocument({
+        key: 'user_agent_velocity_anomaly_pg',
+        title: 'User agent velocity anomaly',
+        description: 'Fires when a user agent surges 4x above its prior baseline.',
+        severity: 'high',
+        events: { actions: ['read'] },
+        match: {
+          anomaly: {
+            window: '1h',
+            by: 'user_agent',
+            min_events: 4,
+            baseline_multiplier: 4,
+            needs_history: true,
+          },
+        },
+        alert: { subject: ['user_agent'], title: 'User agent surge ({count} records)' },
+      });
+      if (!checked.ok) throw new Error('Anomaly rule invalid');
+      const compiled = compileRule(checked.document, { knownLists: new Set() });
+      if (!compiled.ok) throw new Error('Anomaly rule compile failed');
+
+      // Both user agents share one target, so a target-scoped history would mix them.
+      const add = (key: string, at: Date, userAgent: string) => db`
+        insert into events (source, actor_kind, target_kind, target_id, at, action, outcome, user_agent, ingest_key)
+        values ('northwind-prod', 'anonymous', 'site', 'northwind-portal', ${at}, 'read', 'success', ${userAgent}, ${key})`;
+      for (const day of [3, 2, 1])
+        await add(
+          'hist-' + String(day),
+          new Date(now.getTime() - day * 86_400_000),
+          '  SyntheticBrowser/10.0  '
+        );
+      for (let i = 1; i <= 4; i += 1) {
+        const at = new Date(now.getTime() - (10 - i) * 60_000);
+        await add('live-' + String(i), at, 'SyntheticBrowser/10.0');
+        await add('new-' + String(i), at, 'SyntheticClient/1.0');
+      }
+
+      const page = await db.begin((tx) =>
+        evaluatePage(tx, compiled.rule, {
+          after: '0',
+          through: '1000',
+          limit: 500,
+          now,
+          enabledAt: new Date(now.getTime() - 2 * 3_600_000),
+        })
+      );
+      expect(page.alerts.map((alert) => [alert.subjectKey, alert.eventIds.length])).toEqual([
+        ['ua=SyntheticBrowser/10.0', 4],
+      ]);
+      // The second user agent has no history of its own and must not borrow the first one's.
+      expect(page.skippedNoHistory).toBe(1);
+    }));
+
+  it('scopes target-context SQL loading by exact (target_kind, target_id) pairs and isolates kind-only and id-only subjects', () =>
+    withRuntimeTestDb(async (db) => {
+      const now = new Date('2026-05-15T14:30:00Z');
+      const tgtRuleDoc = validateRuleDocument({
+        key: 'target_pair_scope_anomaly',
+        title: 'Target pair scope anomaly',
+        description: 'Target-scoped beaconing anomaly verifying SQL pair scoping.',
+        severity: 'high',
+        events: { actions: ['read'], where: [{ field: 'outcome', equals: 'success' }] },
+        match: {
+          anomaly: {
+            window: '1h',
+            by: 'target',
+            min_events: 5,
+            beaconing: { max_cv: 0.15, min_regularity: 0.7, min_intervals: 4 },
+            needs_history: false,
+          },
+        },
+        alert: { subject: ['target'], title: 'Target beacon ({count} records)' },
+      });
+      if (!tgtRuleDoc.ok) throw new Error('Target rule invalid');
+      const compiled = compileRule(tgtRuleDoc.document, { knownLists: new Set() });
+      if (!compiled.ok) throw new Error('Target rule compile failed');
+
+      // Seed 50,005 unrelated rows sharing the SAME target_kind='storage_bucket' with a different target_id,
+      // plus unrelated ('cron_job', 'other-job') and ('storage_bucket', 'orphan-id') rows before afterNoise.
+      // Without exact (target_kind, target_id) pair scoping + strict kind-only/id-only clauses,
+      // evaluatePage would exceed the 50,000-row cap and throw!
+      await db`
+        insert into events (source, actor_kind, actor_id, target_kind, target_id, at, action, outcome, ingest_key)
+        select
+          'northwind-prod',
+          'user',
+          'noise-user',
+          'storage_bucket',
+          'unrelated-bucket',
+          ${new Date(now.getTime() - 30 * 60_000)}::timestamptz + (g * interval '10 milliseconds'),
+          'read',
+          'success',
+          'noise-' || g::text
+        from generate_series(1, 50005) as g`;
+      await db`
+        insert into events (source, actor_kind, actor_id, target_kind, target_id, at, action, outcome, ingest_key)
+        values
+          ('northwind-prod', 'system', null, 'cron_job', 'other-job', ${new Date(now.getTime() - 5 * 60_000)}, 'read', 'success', 'cron-other'),
+          ('northwind-prod', 'user', 'alice', 'storage_bucket', 'orphan-id', ${new Date(now.getTime() - 5 * 60_000)}, 'read', 'success', 'bucket-orphan')`;
+
+      const [afterNoiseRow] = await db<{ afterNoise: string }[]>`
+        select max(id)::text as "afterNoise" from events`;
+      const afterNoise = afterNoiseRow!.afterNoise;
+
+      // Seed 6 evenly spaced beacon rows for ('storage_bucket', 'victim-bucket'),
+      // plus kind-only ('cron_job', null) and id-only (null, 'orphan-id') beacon rows.
+      for (let i = 0; i < 6; i += 1) {
+        const at = new Date(now.getTime() - (10 - i) * 60_000);
+        await db`
+          insert into events (source, actor_kind, actor_id, target_kind, target_id, at, action, outcome, ingest_key)
+          values
+            ('northwind-prod', 'user', 'alice', 'storage_bucket', 'victim-bucket', ${at}, 'read', 'success', ${'victim-' + String(i)}),
+            ('northwind-prod', 'system', null, 'cron_job', null, ${at}, 'read', 'success', ${'kind-only-' + String(i)}),
+            ('northwind-prod', 'system', null, null, 'orphan-id', ${at}, 'read', 'success', ${'id-only-' + String(i)})`;
+      }
+
+      const [maxRow] = await db<{ maxId: string }[]>`select max(id)::text as "maxId" from events`;
+      const maxId = maxRow!.maxId;
+
+      // Evaluate ONLY the victim/kind-only/id-only rows (after afterNoise); must NOT hit the 50,000-row cap!
+      const page = await db.begin((tx) =>
+        evaluatePage(tx, compiled.rule, {
+          after: afterNoise,
+          through: maxId,
+          limit: 50,
+          now,
+        })
+      );
+      expect(page.alerts.map((a) => a.subjectKey).sort()).toEqual([
+        'cron_job',
+        'storage_bucket:victim-bucket',
+        'target:orphan-id',
+      ]);
+      for (const alert of page.alerts) {
+        expect(alert.eventIds).toHaveLength(6);
+      }
     }));
 });

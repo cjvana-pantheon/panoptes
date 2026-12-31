@@ -44,8 +44,9 @@ import { SavedViews } from './views.js';
 import { draftFromQuestion } from './event-question.js';
 import { EventTable } from './cases.js';
 import { z } from 'zod';
-import { ChartBar, Rows, MagnifyingGlass } from '@phosphor-icons/react';
+import { ChartBar, Database, Rows, MagnifyingGlass } from '@phosphor-icons/react';
 import { EventVolume } from './event-volume.js';
+import { SiemWorkspace } from './siem-workspace.js';
 import './events.css';
 import { navigate, useHistoryState } from '../navigation.js';
 import { providerSourceFromHistory } from './providers-schema.js';
@@ -62,21 +63,29 @@ function pick<T extends string>(options: readonly T[], value: string): T | '' {
 export function EventsScreen(): ReactNode {
   const entry = useHistoryState();
   const prior = z
-    .object({ activity: z.enum(['log', 'hunt']), source: z.string().max(512) })
+    .object({ activity: z.enum(['log', 'hunt', 'siem']), source: z.string().max(512) })
     .safeParse(JSON.parse(entry)).data;
   const original = prior?.source ?? entry;
   const source = providerSourceFromHistory(original);
-  const hunt = prior?.activity === 'hunt';
-  const [opened, setOpened] = useState(!hunt);
-  function show(activity: 'log' | 'hunt') {
-    if (activity === 'log') setOpened(true);
-    navigate('/events', { replace: true, state: { activity, source: source ? original : 'null' } });
+  const activity = prior?.activity ?? 'log';
+  const log = activity === 'log';
+  const hunt = activity === 'hunt';
+  const siem = activity === 'siem';
+  const [opened, setOpened] = useState(log);
+  const [siemOpened, setSiemOpened] = useState(siem);
+  function show(next: 'log' | 'hunt' | 'siem') {
+    if (next === 'log') setOpened(true);
+    if (next === 'siem') setSiemOpened(true);
+    navigate('/events', {
+      replace: true,
+      state: { activity: next, source: source ? original : 'null' },
+    });
   }
   return (
     <div className="event-page">
       <ScreenHeader title="Events">
         <div className="event-views" role="group" aria-label="Event view">
-          <Button aria-pressed={!hunt} onClick={() => show('log')}>
+          <Button aria-pressed={log} onClick={() => show('log')}>
             <Rows aria-hidden size={16} />
             Event log
           </Button>
@@ -84,14 +93,17 @@ export function EventsScreen(): ReactNode {
             <ChartBar aria-hidden size={16} />
             Hunt
           </Button>
+          <Button aria-pressed={siem} onClick={() => show('siem')}>
+            <Database aria-hidden size={16} />
+            SIEM
+          </Button>
         </div>
       </ScreenHeader>
-      <div hidden={hunt}>
-        {opened || !hunt ? <EventSearch key={source} source={source} /> : null}
-      </div>
+      <div hidden={!log}>{opened || log ? <EventSearch key={source} source={source} /> : null}</div>
       <div hidden={!hunt} className="event-hunt">
         <HuntForm />
       </div>
+      <div hidden={!siem}>{siemOpened || siem ? <SiemWorkspace /> : null}</div>
     </div>
   );
 }

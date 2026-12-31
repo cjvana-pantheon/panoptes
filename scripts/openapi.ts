@@ -1,6 +1,12 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { mcpTools, registry, scopesForRole } from '@panoptes/capabilities';
-import { ACCOUNT_ROLES, ERROR_CODES, scopeAllows, serviceScopes } from '@panoptes/core';
+import {
+  ACCOUNT_ROLES,
+  ERROR_CODES,
+  SIEM_PARSER_FORMATS,
+  scopeAllows,
+  serviceScopes,
+} from '@panoptes/core';
 import { format, resolveConfig } from 'prettier';
 import { inputJsonSchema } from '../apps/api/src/request.js';
 import { PANOPTES_VERSION } from '../apps/api/src/version.js';
@@ -174,6 +180,91 @@ function buildComponentSchemas(): Record<string, JsonObject> {
         write: { type: 'boolean' },
       },
       required: ['name', 'title', 'description', 'scope', 'write', 'mcp', 'input_schema'],
+      type: 'object',
+    },
+    EdrHeartbeatRequest: {
+      additionalProperties: false,
+      description:
+        'Uncompressed JSON heartbeat payload sent by an eBPF or kernel telemetry collector to register or refresh sensor fleet state (max 64 KiB).',
+      properties: {
+        arch: {
+          anyOf: [
+            { enum: ['amd64', 'arm64', 'x86_64', 'aarch64', 'unknown'], type: 'string' },
+            { type: 'null' },
+          ],
+        },
+        ebpf_programs: {
+          default: [],
+          items: { maxLength: 128, minLength: 1, type: 'string' },
+          maxItems: 128,
+          type: 'array',
+        },
+        events_dropped: { default: 0, minimum: 0, type: 'integer' },
+        events_ingested: { default: 0, minimum: 0, type: 'integer' },
+        hostname: { maxLength: 255, minLength: 1, type: 'string' },
+        labels: { additionalProperties: true, default: {}, type: 'object' },
+        os_kernel: {
+          anyOf: [{ maxLength: 200, minLength: 1, type: 'string' }, { type: 'null' }],
+        },
+        producer: {
+          enum: ['panoptes_ebpf', 'tetragon', 'falco', 'auditd', 'osquery'],
+          type: 'string',
+        },
+        sensor_key: { maxLength: 200, minLength: 1, type: 'string' },
+        sensor_version: { maxLength: 64, minLength: 1, type: 'string' },
+        status: {
+          default: 'online',
+          enum: ['online', 'degraded', 'offline', 'retired'],
+          type: 'string',
+        },
+      },
+      required: ['sensor_key', 'producer', 'hostname', 'sensor_version'],
+      type: 'object',
+    },
+    EdrHeartbeatResponse: {
+      additionalProperties: false,
+      properties: {
+        last_heartbeat_at: { format: 'date-time', type: 'string' },
+        sensor_id: { format: 'uuid', type: 'string' },
+        sensor_key: { type: 'string' },
+        status: {
+          enum: ['online', 'degraded', 'offline', 'retired'],
+          type: 'string',
+        },
+      },
+      required: ['sensor_id', 'sensor_key', 'status', 'last_heartbeat_at'],
+      type: 'object',
+    },
+    EdrIngestResponse: {
+      additionalProperties: false,
+      properties: {
+        accepted: { minimum: 0, type: 'integer' },
+        compressed_bytes: { minimum: 0, type: 'integer' },
+        content_encoding: { enum: ['identity', 'gzip', 'zstd'], type: 'string' },
+        decompressed_bytes: { minimum: 0, type: 'integer' },
+        deduplicated_in_batch: { minimum: 0, type: 'integer' },
+        detections_upserted: { minimum: 0, type: 'integer' },
+        duplicates: { minimum: 0, type: 'integer' },
+        elapsed_ms: { minimum: 0, type: 'integer' },
+        inserted: { minimum: 0, type: 'integer' },
+        received: { minimum: 0, type: 'integer' },
+        rejected: { minimum: 0, type: 'integer' },
+        runtime_finding_links: { minimum: 0, type: 'integer' },
+      },
+      required: [
+        'received',
+        'accepted',
+        'inserted',
+        'duplicates',
+        'rejected',
+        'detections_upserted',
+        'runtime_finding_links',
+        'elapsed_ms',
+        'content_encoding',
+        'compressed_bytes',
+        'decompressed_bytes',
+        'deduplicated_in_batch',
+      ],
       type: 'object',
     },
     ErrorCode: {
@@ -350,6 +441,46 @@ function buildComponentSchemas(): Record<string, JsonObject> {
         last_used_at: { anyOf: [{ format: 'date-time', type: 'string' }, { type: 'null' }] },
       },
       required: ['id', 'label', 'created_at', 'last_used_at'],
+      type: 'object',
+    },
+    SiemIngestResponse: {
+      additionalProperties: false,
+      properties: {
+        accepted: { minimum: 0, type: 'integer' },
+        compressed_bytes: { minimum: 0, type: 'integer' },
+        content_encoding: { enum: ['identity', 'gzip', 'zstd'], type: 'string' },
+        decompressed_bytes: { minimum: 0, type: 'integer' },
+        deduplicated_in_batch: { minimum: 0, type: 'integer' },
+        duplicates: { minimum: 0, type: 'integer' },
+        elapsed_ms: { minimum: 0, type: 'integer' },
+        inserted: { minimum: 0, type: 'integer' },
+        ioc_hits: { minimum: 0, type: 'integer' },
+        received: { minimum: 0, type: 'integer' },
+        rejected: { minimum: 0, type: 'integer' },
+        rule_hits: { minimum: 0, type: 'integer' },
+      },
+      required: [
+        'received',
+        'accepted',
+        'inserted',
+        'duplicates',
+        'rejected',
+        'ioc_hits',
+        'rule_hits',
+        'elapsed_ms',
+        'content_encoding',
+        'compressed_bytes',
+        'decompressed_bytes',
+        'deduplicated_in_batch',
+      ],
+      type: 'object',
+    },
+    TelemetryErrorResponse: {
+      additionalProperties: false,
+      properties: {
+        message: { type: 'string' },
+      },
+      required: ['message'],
       type: 'object',
     },
   };
@@ -1342,6 +1473,328 @@ function buildCorePaths(mcpToolCount: number): Record<string, Record<string, Jso
         tags: ['telemetry'],
       },
     },
+    '/v1/siem/ingest': {
+      post: {
+        description:
+          'Ingests up to 10,000 OCSF, CEF, Syslog, Cloud Audit, WAF/HTTP, Kubernetes Audit, DNS Query, or SCM Audit telemetry records (uncompressed, gzip, or zstd, max 10 MiB before and after decompression; runtimes without Zstandard support return HTTP 415) into daily-partitioned PostgreSQL SIEM storage, updates hourly rollups atomically, matches active IOCs, and evaluates declarative zero-regex correlation rules. Requires a collector or run-scoped non-CI Bearer token.',
+        operationId: 'siemIngest',
+        parameters: [
+          {
+            description:
+              'Payload transfer compression (identity, gzip, or zstd; stacked encodings are rejected and runtimes without Zstandard support return HTTP 415).',
+            in: 'header',
+            name: 'Content-Encoding',
+            required: false,
+            schema: { default: 'identity', enum: ['identity', 'gzip', 'zstd'], type: 'string' },
+          },
+          {
+            description: 'Optional SIEM parser format override (defaults to auto-detection).',
+            in: 'query',
+            name: 'format',
+            required: false,
+            schema: {
+              default: 'auto',
+              enum: ['auto', ...SIEM_PARSER_FORMATS],
+              type: 'string',
+            },
+          },
+          {
+            description: 'Optional logical source name label (at most 120 characters).',
+            in: 'query',
+            name: 'source_name',
+            required: false,
+            schema: { maxLength: 120, minLength: 1, type: 'string' },
+          },
+        ],
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                anyOf: [
+                  {
+                    additionalProperties: true,
+                    properties: {
+                      format: {
+                        enum: ['auto', ...SIEM_PARSER_FORMATS],
+                        type: 'string',
+                      },
+                      records: {
+                        items: {
+                          anyOf: [
+                            { maxLength: 16384, type: 'string' },
+                            { additionalProperties: true, type: 'object' },
+                          ],
+                        },
+                        maxItems: 10000,
+                        minItems: 1,
+                        type: 'array',
+                      },
+                      source_name: { maxLength: 120, minLength: 1, type: 'string' },
+                    },
+                    type: 'object',
+                  },
+                  {
+                    items: {
+                      anyOf: [
+                        { maxLength: 16384, type: 'string' },
+                        { additionalProperties: true, type: 'object' },
+                      ],
+                    },
+                    maxItems: 10000,
+                    minItems: 1,
+                    type: 'array',
+                  },
+                ],
+                description:
+                  'JSON batch object ({ format, source_name, records }), CloudTrail { Records } envelope, array of records, or single SIEM event object.',
+              },
+            },
+            'application/ndjson': {
+              schema: {
+                description: 'Newline-delimited SIEM records (up to 10,000 non-empty lines).',
+                type: 'string',
+              },
+            },
+            'application/x-ndjson': {
+              schema: {
+                description: 'Newline-delimited SIEM records (up to 10,000 non-empty lines).',
+                type: 'string',
+              },
+            },
+            'text/plain': {
+              schema: {
+                description:
+                  'Newline-delimited raw CEF, Syslog, or JSON SIEM lines (up to 10,000 non-empty lines).',
+                type: 'string',
+              },
+            },
+          },
+          required: true,
+        },
+        responses: {
+          '200': {
+            content: jsonContent(ref('#/components/schemas/SiemIngestResponse')),
+            description: 'SIEM telemetry batch processed and stored.',
+          },
+          '400': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Malformed payload, unsupported format, or empty record batch.',
+          },
+          '401': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Missing or invalid Bearer token.',
+          },
+          '403': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Collector or run-scoped non-CI Bearer token required.',
+          },
+          '405': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Only POST is supported on /v1/siem/ingest.',
+          },
+          '413': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description:
+              'Payload exceeds 10 MiB before or after decompression or exceeds 10,000 records.',
+          },
+          '415': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description:
+              'Unsupported Content-Type, unsupported or stacked Content-Encoding, or Zstandard compression requested on a runtime without Zstandard support.',
+          },
+          '429': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Rate limit exceeded.',
+          },
+          '503': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Ingestion temporarily unavailable.',
+          },
+        },
+        security: bearerOnly,
+        summary: 'Ingest high-volume SIEM telemetry batch',
+        tags: ['telemetry'],
+      },
+    },
+    '/v1/edr/ingest': {
+      post: {
+        description:
+          'Ingests up to 5,000 kernel and container runtime telemetry events from Panoptes eBPF CO-RE, Cilium Tetragon, Falco, Linux auditd, or osquery sensors (uncompressed, gzip, or zstd, max 5 MiB before and after decompression; runtimes without Zstandard support return HTTP 415), stores deduplicated rows in daily-partitioned PostgreSQL tables, evaluates 16 deterministic kernel rules with process lineage reconstruction, and correlates hits with open findings. Requires a collector or run-scoped non-CI Bearer token.',
+        operationId: 'edrIngest',
+        parameters: [
+          {
+            description:
+              'Payload transfer compression (identity, gzip, or zstd; stacked encodings are rejected and runtimes without Zstandard support return HTTP 415).',
+            in: 'header',
+            name: 'Content-Encoding',
+            required: false,
+            schema: { default: 'identity', enum: ['identity', 'gzip', 'zstd'], type: 'string' },
+          },
+          {
+            description: 'Optional sensor identifier override (at most 200 characters).',
+            in: 'query',
+            name: 'sensor_key',
+            required: false,
+            schema: { maxLength: 200, minLength: 1, type: 'string' },
+          },
+          {
+            description: 'Optional EDR telemetry producer override.',
+            in: 'query',
+            name: 'producer',
+            required: false,
+            schema: {
+              enum: ['panoptes_ebpf', 'tetragon', 'falco', 'auditd', 'osquery'],
+              type: 'string',
+            },
+          },
+        ],
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                anyOf: [
+                  {
+                    additionalProperties: true,
+                    properties: {
+                      events: {
+                        items: {},
+                        maxItems: 5000,
+                        minItems: 1,
+                        type: 'array',
+                      },
+                      producer: {
+                        enum: ['panoptes_ebpf', 'tetragon', 'falco', 'auditd', 'osquery'],
+                        type: 'string',
+                      },
+                      sensor_key: { maxLength: 200, minLength: 1, type: 'string' },
+                    },
+                    type: 'object',
+                  },
+                  {
+                    items: {},
+                    maxItems: 5000,
+                    minItems: 1,
+                    type: 'array',
+                  },
+                ],
+                description:
+                  'JSON batch envelope ({ sensor_key, producer, events }), array of events, or single EDR event object.',
+              },
+            },
+            'application/ndjson': {
+              schema: {
+                description:
+                  'Newline-delimited EDR JSON or Linux auditd records (up to 5,000 non-empty lines).',
+                type: 'string',
+              },
+            },
+            'application/x-ndjson': {
+              schema: {
+                description:
+                  'Newline-delimited EDR JSON or Linux auditd records (up to 5,000 non-empty lines).',
+                type: 'string',
+              },
+            },
+          },
+          required: true,
+        },
+        responses: {
+          '200': {
+            content: jsonContent(ref('#/components/schemas/EdrIngestResponse')),
+            description: 'EDR telemetry batch processed, evaluated, and stored.',
+          },
+          '400': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Malformed payload, unsupported producer, or empty event batch.',
+          },
+          '401': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Missing or invalid Bearer token.',
+          },
+          '403': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Collector or run-scoped non-CI Bearer token required.',
+          },
+          '405': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Only POST is supported on /v1/edr/ingest.',
+          },
+          '413': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description:
+              'Payload exceeds 5 MiB before or after decompression or exceeds 5,000 events.',
+          },
+          '415': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description:
+              'Unsupported Content-Type, unsupported or stacked Content-Encoding, or Zstandard compression requested on a runtime without Zstandard support.',
+          },
+          '429': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Rate limit exceeded.',
+          },
+          '503': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Ingestion temporarily unavailable.',
+          },
+        },
+        security: bearerOnly,
+        summary: 'Ingest eBPF kernel EDR telemetry batch',
+        tags: ['telemetry'],
+      },
+    },
+    '/v1/edr/heartbeat': {
+      post: {
+        description:
+          'Registers or updates an eBPF or kernel telemetry sensor in the fleet registry with producer type, host metadata, active eBPF programs, ingestion and drop counters, and status (uncompressed application/json only, max 64 KiB). Requires a collector or run-scoped non-CI Bearer token.',
+        operationId: 'edrHeartbeat',
+        requestBody: {
+          content: jsonContent(ref('#/components/schemas/EdrHeartbeatRequest')),
+          required: true,
+        },
+        responses: {
+          '200': {
+            content: jsonContent(ref('#/components/schemas/EdrHeartbeatResponse')),
+            description: 'EDR sensor heartbeat recorded.',
+          },
+          '400': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Malformed JSON body or invalid heartbeat fields.',
+          },
+          '401': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Missing or invalid Bearer token.',
+          },
+          '403': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Collector or run-scoped non-CI Bearer token required.',
+          },
+          '405': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Only POST is supported on /v1/edr/heartbeat.',
+          },
+          '413': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Payload exceeds 64 KiB.',
+          },
+          '415': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Send uncompressed application/json for EDR heartbeats.',
+          },
+          '429': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Rate limit exceeded.',
+          },
+          '503': {
+            content: jsonContent(ref('#/components/schemas/TelemetryErrorResponse')),
+            description: 'Ingestion temporarily unavailable.',
+          },
+        },
+        security: bearerOnly,
+        summary: 'Record eBPF EDR sensor heartbeat',
+        tags: ['telemetry'],
+      },
+    },
   };
 }
 
@@ -1383,7 +1836,8 @@ export function buildOpenApiDocument(): OpenApiDocument {
     },
     {
       name: 'telemetry',
-      description: 'OpenTelemetry OTLP/HTTP JSON activity log ingestion.',
+      description:
+        'OpenTelemetry OTLP/HTTP JSON activity log ingestion, high-volume SIEM ingestion, and eBPF kernel EDR telemetry and sensor heartbeat intake.',
     },
   ];
 
@@ -1486,7 +1940,7 @@ export function buildOpenApiDocument(): OpenApiDocument {
       version: PANOPTES_VERSION,
       summary: 'Self-hosted open-source security operations platform REST and MCP API.',
       description:
-        'Authoritative OpenAPI 3.1.0 specification generated directly from the Panoptes capability registry and API route definitions. Covers health checks, local/passkey/OIDC/gateway authentication, self-service account security, OpenTelemetry OTLP log ingestion, stateless Streamable HTTP MCP (/mcp), and every registered /api/v1/capabilities/{name} operation.',
+        'Authoritative OpenAPI 3.1.0 specification generated directly from the Panoptes capability registry and API route definitions. Covers health checks, local/passkey/OIDC/gateway authentication, self-service account security, OpenTelemetry OTLP, high-volume SIEM, and eBPF kernel EDR telemetry intake, stateless Streamable HTTP MCP (/mcp), and every registered /api/v1/capabilities/{name} operation.',
       license: {
         name: 'MIT',
         identifier: 'MIT',

@@ -22,6 +22,7 @@ import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createGunzip } from 'node:zlib';
+import { UPGRADE_CHECK, UPGRADE_NEEDED } from './db-upgrade.mjs';
 import { isCommand } from './entrypoint.mjs';
 
 export const DEFAULT_DESK_IMAGE = 'ghcr.io/eventools-io/panoptes/desk';
@@ -279,6 +280,8 @@ const ALLOWED_WEBHOOK_STATUSES = new Set([
   'rollback_failed',
   'migration_failed',
   'insufficient_disk',
+  'database_upgrade_required',
+  'database_check_failed',
   'pull_failed',
   'attestation_failed',
   'backup_failed',
@@ -1613,6 +1616,61 @@ export async function runAutoupdate(options, deps = {}) {
     const targetScannerRef = remoteScannerDigest
       ? `${options.scannerImage}@${remoteScannerDigest}`
       : '';
+
+    // A new Compose file selects PostgreSQL 19, which refuses to start beside PostgreSQL 17 files.
+    // Swapping services now would recreate the database and take the desk down.
+    let databaseProblem = null;
+    try {
+      const baseArgs = composeBaseArgs(composeFiles, hasExistingOverride ? overridePath : '');
+      const config = await exec('docker', [...baseArgs, 'config', '--format', 'json'], {
+        cwd: options.composeDir,
+      });
+      // The resolved configuration holds passwords, so only the database image is read from it.
+      const image = JSON.parse(config.stdout).services?.db?.image ?? '';
+      if (/(^|\/)postgres:19(?![0-9])/.test(image)) {
+        const probe = await exec(
+          'docker',
+          [
+            ...baseArgs,
+            'run',
+            '--rm',
+            '--no-deps',
+            '-T',
+            '--entrypoint',
+            'sh',
+            'db',
+            '-c',
+            UPGRADE_CHECK,
+          ],
+          { cwd: options.composeDir, timeoutMs: 300_000 }
+        );
+        if (probe.stdout.includes(UPGRADE_NEEDED)) {
+          databaseProblem = {
+            status: 'database_upgrade_required',
+            reason:
+              'The Compose file uses PostgreSQL 19 but the data is still in PostgreSQL 17. Run scripts/db-upgrade.mjs first.',
+          };
+        }
+      }
+    } catch {
+      databaseProblem = {
+        status: 'database_check_failed',
+        reason:
+          'The PostgreSQL version of the stored data could not be checked. Nothing was changed.',
+      };
+    }
+    if (databaseProblem) {
+      log(databaseProblem.status, { reason: databaseProblem.reason }, 'error');
+      const { summary, webhook } = await emitSummaryAndNotify(databaseProblem);
+      return {
+        exitCode: 1,
+        ...databaseProblem,
+        summary,
+        ...(webhook ? { webhook } : {}),
+        ...plan,
+        events,
+      };
+    }
 
     // Phase 3: Pull target images BEFORE stopping or modifying anything.
     log('pull_started', { deskRef: targetDeskRef, scannerRef: targetScannerRef || null });

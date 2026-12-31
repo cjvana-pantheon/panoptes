@@ -8,7 +8,10 @@ import {
   invoke,
   invokeLiteLlmModelsDiscovery,
   invokeRemediationBrief,
+  invokeTelemetryIngestCapability,
   isAbandonedCall,
+  isTelemetryIngestCapability,
+  permitsTelemetryIngestActor,
   registry,
   validatePasswordPolicy,
   verifyPassword,
@@ -67,6 +70,16 @@ import {
 import { planRoutes } from './plan/routes.js';
 import type { LocalPlan } from './plan/service.js';
 import { receiveLogs } from './otlp.js';
+import {
+  EDR_MAX_BYTES,
+  HEARTBEAT_MAX_BYTES,
+  SIEM_MAX_BYTES,
+  authenticateTelemetryActor,
+  consumeTelemetryRateLimit,
+  receiveEdrHeartbeat,
+  receiveEdrIngest,
+  receiveSiemIngest,
+} from './telemetry-ingest.js';
 import { siteResponse } from './static.js';
 import { usageRoutes, type UsageDestination } from './usage.js';
 
@@ -171,11 +184,33 @@ function isLocalPeer(c: Context, allowPrivatePeers: boolean): boolean {
 
 // Match only fixed routes, and turn any unknown operation into one label.
 const names = new Set(registry.map((entry) => entry.name));
+function isTelemetryIntakePath(path: string): boolean {
+  if (
+    path === '/v1/logs' ||
+    path === '/v1/siem/ingest' ||
+    path === '/v1/edr/ingest' ||
+    path === '/v1/edr/heartbeat'
+  ) {
+    return true;
+  }
+  const capabilityPrefix = '/api/v1/capabilities/';
+  if (!path.startsWith(capabilityPrefix)) return false;
+  const rawName = path.slice(capabilityPrefix.length);
+  if (isTelemetryIngestCapability(rawName)) return true;
+  try {
+    return isTelemetryIngestCapability(decodeURIComponent(rawName));
+  } catch {
+    return false;
+  }
+}
 function operation(path: string, method: string) {
   if (method === 'GET' && path === '/api/v1/capabilities') return 'capabilities.list';
   if (method !== 'POST') return;
   if (path === '/mcp') return 'mcp.request';
   if (path === '/v1/logs') return 'logs.ingest';
+  if (path === '/v1/siem/ingest') return 'siem.ingest';
+  if (path === '/v1/edr/ingest') return 'edr.ingest';
+  if (path === '/v1/edr/heartbeat') return 'edr.heartbeat';
   const route = '/api/v1/capabilities/';
   if (!path.startsWith(route)) return;
   const name = path.slice(route.length);
@@ -263,7 +298,7 @@ export function createApp(deps: AppDeps) {
     const started = performance.now();
     const path = c.req.path;
     const surface =
-      path.startsWith('/api/') || path.startsWith('/auth/') || path === '/v1/logs'
+      path.startsWith('/api/') || path.startsWith('/auth/') || isTelemetryIntakePath(path)
         ? 'api'
         : path === '/healthz'
           ? 'health'
@@ -351,7 +386,7 @@ export function createApp(deps: AppDeps) {
       if (deps.clientsOnly) {
         const serviceRoute =
           path === '/mcp' ||
-          path === '/v1/logs' ||
+          isTelemetryIntakePath(path) ||
           path === '/api/v1/capabilities' ||
           path.startsWith('/api/v1/capabilities/');
         const hasBlockedHeader = [...blockedClientHeaders].some(
@@ -372,13 +407,17 @@ export function createApp(deps: AppDeps) {
           path === '/healthz' ||
           c.req.header('authorization') !== undefined ||
           path === '/mcp' ||
-          path === '/v1/logs'
+          isTelemetryIntakePath(path)
         )
           throw new PanoptesError('forbidden', 'Use the browser origin.');
         await access.checkAssertion(c);
       } else if (deps.oidc && deps.clientPort) {
         if (isPublicMcpRequest(c, host)) return next();
-        if (c.req.header('authorization') !== undefined || path === '/mcp' || path === '/v1/logs')
+        if (
+          c.req.header('authorization') !== undefined ||
+          path === '/mcp' ||
+          isTelemetryIntakePath(path)
+        )
           throw new PanoptesError(
             'forbidden',
             'Use the private client listener for service grants.'
@@ -402,6 +441,14 @@ export function createApp(deps: AppDeps) {
 
   app.post('/v1/logs', (c) => receiveLogs(c, access, db, now));
   app.all('/v1/logs', (c) => c.json({ message: 'Use POST to export logs.' }, 405));
+  app.post('/v1/siem/ingest', (c) => receiveSiemIngest(c, access, db, now));
+  app.all('/v1/siem/ingest', (c) => c.json({ message: 'Use POST to ingest SIEM telemetry.' }, 405));
+  app.post('/v1/edr/ingest', (c) => receiveEdrIngest(c, access, db, now));
+  app.all('/v1/edr/ingest', (c) => c.json({ message: 'Use POST to ingest EDR telemetry.' }, 405));
+  app.post('/v1/edr/heartbeat', (c) => receiveEdrHeartbeat(c, access, db, now));
+  app.all('/v1/edr/heartbeat', (c) =>
+    c.json({ message: 'Use POST to send EDR sensor heartbeats.' }, 405)
+  );
 
   const oidcCookieOptions = (c: Context) => ({
     path: '/auth/oidc',
@@ -1239,6 +1286,7 @@ export function createApp(deps: AppDeps) {
       .filter(
         (entry) =>
           !(hasGateway && entry.name === 'accounts.create_signin_link') &&
+          !(isTelemetryIngestCapability(entry.name) && !permitsTelemetryIngestActor(actor)) &&
           (!entry.accountOnly || actor.kind === 'account') &&
           permitsOperation(actor, entry)
       )
@@ -1258,6 +1306,49 @@ export function createApp(deps: AppDeps) {
   });
   app.post('/api/v1/capabilities/:name', async (c) => {
     const capabilityName = c.req.param('name');
+    if (isTelemetryIngestCapability(capabilityName)) {
+      if (hasGateway || (deps.oidc && deps.clientPort)) {
+        throw new PanoptesError(
+          'forbidden',
+          hasGateway
+            ? 'Use the browser origin.'
+            : 'Use the private client listener for service grants.'
+        );
+      }
+      const telemetryActor = await authenticateTelemetryActor(c, access, db, capabilityName);
+      const rateLimitScope =
+        capabilityName === 'siem.ingest'
+          ? 'siem_ingest'
+          : capabilityName === 'edr.ingest'
+            ? 'edr_ingest'
+            : 'edr_heartbeat';
+      const limitDecision = consumeTelemetryRateLimit(rateLimitScope, telemetryActor, now());
+      if (!limitDecision.allowed) {
+        c.header('retry-after', String(limitDecision.retryAfterSeconds));
+        throw new PanoptesError(
+          'rate_limited',
+          'Telemetry ingest rate limit exceeded. Please wait before retrying.'
+        );
+      }
+      const maxBytes =
+        capabilityName === 'siem.ingest'
+          ? SIEM_MAX_BYTES
+          : capabilityName === 'edr.ingest'
+            ? EDR_MAX_BYTES
+            : HEARTBEAT_MAX_BYTES;
+      const args = await jsonObject(c, maxBytes);
+      const result = await invokeTelemetryIngestCapability(
+        {
+          db,
+          actor: telemetryActor,
+          now,
+          signal: c.req.raw.signal,
+        },
+        capabilityName,
+        args
+      );
+      return c.json({ result });
+    }
     const actor = await access.actor(c);
     if (hasGateway && capabilityName === 'accounts.create_signin_link') {
       await writeAudit(db, {

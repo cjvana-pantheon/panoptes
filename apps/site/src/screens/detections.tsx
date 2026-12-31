@@ -22,6 +22,7 @@ import {
   Text,
   useApp,
 } from '../ui.js';
+import { BehavioralIntelligencePanel } from './behavioral-intelligence-panel.js';
 
 const card = 'min-w-0 rounded-[var(--radius-control)] border border-line bg-surface p-4 text-sm';
 const link = 'text-accent underline-offset-2 hover:underline';
@@ -177,6 +178,7 @@ export function DetectionsScreen() {
           />
         </div>
       )}
+      <BehavioralIntelligencePanel revision={revision} />
     </div>
   );
 }

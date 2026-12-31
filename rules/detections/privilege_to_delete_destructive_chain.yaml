@@ -1,0 +1,79 @@
+key: 'privilege_to_delete_destructive_chain'
+title: 'Privilege elevation followed by destructive delete burst'
+description: 'One identity elevated privileges or performed an administrative change and then executed at least three deletions within 30 minutes.'
+severity: 'critical'
+events:
+  {
+    'actions': ['role_change', 'admin_action', 'iam_policy_changed', 'delete'],
+    'where': [{ 'field': 'outcome', 'equals': 'success' }],
+  }
+match:
+  {
+    'sequence':
+      {
+        'by': 'identity',
+        'window': '30m',
+        'steps':
+          [
+            {
+              'name': 'privilege_step',
+              'actions': ['role_change', 'admin_action', 'iam_policy_changed'],
+            },
+            { 'name': 'delete_burst', 'actions': ['delete'], 'count': 3 },
+          ],
+      },
+  }
+alert:
+  {
+    'title': 'Privilege elevation followed by destructive delete burst ({count} records)',
+    'subject': ['identity'],
+  }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'role_change',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-operator' },
+            'target': { 'kind': 'account', 'id': 'acme-operator' },
+          },
+          {
+            'at': '3m',
+            'action': 'delete',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-operator' },
+            'target': { 'kind': 'record', 'id': 'ledger-batch' },
+            'repeat': 3,
+            'every': '30s',
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'role_change',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-operator' },
+            'target': { 'kind': 'account', 'id': 'acme-operator' },
+          },
+          {
+            'at': '3m',
+            'action': 'delete',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-operator' },
+            'target': { 'kind': 'record', 'id': 'ledger-batch' },
+            'repeat': 2,
+            'every': '30s',
+          },
+        ],
+    },
+  ]
