@@ -40,6 +40,48 @@ async function openCase(db: Sql) {
   };
 }
 
+/** Three groups of one team, and hosts another team owns, with calls to hold them and simulate a window. */
+async function ledgerFleet(db: Sql) {
+  const { caseId, member } = await openCase(db);
+  const [acct] = await db<{ id: string }[]>`
+    insert into cloud_accounts (provider, account_key, display_name, environment, enabled)
+    values ('gcp', 'acme-prod', 'Acme Cloud', 'production', true) returning id`;
+  await db`
+    insert into rollout_profiles (group_key, owner_team, update_mechanism, unit_duration_minutes)
+    values ('ledger-api', 'platform-eng', 'cos_inplace_reboot', 10),
+           ('ledger-batch', 'platform-eng', 'cos_inplace_reboot', 10),
+           ('ledger-web', 'platform-eng', 'cos_inplace_reboot', 10)`;
+  return {
+    addHost: async (uid: string) => {
+      const [host] = await db<{ id: string }[]>`
+        insert into cloud_resources (cloud_account_id, provider, resource_kind, resource_uid, name)
+        values (${acct!.id}::uuid, 'gcp', 'vm_instance', ${uid}, ${uid}) returning id`;
+      await db`
+        insert into cloud_resource_metadata (cloud_resource_id, cloud_project, owner_team, resource_group)
+        values (${host!.id}::uuid, 'acme-prod', 'data-eng', 'ledger-api')`;
+      return host!.id;
+    },
+    hold: (input: object) =>
+      call(db, member, 'cases.asset_hold_place', {
+        case_id: caseId,
+        reason: 'Disk capture in progress',
+        ...input,
+      }),
+    simulate: async (owner_team?: string) => {
+      const sim = await call<{
+        held_resources_count: number;
+        held_groups: { text: string }[];
+        scenarios: { unpatched_groups: string[] }[];
+      }>(db, member, 'inventory.maintenance_window_simulate', { window_minutes: [60], owner_team });
+      return {
+        held: sim.held_resources_count,
+        groups: sim.held_groups.map((g) => g.text),
+        unpatched: sim.scenarios[0]!.unpatched_groups,
+      };
+    },
+  };
+}
+
 describe('forensic evidence preservation, asset maintenance holds, and ordered containment', () => {
   it('enforces MCP boundaries, retention countdowns, fleet hold surfacing, closed-case release, and dependency-ordered containment', () =>
     withRuntimeTestDb(async (db) => {
@@ -715,6 +757,75 @@ describe('forensic evidence preservation, asset maintenance holds, and ordered c
         held_resources: 0,
         total_resources: 0,
       });
+    }));
+
+  it('holds the group a held host moved to as well as the one its hold recorded', () =>
+    withRuntimeTestDb(async (db) => {
+      const { addHost, hold, simulate } = await ledgerFleet(db);
+      const host = await addHost('ledger-api-01');
+      await hold({ cloud_resource_id: host });
+      await db`
+        update cloud_resource_metadata set resource_group = 'ledger-batch'
+        where cloud_resource_id = ${host}::uuid`;
+      const both = ['ledger-api', 'ledger-batch'];
+      expect(await simulate()).toEqual({ held: 1, groups: both, unpatched: both });
+      expect(await simulate('platform-eng')).toEqual({ held: 1, groups: both, unpatched: both });
+    }));
+
+  it('keeps a hold whose group name differs from inventory, with or without owner_team', () =>
+    withRuntimeTestDb(async (db) => {
+      const { addHost, hold, simulate } = await ledgerFleet(db);
+      await hold({
+        cloud_resource_id: await addHost('ledger-api-01'),
+        resource_group: 'Ledger API hosts',
+      });
+      const held = {
+        held: 1,
+        groups: ['Ledger API hosts', 'ledger-api'],
+        unpatched: ['ledger-api'],
+      };
+      expect(await simulate('platform-eng')).toEqual(held);
+      expect(await simulate()).toEqual(held);
+    }));
+
+  it('counts every active hold the filters match, not only the returned page', () =>
+    withRuntimeTestDb(async (db) => {
+      const { caseId, member } = await openCase(db);
+      const at = (hours: number) => new Date(NOW.getTime() + hours * HOUR);
+      const place = (uid: string, now: Date, expires_at?: string) =>
+        call<{ id: string }>(
+          db,
+          member,
+          'cases.asset_hold_place',
+          { case_id: caseId, resource_uid: uid, reason: 'Disk capture in progress', expires_at },
+          now
+        );
+      await place('ledger-01', at(-9));
+      await place('ledger-02', at(-8));
+      await place('ledger-03', at(-7));
+      await place('ledger-04', at(-3), at(-1).toISOString());
+      const released = await place('ledger-05', at(-2));
+      await call(db, member, 'cases.asset_hold_release', {
+        id: released.id,
+        release_reason: 'Evidence exported',
+      });
+
+      const list = async (input: object) => {
+        const page = await call<{
+          active_count: number;
+          items: { resource_uid: { text: string } }[];
+        }>(db, member, 'cases.asset_holds_list', input);
+        return [page.active_count, page.items.map((item) => item.resource_uid.text)];
+      };
+      expect(await list({ limit: 1 })).toEqual([3, ['ledger-03']]);
+      expect(await list({ limit: 1, active_only: false })).toEqual([3, ['ledger-05']]);
+      expect(await list({ limit: 1, case_id: caseId })).toEqual([3, ['ledger-03']]);
+      expect(await list({ resource_uid: 'ledger-02' })).toEqual([1, ['ledger-02']]);
+      expect(await list({ resource_uid: 'ledger-04', active_only: false })).toEqual([
+        0,
+        ['ledger-04'],
+      ]);
+      expect(await list({ hold_kind: 'no_delete' })).toEqual([0, []]);
     }));
 
   it('keeps the stored status and verifier when a preservation update omits status', () =>

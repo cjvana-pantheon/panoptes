@@ -5883,7 +5883,7 @@
     {
       "name": "cases.asset_holds_list",
       "title": "List forensic maintenance holds on cloud resources",
-      "description": "Lists forensic asset holds across cases or for a specific resource. Defaults to active unexpired holds so rollout and maintenance operators can verify hold lists before reboots.",
+      "description": "Lists forensic asset holds across cases or for a specific resource. Defaults to active unexpired holds so rollout and maintenance operators can verify hold lists before reboots. active_count covers every active hold the filters match, not only the returned page.",
       "scope": "read",
       "write": false,
       "account_only": false,
@@ -31055,7 +31055,7 @@
     {
       "name": "inventory.maintenance_window_simulate",
       "title": "Simulate maintenance window duration against rollout profiles",
-      "description": "Calculates what percentage of services, TL1/TL2 critical groups, and open patchable CVEs can be patched across candidate maintenance window lengths (in minutes). It works only from the rollout profiles an administrator typed in, including their CVE counts. A group fits whole or not at all, a group that needs no window always fits unless held, and dependencies are not modeled. Active forensic asset holds surface in held_resources_count, held_resource_uids, and held_groups, and held groups are withheld from fitting in scenarios and included in unpatched_groups. owner_team never hides a hold on a group it selects. A percentage is null when there is nothing to measure.",
+      "description": "Calculates what percentage of services, TL1/TL2 critical groups, and open patchable CVEs can be patched across candidate maintenance window lengths (in minutes). It works only from the rollout profiles an administrator typed in, including their CVE counts. A group fits whole or not at all, a group that needs no window always fits unless held, and dependencies are not modeled. Active forensic asset holds surface in held_resources_count, held_resource_uids, and held_groups, and held groups are withheld from fitting in scenarios and included in unpatched_groups. Both the group stored on a hold and the current inventory group of its host are held. owner_team never hides a hold on a group it selects. A percentage is null when there is nothing to measure.",
       "scope": "read",
       "write": false,
       "account_only": false,

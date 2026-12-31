@@ -766,7 +766,8 @@ export const inventoryMaintenanceWindowSimulate = defineCapability({
     'whole or not at all, a group that needs no window always fits unless held, and dependencies ' +
     'are not modeled. Active forensic asset holds surface in held_resources_count, ' +
     'held_resource_uids, and held_groups, and held groups are withheld from fitting in scenarios ' +
-    'and included in unpatched_groups. owner_team never hides a hold on a group it selects. A ' +
+    'and included in unpatched_groups. Both the group stored on a hold and the current inventory ' +
+    'group of its host are held. owner_team never hides a hold on a group it selects. A ' +
     'percentage is null when there is nothing to measure.',
   scope: 'read',
   write: false,
@@ -808,8 +809,12 @@ export const inventoryMaintenanceWindowSimulate = defineCapability({
         and (${input.owner_team ?? null}::text is null or owner_team = ${input.owner_team ?? null})
       order by group_key asc`;
     const profiles = rows.map((row) => rolloutProfileFromRow(row));
-    const heldRows = await ctx.db<{ resource_uid: string; resource_group: string | null }[]>`
-      select distinct h.resource_uid, coalesce(h.resource_group, m.resource_group) as resource_group
+    const groupKeys = profiles.map((p) => p.group_key);
+    // The host may have moved, or its hold may name the group differently, so both groups are held.
+    const heldRows = await ctx.db<
+      { resource_uid: string; hold_group: string | null; live_group: string | null }[]
+    >`
+      select distinct h.resource_uid, h.resource_group as hold_group, m.resource_group as live_group
       from case_asset_holds h
       left join cloud_resources cr
         on (
@@ -823,14 +828,15 @@ export const inventoryMaintenanceWindowSimulate = defineCapability({
         and (
           ${input.owner_team ?? null}::text is null
           or m.owner_team = ${input.owner_team ?? null}
-          or coalesce(h.resource_group, m.resource_group) = any(${profiles.map((p) => p.group_key)}::text[])
+          or h.resource_group = any(${groupKeys}::text[])
+          or m.resource_group = any(${groupKeys}::text[])
         )
       order by h.resource_uid asc`;
     const heldUids = [...new Set(heldRows.map((r) => r.resource_uid))];
     const heldGroups = [
       ...new Set(
         heldRows
-          .map((r) => r.resource_group)
+          .flatMap((r) => [r.hold_group, r.live_group])
           .filter((g): g is string => g !== null && g.trim() !== '')
       ),
     ].sort();
