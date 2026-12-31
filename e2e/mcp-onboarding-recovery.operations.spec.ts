@@ -1,6 +1,6 @@
 // End-to-end verification of clean first-time read-only MCP onboarding, keyboard-only
 // accessibility (WCAG 2.2 AA), missing/malformed/expired/revoked/origin-mismatch credentials,
-// live panoptes-cli MCP verification against the compiled Panoptes API + real Postgres 17,
+// live panoptes-cli MCP verification against the compiled Panoptes API + real Postgres,
 // and keyboard-driven credential recovery.
 import { spawn } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

@@ -476,7 +476,7 @@ function snapshot({
     set local timezone='UTC';
     do $$
     begin
-      if current_setting('server_version_num')::int/10000<>17 or
+      if current_setting('server_version_num')::int/10000 not in (17,19) or
          (select count(*) from public.schema_migrations)<> (select count(*) from (values ${ledger}) r) or
          exists(select * from (values ${ledger}) r except select name,sha256 from public.schema_migrations)
          or exists(select tablename from pg_catalog.pg_tables where schemaname='public'

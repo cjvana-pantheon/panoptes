@@ -1,4 +1,4 @@
-// Real PostgreSQL 17 verification for `posture.fix_impact`:
+// Real PostgreSQL verification for `posture.fix_impact`:
 // proves deterministic multi-repo chokepoint ranking across findings, attack chains, graph nodes,
 // KEV metadata, repo filtering, untrusted framing, and least-privilege `panoptes_app` access.
 

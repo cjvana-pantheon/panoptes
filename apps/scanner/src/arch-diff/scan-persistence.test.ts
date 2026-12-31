@@ -1,4 +1,4 @@
-// End-to-end Postgres 17 integration test proving that `code.scan` extracts and persists
+// End-to-end Postgres integration test proving that `code.scan` extracts and persists
 // Living Architecture Security Snapshots into `architecture_snapshots` across commits,
 // deduplicates repeat scans of the same commit, and exposes commit-to-commit diffs through
 // `architecture.snapshot_latest` and `architecture.changelog`.

@@ -1466,7 +1466,7 @@ export function SiemWorkspaceView(props: SiemWorkspaceViewProps): ReactNode {
             </StatusPill>
           </div>
           <span>
-            Partition-pruned PostgreSQL 17 SIEM ingestion for OCSF, CEF, Syslog, CloudTrail, WAF,
+            Partition-pruned PostgreSQL SIEM ingestion for OCSF, CEF, Syslog, CloudTrail, WAF,
             Kubernetes audit, DNS query, SCM audit, and eBPF EDR streams with zero-regex correlation
             rules and deterministic IOC matching.
           </span>

@@ -24,7 +24,7 @@ Both paths below work identically with either the OCI registry chart (`oci://ghc
 
 ## Path A: Fastest single-cluster install (built-in PostgreSQL 17)
 
-When `postgresql.enabled=true`, the chart deploys a hardened single-instance PostgreSQL 17 StatefulSet (`postgres:17@sha256:...`, non-root UID `999`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `PGDATA=/var/lib/postgresql/data/pgdata`, PVC-backed storage, SCRAM-SHA-256 authentication, and a strict NetworkPolicy allowing TCP `5432` only from Panoptes pods). You do not need to assemble DSN strings manually.
+When `postgresql.enabled=true`, the chart deploys a hardened single-instance PostgreSQL 17 StatefulSet (`postgres:17@sha256:...`, non-root UID `999`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `PGDATA=/var/lib/postgresql/data/pgdata`, PVC-backed storage, SCRAM-SHA-256 authentication, and a strict NetworkPolicy allowing TCP `5432` only from Panoptes pods). You do not need to assemble DSN strings manually. The bundled database stays on PostgreSQL 17 while Compose uses 19. Changing `postgresql.image` to a new major does not move its data, and the pod will not start on the old files. The bundled database stays on PostgreSQL 17 while Compose uses 19. Changing `postgresql.image` to a new major does not move its data, and the pod will not start on the old files.
 
 Generate two URL-safe passwords (`[a-zA-Z0-9._~-]`, 16 to 128 characters; always use `openssl rand -hex 24`, not `openssl rand -base64`) and install in two commands:
 

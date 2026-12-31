@@ -27,8 +27,8 @@ function start({ steps, ledger }) {
   // Apply only installed, trusted SQL. Do not run functions, SQL or client
   // commands from an archive. Keep foreign keys and data checks enabled.
   return `begin;
-    do $$ begin if current_setting('server_version_num')::int/10000<>17
-      then raise exception 'Expected PostgreSQL 17'; end if; end $$;
+    do $$ begin if current_setting('server_version_num')::int/10000 not in (17,19)
+      then raise exception 'Expected PostgreSQL 17 or 19'; end if; end $$;
     create table public.schema_migrations(
       name text primary key,sha256 text not null,applied_at timestamptz not null default now());
     ${steps.map((s) => s.sql).join('\n')}
