@@ -522,6 +522,208 @@ describe('application events', () => {
       ).toEqual([{ key: 'distributed_credential_stuffing' }, { key: 'signup_bot_burst' }]);
     }));
 
+  it('keeps running later rules when one rule exceeds the context limit', () =>
+    withRuntimeTestDb(async (db) => {
+      await ensureDetectionRows(db);
+      const now = new Date('2026-12-20T12:00:00.000Z');
+      const context = { db, now: () => now };
+      const message = 'Too many context records. Select a shorter time range.';
+      // One monitoring account signs in every two minutes for 80 days, so even one of its new
+      // events needs more than 50,000 earlier ones. Newest first, so any page of it overflows.
+      await db`
+        insert into events (source, ingest_key, at, actor_kind, actor_id, action, outcome, country)
+        select 'northwind-prod', 'check-' || g, ${now}::timestamptz - g * interval '2 minutes',
+          'user', 'login-monitor', 'sign_in', 'success', 'CA'
+        from generate_series(1, 57600) as g`;
+      await db`
+        insert into events (source, ingest_key, at, actor_kind, actor_id, target_kind, target_id, action, outcome)
+        select 'northwind-prod', 'delete-' || g, ${now}::timestamptz - g * interval '10 seconds',
+          'user', 'editor', 'record', 'record-' || g, 'delete', 'success'
+        from generate_series(1, 8) as g
+        union all
+        select 'northwind-prod', 'webhook-' || g, ${now}::timestamptz - g * interval '10 seconds',
+          'system', null, 'webhook_provider', 'payments', 'webhook_failed', 'failure'
+        from generate_series(1, 8) as g`;
+      await db`
+        update detections set enabled = true, enabled_at = ${new Date(now.getTime() - 3600_000)}
+        where key in ('rapid_deletions', 'unfamiliar_region', 'webhook_failure_burst')`;
+      const [high] = await db<{ id: string }[]>`select max(id)::text as id from events`;
+      const state = () => db`
+        select key, cursor_event_id::text as cursor, last_run_at is not null as ran
+        from detections where enabled order by key`;
+
+      // Stopping the job still stops the run at once, before the risk scores and later rules.
+      const stop = new AbortController();
+      await expect(
+        evaluateNewEvents({
+          ...context,
+          signal: stop.signal,
+          alertOpened: () => {
+            stop.abort(new Error('Stopped.'));
+          },
+        })
+      ).rejects.toThrow('Stopped.');
+      expect(await state()).toEqual([
+        { key: 'rapid_deletions', cursor: high?.id, ran: true },
+        { key: 'unfamiliar_region', cursor: '0', ran: false },
+        { key: 'webhook_failure_burst', cursor: '0', ran: false },
+      ]);
+      expect(await db`select identity_key from identity_risk`).toHaveLength(0);
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const error: unknown = await evaluateNewEvents(context).catch((e: unknown) => e);
+        expect(await state()).toEqual([
+          { key: 'rapid_deletions', cursor: high?.id, ran: true },
+          { key: 'unfamiliar_region', cursor: '0', ran: false },
+          { key: 'webhook_failure_burst', cursor: high?.id, ran: true },
+        ]);
+        expect(error).toMatchObject({
+          name: 'ContextLimitError',
+          message: 'Too many context records for these rules: unfamiliar_region.',
+        });
+        expect(
+          await db`
+            select d.key, a.event_count from alerts a join detections d on d.id = a.detection_id
+            order by d.key`
+        ).toEqual([
+          { key: 'rapid_deletions', event_count: 8 },
+          { key: 'webhook_failure_burst', event_count: 8 },
+        ]);
+        expect(await db`select identity_key from identity_risk`).toEqual([
+          { identity_key: 'user:editor' },
+        ]);
+      }
+
+      // A check of stored activity has a range to shorten, so it keeps its own message.
+      await expect(
+        rerunDetection({
+          ...context,
+          key: 'unfamiliar_region',
+          since: new Date(now.getTime() - 85 * 86_400_000),
+          until: now,
+        })
+      ).rejects.toThrow(message);
+    }));
+
+  it('evaluates fewer new events at a time when a full page exceeds the context limit', () =>
+    withRuntimeTestDb(async (db) => {
+      await ensureDetectionRows(db);
+      const now = new Date('2026-12-20T12:00:00.000Z');
+      const fresh = new Date(now.getTime() - 3600_000);
+      // 520 people with 110 earlier sign-ins each. A page of 500 needs 55,500 records.
+      await db`
+        insert into events (source, ingest_key, at, actor_kind, actor_id, action, outcome, country)
+        select 'northwind-prod', 'past-' || p || '-' || g,
+          ${now}::timestamptz - interval '1 day' - g * interval '18 hours',
+          'user', 'person-' || p, 'sign_in', 'success', 'CA'
+        from generate_series(1, 520) as p, generate_series(1, 110) as g`;
+      // The first full page fits. The second one does not, and holds the only new region.
+      await db`
+        insert into events (source, ingest_key, at, actor_kind, actor_id, action, outcome, country)
+        select 'northwind-prod', 'quiet-' || g, ${now}::timestamptz - interval '30 minutes',
+          'user', 'quiet', 'sign_in', 'success', 'CA'
+        from generate_series(1, 500) as g`;
+      await db`
+        insert into events (source, ingest_key, at, actor_kind, actor_id, action, outcome, country)
+        select 'northwind-prod', 'new-' || p, ${now}::timestamptz - interval '10 minutes',
+          'user', 'person-' || p, 'sign_in', 'success', case when p = 300 then 'DE' else 'CA' end
+        from generate_series(1, 520) as p`;
+      await db`
+        update detections set enabled = true, enabled_at = ${fresh}
+        where key = 'unfamiliar_region'`;
+
+      const result = await evaluateNewEvents({ db, now: () => now });
+      expect(result).toMatchObject({ detections: 1, events_judged: 1020, alerts_opened: 1 });
+      expect(await db`select actor_id, event_count from alerts`).toEqual([
+        { actor_id: 'person-300', event_count: 1 },
+      ]);
+      expect(
+        await db`
+          select cursor_event_id = (select max(id) from events) as done
+          from detections where key = 'unfamiliar_region'`
+      ).toEqual([{ done: true }]);
+    }));
+
+  it('stops retrying an oversized rule after a while and continues in the next run', () =>
+    withRuntimeTestDb(async (db) => {
+      await ensureDetectionRows(db);
+      const start = new Date('2026-12-20T12:00:00.000Z');
+      // Two login checks sign in every four minutes for 72 days. One of them fits in a page, both
+      // together do not, and their events alternate. So only pages of one new event fit.
+      await db`
+        insert into events (source, ingest_key, at, actor_kind, actor_id, action, outcome, country)
+        select 'northwind-prod', 'check-' || a || '-' || g,
+          ${start}::timestamptz - g * interval '4 minutes', 'user', 'login-check-' || a,
+          'sign_in', 'success', case when g = 6 and a = 2 then 'DE' else 'CA' end
+        from generate_series(26000, 1, -1) as g, generate_series(1, 2) as a
+        order by g desc, a`;
+      await db`
+        insert into events (source, ingest_key, at, actor_kind, actor_id, target_kind, target_id, action, outcome)
+        select 'northwind-prod', 'delete-' || g, ${start}::timestamptz - g * interval '10 seconds',
+          'user', 'editor', 'record', 'record-' || g, 'delete', 'success'
+        from generate_series(1, 8) as g`;
+      // A second rule with the same problem. It runs after the first one.
+      const rule = platformRules().find((r) => r.key === 'unfamiliar_region');
+      if (!rule) throw new Error('Missing region rule');
+      await db`
+        with d as (
+          insert into detections (key, title, severity, definition, kind, version, created_by)
+          values ('zz_region_copy', 'Region copy', 'low', '{}', 'rule', 1, 'system') returning id
+        )
+        insert into detection_versions (detection_id, version, document, created_by_kind)
+        select id, 1, ${db.json({ ...rule.document, key: 'zz_region_copy' })}, 'system' from d`;
+      await db`
+        update detections set enabled = true, enabled_at = ${new Date(start.getTime() - 25 * 60_000)}
+        where key in ('rapid_deletions', 'unfamiliar_region', 'zz_region_copy')`;
+      const unread = () => db<{ key: string; events: number }[]>`
+        select d.key, (select count(*)::int from events e where e.id > d.cursor_event_id
+          and e.action = 'sign_in' and e.at > d.enabled_at) as events
+        from detections d where d.enabled and d.key <> 'rapid_deletions' order by d.key`;
+      const scored = () => db`select identity_key from identity_risk order by identity_key`;
+      expect(await unread()).toEqual([
+        { key: 'unfamiliar_region', events: 12 },
+        { key: 'zz_region_copy', events: 12 },
+      ]);
+
+      // A clock that moves three seconds each time it is read.
+      let reads = 0;
+      const now = () => new Date(start.getTime() + reads++ * 3000);
+
+      // The risk scores do not wait for the retries, which the job limit can cut short.
+      const stop = new AbortController();
+      await expect(
+        evaluateNewEvents({
+          db,
+          now,
+          signal: stop.signal,
+          heartbeat: () => {
+            stop.abort(new Error('Stopped.'));
+            return Promise.resolve();
+          },
+        })
+      ).rejects.toThrow('Stopped.');
+      expect(await unread()).toEqual([
+        { key: 'unfamiliar_region', events: 11 },
+        { key: 'zz_region_copy', events: 12 },
+      ]);
+      expect(await scored()).toEqual([{ identity_key: 'user:editor' }]);
+
+      // Each rule gets its own share of time, so the first one does not hold up the second.
+      const result = await evaluateNewEvents({ db, now });
+      expect(result).toMatchObject({ detections: 2, alerts_opened: 2 });
+      const left = await unread();
+      expect(left).toHaveLength(2);
+      for (const { key, events } of left) {
+        expect(events, key).toBeGreaterThan(0);
+        expect(events, key).toBeLessThan(11);
+      }
+      // The retries opened alerts, so the scores include them.
+      expect(await scored()).toEqual([
+        { identity_key: 'user:editor' },
+        { identity_key: 'user:login-check-2' },
+      ]);
+    }));
+
   it('describes refused signups as attempts, not accounts', () => {
     const rule = platformRules().find((r) => r.key === 'signup_bot_burst');
     if (!rule) throw new Error('Missing signup rule');
