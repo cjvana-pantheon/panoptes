@@ -51,6 +51,7 @@ const ALLOWED_TOPICS = [
   'provider_stale',
   'job_failed',
   'digest',
+  'unanswered',
   'autoupdate',
 ] as const;
 
@@ -314,7 +315,7 @@ export const alertSinksUpsert = defineCapability({
       .min(1)
       .max(ALLOWED_TOPICS.length)
       .refine((items) => new Set(items).size === items.length, 'topics must be distinct')
-      .default(['finding', 'alert', 'case_opened', 'overdue']),
+      .default(['finding', 'alert', 'case_opened', 'overdue', 'unanswered']),
     target_config: jsonObjectSchema.default({}),
     secret: storedTextSchema(1, 3072).optional(),
   }),
@@ -327,6 +328,14 @@ export const alertSinksUpsert = defineCapability({
     const env = ctx.env ?? process.env;
     const cleanName = input.name.trim();
     const targetConfig = validateTargetConfig(input.kind, input.target_config);
+    // Every reminder would open another ticket.
+    const topics =
+      input.kind === 'jira' || input.kind === 'linear'
+        ? input.topics.filter((topic) => topic !== 'unanswered')
+        : input.topics;
+    if (topics.length === 0) {
+      throw new PanoptesError('invalid_input', 'Jira and Linear sinks cannot receive reminders');
+    }
     const now = ctx.now();
 
     if (input.secret !== undefined) {
@@ -341,7 +350,7 @@ export const alertSinksUpsert = defineCapability({
             name = ${cleanName},
             enabled = ${input.enabled},
             min_severity = ${input.min_severity},
-            topics = ${input.topics},
+            topics = ${topics},
             target_config = ${ctx.db.json(targetConfig)},
             last_error = null,
             updated_at = ${now}
@@ -369,7 +378,7 @@ export const alertSinksUpsert = defineCapability({
           (kind, name, enabled, min_severity, topics, target_config, created_by, created_at, updated_at)
         values
           (${input.kind}, ${cleanName}, ${input.enabled}, ${input.min_severity},
-           ${input.topics}, ${ctx.db.json(targetConfig)}, ${actorId}, ${now}, ${now})
+           ${topics}, ${ctx.db.json(targetConfig)}, ${actorId}, ${now}, ${now})
         on conflict (kind, name) do update set
           enabled = excluded.enabled,
           min_severity = excluded.min_severity,

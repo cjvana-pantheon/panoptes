@@ -9,6 +9,7 @@ import {
   identityKeyOf,
   maxSeverity,
   parseIdentityKey,
+  TRIMMED_CHARACTERS,
 } from './engine.js';
 import { listNames, loadLists } from './lists.js';
 import {
@@ -173,9 +174,10 @@ export async function evaluatePage(
       target_kind: string | null;
       target_id: string | null;
       ip: string | null;
+      user_agent: string | null;
     }[]
   >`
-  select id::text,at,source,actor_kind,actor_id,target_kind,target_id,host(ip) as ip from events e where e.id>${after}::bigint and e.id<=${through}::bigint
+  select id::text,at,source,actor_kind,actor_id,target_kind,target_id,host(ip) as ip,user_agent from events e where e.id>${after}::bigint and e.id<=${through}::bigint
    and action=any(${rule.actions}::text[])
    ${range ? tx`and at>=${range.since} and at<${range.until}` : tx``}
    ${enabledAt ? tx`and at>${enabledAt}` : tx``}
@@ -205,6 +207,11 @@ export async function evaluatePage(
   const networks = [
     ...new Set(fresh.map((row) => networkOf(row.ip)).filter((net): net is string => net !== null)),
   ];
+  const userAgents = [
+    ...new Set(
+      fresh.map((row) => row.user_agent?.trim() ?? '').filter((ua): ua is string => ua.length > 0)
+    ),
+  ];
   const targetScope = buildTargetScope(tx, fresh);
   const scoped = rule.document.match.single
     ? tx`and e.id=any(${fresh.map((row) => row.id)}::bigint[])`
@@ -220,7 +227,11 @@ export async function evaluatePage(
           ? networks.length > 0
             ? tx`and e.ip is not null and e.ip <<= any(${networks}::cidr[])`
             : tx`and false`
-          : tx``;
+          : rule.document.alert.subject.includes('user_agent')
+            ? userAgents.length > 0
+              ? tx`and btrim(e.user_agent,${TRIMMED_CHARACTERS})=any(${userAgents}::text[])`
+              : tx`and false`
+            : tx``;
   const records = await tx`
    select e.id::text,e.at,e.source,e.actor_kind,e.actor_id,e.target_kind,e.target_id,e.action,e.outcome,
      e.asn,e.country,host(e.ip) as ip,e.user_agent,e.address_lists
@@ -278,6 +289,10 @@ export async function evaluatePage(
     } else if (by === 'network') {
       if (networks.length > 0) {
         historyScope = tx`and e.ip is not null and e.ip <<= any(${networks}::cidr[])`;
+      }
+    } else if (by === 'user_agent') {
+      if (userAgents.length > 0) {
+        historyScope = tx`and btrim(e.user_agent,${TRIMMED_CHARACTERS})=any(${userAgents}::text[])`;
       }
     } else if (targetScope.hasSubjects) {
       historyScope = targetScope.fragment;

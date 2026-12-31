@@ -1,11 +1,19 @@
 // Read-only Auth0 Management API collector (https://<tenant>.auth0.com/api/v2/*).
 // Reads tenant logs (/api/v2/logs), Guardian MFA factors, and connection security settings.
+import { setTimeout } from 'node:timers/promises';
 import { isAddress } from '@panoptes/capabilities';
 import type { EventAction, EventInput } from '@panoptes/core';
 import { z } from 'zod';
 import type { ProviderCollectionResult, ProviderHealthResult } from './cloud-types.js';
 import { collectionWindow, createProviderHttpClient, ReadError } from './read.js';
 import { digest, type RemoteFeed } from './settings.js';
+
+const AUTH0_PAGE_SIZE = 100;
+const AUTH0_MAX_LOG_PAGES = 10;
+const AUTH0_TIMEOUT_MS = 20_000;
+// Between the starts of two requests. All 22 then need at least 10.5 of the 20 seconds.
+const AUTH0_REQUEST_INTERVAL_MS = 500;
+const MAX_USER_AGENT_CHARS = 1_000;
 
 const auth0LogsSchema = z
   .array(
@@ -14,11 +22,26 @@ const auth0LogsSchema = z
       date: z.iso.datetime({ offset: true }),
       type: z.string().min(1).max(32),
       user_id: z.string().optional(),
+      // Optional context. A value of another type is dropped instead of failing the whole read.
+      user_name: z.string().optional().catch(undefined),
       ip: z.string().optional(),
+      user_agent: z.string().optional().catch(undefined),
       client_id: z.string().optional(),
     })
   )
-  .max(100);
+  .max(AUTH0_PAGE_SIZE);
+
+function sanitizeUserAgent(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const clean = raw.replaceAll('\0', '').toWellFormed().trim();
+  if (clean === '') return undefined;
+  if (clean.length <= MAX_USER_AGENT_CHARS) return clean;
+  let bounded = clean.slice(0, MAX_USER_AGENT_CHARS);
+  const last = bounded.charCodeAt(bounded.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) bounded = bounded.slice(0, -1);
+  const trimmed = bounded.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
 
 const auth0FactorsSchema = z
   .array(
@@ -45,6 +68,17 @@ const auth0ConnectionsSchema = z
   )
   .max(50);
 
+const ACCOUNT_TARGETED_ACTIONS = new Set<EventAction>([
+  'password_reset_requested',
+  'sign_in',
+  'sign_in_failed',
+  'account_created',
+  'password_changed',
+  'session_revoked',
+  'idp_mfa_bypassed',
+  'mfa_changed',
+]);
+
 function classifyAuth0LogType(type: string): {
   action: EventAction;
   outcome: 'success' | 'failure' | 'denied';
@@ -58,10 +92,30 @@ function classifyAuth0LogType(type: string): {
     case 'fp':
     case 'fu':
     case 'fcoa':
+    case 'fcoap':
       return { action: 'sign_in_failed', outcome: 'failure' };
+    case 'pwd_leak':
     case 'limit_wc':
     case 'limit_mu':
       return { action: 'sign_in_failed', outcome: 'denied' };
+    case 'limit_sul':
+      return { action: 'rate_limit_counted', outcome: 'denied' };
+    case 'ss':
+      return { action: 'account_created', outcome: 'success' };
+    case 'fs':
+      return { action: 'account_created', outcome: 'failure' };
+    case 'scp':
+      return { action: 'password_changed', outcome: 'success' };
+    case 'fcp':
+      return { action: 'password_changed', outcome: 'failure' };
+    case 'scpr':
+      return { action: 'password_reset_requested', outcome: 'success' };
+    case 'fcpr':
+      return { action: 'password_reset_requested', outcome: 'failure' };
+    case 'srrt':
+      return { action: 'session_revoked', outcome: 'success' };
+    case 'frrt':
+      return { action: 'session_revoked', outcome: 'failure' };
     case 'gd_unenroll':
     case 'gd_recovery_failed':
       return { action: 'idp_mfa_bypassed', outcome: 'failure' };
@@ -76,66 +130,99 @@ function classifyAuth0LogType(type: string): {
   }
 }
 
+interface PageClock {
+  now(): number;
+  sleep(ms: number): Promise<unknown>;
+}
+const systemClock: PageClock = { now: () => performance.now(), sleep: (ms) => setTimeout(ms) };
+
 export async function collectAuth0(
   feed: RemoteFeed,
   now: Date,
   cursor: Date | null,
   createdAt: Date,
   fetcher: typeof fetch,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  clock: PageClock = systemClock
 ): Promise<ProviderCollectionResult> {
   const origin = feed.origin ?? `https://${feed.resource}`;
   const range = collectionWindow(now, cursor, createdAt);
   if (range.empty) return { events: [], through: range.until };
 
   const headers = { Authorization: 'Bearer ' + feed.credential };
+  // New entries, two settings checks and the replay.
+  const maxRequests = AUTH0_MAX_LOG_PAGES * 2 + 2;
   const client = createProviderHttpClient({
     allowedOrigins: [origin],
     now,
     fetcher,
+    maxRequests,
+    timeoutMs: AUTH0_TIMEOUT_MS,
     ...(signal ? { signal } : {}),
   });
 
-  const events: EventInput[] = [];
+  let nextRequestAt = clock.now();
+  const request = async <S extends z.ZodType>(path: string, schema: S) => {
+    const wait = nextRequestAt - clock.now();
+    if (wait > 0) await clock.sleep(wait);
+    nextRequestAt = clock.now() + AUTH0_REQUEST_INTERVAL_MS;
+    return client.requestJson(`${origin}/api/v2/${path}`, { method: 'GET', headers }, schema);
+  };
 
-  // 1. Tenant Logs (/api/v2/logs)
-  const query = `date:[${range.from.toISOString()} TO ${range.until.toISOString()}]`;
-  const params = new URLSearchParams({
-    q: query,
-    per_page: '100',
-    sort: 'date:1',
-  });
-  const logs = await client.requestJson(
-    `${origin}/api/v2/logs?${params.toString()}`,
-    { method: 'GET', headers },
-    auth0LogsSchema
-  );
-  for (const row of logs) {
-    const classified = classifyAuth0LogType(row.type);
-    events.push({
-      source: feed.source,
-      event_id: digest(`auth0:log:${row.log_id}`),
-      at: row.date,
-      action: classified.action,
-      outcome: classified.outcome,
-      actor: row.user_id
-        ? { kind: 'user', id: digest(`${feed.source}:${row.user_id}`) }
-        : { kind: 'anonymous' },
-      ...(row.client_id
-        ? { target: { kind: 'api_key', id: digest(`${feed.source}:${row.client_id}`) } }
-        : {}),
-      ...(row.ip && isAddress(row.ip) ? { ip: row.ip } : {}),
-      detail: { log_type: row.type },
-    });
+  type Auth0LogRow = z.infer<typeof auth0LogsSchema>[number];
+  const seenLogIds = new Set<string>();
+  // Every page before the last one is full. `stopped` says why the tenant's answer ended early.
+  const readLogs = async (from: Date, to: Date, sort: 'date:1' | 'date:-1') => {
+    const rows: Auth0LogRow[] = [];
+    for (let page = 0; page < AUTH0_MAX_LOG_PAGES; page += 1) {
+      const params = new URLSearchParams({
+        q: `date:[${from.toISOString()} TO ${to.toISOString()}]`,
+        per_page: String(AUTH0_PAGE_SIZE),
+        sort,
+        ...(page > 0 ? { page: String(page) } : {}),
+      });
+      let logs: Auth0LogRow[];
+      try {
+        logs = await request(`logs?${params.toString()}`, auth0LogsSchema);
+      } catch (error) {
+        if (
+          !(error instanceof ReadError) ||
+          (error.kind !== 'rate_limited' && error.kind !== 'unreachable')
+        )
+          throw error;
+        return { rows, complete: false, stopped: error };
+      }
+      for (const row of logs) {
+        if (seenLogIds.has(row.log_id)) continue;
+        seenLogIds.add(row.log_id);
+        rows.push(row);
+      }
+      if (logs.length < AUTH0_PAGE_SIZE) return { rows, complete: true };
+    }
+    return { rows, complete: false };
+  };
+
+  // New entries come first. A slow or limited tenant would otherwise spend each poll on the replay.
+  const fresh = await readLogs(cursor ?? range.from, range.until, 'date:1');
+  if (!fresh.complete) {
+    const times = fresh.rows.map((row) => Date.parse(row.date));
+    const firstMs = Math.min(...times);
+    // Stop 1 ms before the last entry, so the next poll reads all of that millisecond.
+    const throughMs = Math.max(...times) - 1;
+    if (times.length === 0 || throughMs < firstMs || throughMs <= (cursor?.getTime() ?? 0))
+      throw fresh.stopped ?? new ReadError('window_full');
+    return {
+      events: fresh.rows.filter((row) => Date.parse(row.date) <= throughMs).map(toEvent),
+      through: new Date(throughMs),
+    };
   }
+
+  const events = fresh.rows.map(toEvent);
+  const result = { events, through: range.until };
 
   // 2. Guardian MFA factors check
   try {
-    const factors = await client.requestJson(
-      `${origin}/api/v2/guardian/factors`,
-      { method: 'GET', headers },
-      auth0FactorsSchema
-    );
+    const factors = await request('guardian/factors', auth0FactorsSchema);
     const enabledCount = factors.filter((f) => f.enabled).length;
     if (factors.length > 0 && enabledCount === 0) {
       events.push({
@@ -152,16 +239,13 @@ export async function collectAuth0(
       });
     }
   } catch (error) {
-    if (error instanceof ReadError && error.kind === 'rate_limited') throw error;
+    // Keep the entries already read, and leave a tenant alone once it refuses a request.
+    if (error instanceof ReadError && error.kind === 'rate_limited') return result;
   }
 
   // 3. Connection settings (detect disabled brute-force protection on db connections)
   try {
-    const connections = await client.requestJson(
-      `${origin}/api/v2/connections?per_page=25`,
-      { method: 'GET', headers },
-      auth0ConnectionsSchema
-    );
+    const connections = await request('connections?per_page=25', auth0ConnectionsSchema);
     for (const conn of connections) {
       if (conn.strategy === 'auth0' && conn.options?.brute_force_protection === false) {
         events.push({
@@ -177,10 +261,51 @@ export async function collectAuth0(
       }
     }
   } catch (error) {
-    if (error instanceof ReadError && error.kind === 'rate_limited') throw error;
+    // Keep the entries already read, and leave a tenant alone once it refuses a request.
+    if (error instanceof ReadError && error.kind === 'rate_limited') return result;
   }
 
-  return { events, through: range.until };
+  // 4. Replay the ten minutes before the checkpoint for entries that arrived late, newest first.
+  // Whatever does not fit in this poll is read again by the next one.
+  if (cursor !== null) {
+    const replay = await readLogs(range.from, cursor, 'date:-1');
+    events.push(...replay.rows.map(toEvent));
+  }
+  return result;
+
+  function toEvent(row: Auth0LogRow): EventInput {
+    const classified = classifyAuth0LogType(row.type);
+    const userAgent = sanitizeUserAgent(row.user_agent);
+    const userName = row.user_name?.trim().toLowerCase() ?? '';
+    const userKey = row.user_id?.trim() || userName;
+    const target =
+      ACCOUNT_TARGETED_ACTIONS.has(classified.action) && userKey
+        ? { kind: 'user', id: digest(`${feed.source}:${userKey}`) }
+        : row.client_id
+          ? { kind: 'api_key', id: digest(`${feed.source}:${row.client_id}`) }
+          : userKey
+            ? { kind: 'user', id: digest(`${feed.source}:${userKey}`) }
+            : undefined;
+    return {
+      source: feed.source,
+      event_id: digest(`auth0:log:${row.log_id}`),
+      at: row.date,
+      action: classified.action,
+      outcome: classified.outcome,
+      actor: row.user_id
+        ? { kind: 'user', id: digest(`${feed.source}:${row.user_id}`) }
+        : { kind: 'anonymous' },
+      ...(target ? { target } : {}),
+      ...(row.ip && isAddress(row.ip) ? { ip: row.ip } : {}),
+      ...(userAgent !== undefined ? { user_agent: userAgent } : {}),
+      detail: {
+        log_type: row.type,
+        ...(row.client_id
+          ? { client_id: digest(`${feed.source}:${row.client_id}`).slice(0, 16) }
+          : {}),
+      },
+    };
+  }
 }
 
 export async function checkAuth0Health(

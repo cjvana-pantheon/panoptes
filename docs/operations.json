@@ -39690,6 +39690,7 @@
               "proposal",
               "provider_stale",
               "response",
+              "unanswered",
               "workflow"
             ]
           },
@@ -39726,6 +39727,7 @@
                     "proposal",
                     "provider_stale",
                     "response",
+                    "unanswered",
                     "workflow",
                     "test"
                   ]
@@ -39883,6 +39885,7 @@
                     "proposal",
                     "provider_stale",
                     "response",
+                    "unanswered",
                     "workflow"
                   ]
                 },
@@ -39975,6 +39978,7 @@
               "proposal",
               "provider_stale",
               "response",
+              "unanswered",
               "workflow"
             ]
           },
@@ -40008,6 +40012,7 @@
                     "proposal",
                     "provider_stale",
                     "response",
+                    "unanswered",
                     "workflow"
                   ]
                 },
@@ -54647,7 +54652,7 @@
     {
       "name": "siem.rule_save",
       "title": "Save a SIEM correlation rule",
-      "description": "Validates, compiles, and saves a declarative zero-regex SIEM correlation rule or updates an existing rule configuration. Admin only.",
+      "description": "Validates, compiles, and saves a declarative zero-regex SIEM correlation rule or updates an existing rule configuration. Pass expected_rule, the rule as you last read it, to reject the save if someone changed it since. Admin only.",
       "scope": "admin",
       "write": true,
       "account_only": false,
@@ -54779,6 +54784,62 @@
                         "additionalProperties": false
                       }
                     }
+                  },
+                  "except": {
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "minItems": 1,
+                      "maxItems": 12,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": { "type": "string" },
+                          "equals": {
+                            "anyOf": [
+                              { "type": "string", "maxLength": 300 },
+                              { "type": "number" },
+                              { "type": "boolean" }
+                            ]
+                          },
+                          "in": {
+                            "minItems": 1,
+                            "maxItems": 100,
+                            "type": "array",
+                            "items": {
+                              "anyOf": [
+                                { "type": "string", "maxLength": 300 },
+                                { "type": "number" }
+                              ]
+                            }
+                          },
+                          "prefix": { "type": "string", "minLength": 1, "maxLength": 300 },
+                          "suffix": { "type": "string", "minLength": 1, "maxLength": 300 },
+                          "contains": { "type": "string", "minLength": 1, "maxLength": 300 },
+                          "cidr": {
+                            "anyOf": [
+                              { "type": "string" },
+                              {
+                                "minItems": 1,
+                                "maxItems": 32,
+                                "type": "array",
+                                "items": { "type": "string" }
+                              }
+                            ]
+                          },
+                          "gt": { "type": "number" },
+                          "gte": { "type": "number" },
+                          "lt": { "type": "number" },
+                          "lte": { "type": "number" },
+                          "exists": { "type": "boolean" },
+                          "case_insensitive": { "type": "boolean" },
+                          "negate": { "type": "boolean" }
+                        },
+                        "required": ["field"],
+                        "additionalProperties": false
+                      }
+                    }
                   }
                 },
                 "required": ["mode", "where"],
@@ -54839,6 +54900,62 @@
                   },
                   "any_of": {
                     "maxItems": 12,
+                    "type": "array",
+                    "items": {
+                      "minItems": 1,
+                      "maxItems": 12,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "field": { "type": "string" },
+                          "equals": {
+                            "anyOf": [
+                              { "type": "string", "maxLength": 300 },
+                              { "type": "number" },
+                              { "type": "boolean" }
+                            ]
+                          },
+                          "in": {
+                            "minItems": 1,
+                            "maxItems": 100,
+                            "type": "array",
+                            "items": {
+                              "anyOf": [
+                                { "type": "string", "maxLength": 300 },
+                                { "type": "number" }
+                              ]
+                            }
+                          },
+                          "prefix": { "type": "string", "minLength": 1, "maxLength": 300 },
+                          "suffix": { "type": "string", "minLength": 1, "maxLength": 300 },
+                          "contains": { "type": "string", "minLength": 1, "maxLength": 300 },
+                          "cidr": {
+                            "anyOf": [
+                              { "type": "string" },
+                              {
+                                "minItems": 1,
+                                "maxItems": 32,
+                                "type": "array",
+                                "items": { "type": "string" }
+                              }
+                            ]
+                          },
+                          "gt": { "type": "number" },
+                          "gte": { "type": "number" },
+                          "lt": { "type": "number" },
+                          "lte": { "type": "number" },
+                          "exists": { "type": "boolean" },
+                          "case_insensitive": { "type": "boolean" },
+                          "negate": { "type": "boolean" }
+                        },
+                        "required": ["field"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "except": {
+                    "maxItems": 100,
                     "type": "array",
                     "items": {
                       "minItems": 1,
@@ -55048,6 +55165,33 @@
                 "additionalProperties": false
               }
             ]
+          },
+          "expected_rule": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string" },
+              "description": { "type": "string" },
+              "severity": {
+                "type": "string",
+                "enum": ["info", "low", "medium", "high", "critical"]
+              },
+              "enabled": { "type": "boolean" },
+              "mitre_techniques": { "type": "array", "items": { "type": "string" } },
+              "definition": {
+                "type": "object",
+                "propertyNames": { "type": "string" },
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "title",
+              "description",
+              "severity",
+              "enabled",
+              "mitre_techniques",
+              "definition"
+            ],
+            "additionalProperties": false
           }
         },
         "required": ["rule_key", "title", "description", "severity", "definition"],
@@ -56053,9 +56197,9 @@
             "enum": ["info", "low", "medium", "high", "critical"]
           },
           "topics": {
-            "default": ["finding", "alert", "case_opened", "overdue"],
+            "default": ["finding", "alert", "case_opened", "overdue", "unanswered"],
             "minItems": 1,
-            "maxItems": 11,
+            "maxItems": 12,
             "type": "array",
             "items": {
               "type": "string",
@@ -56070,6 +56214,7 @@
                 "provider_stale",
                 "job_failed",
                 "digest",
+                "unanswered",
                 "autoupdate"
               ]
             }

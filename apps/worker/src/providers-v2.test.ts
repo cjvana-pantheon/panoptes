@@ -2,10 +2,11 @@ import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { eventInputSchema } from '@panoptes/capabilities';
 import { withRuntimeTestDb } from '@panoptes/db';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { collectProviders } from './providers.js';
-import { checkAuth0Health } from './providers/auth0.js';
+import { checkAuth0Health, collectAuth0 } from './providers/auth0.js';
 import { checkAwsHealth, signAwsV4Request } from './providers/aws.js';
 import { checkAzureHealth } from './providers/azure.js';
 import { checkDatadogHealth } from './providers/datadog.js';
@@ -23,6 +24,22 @@ const COMMIT_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 
 const urlOf = (input: Parameters<typeof fetch>[0]): URL =>
   new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+
+/** Time that moves only when a test or the collector under test moves it. */
+const fakeClock = () => {
+  let at = 0;
+  const advance = (ms: number) => {
+    at += ms;
+  };
+  return {
+    now: () => at,
+    advance,
+    sleep: (ms: number) => {
+      advance(ms);
+      return Promise.resolve();
+    },
+  };
+};
 
 let tempDir: string;
 let rsaPrivateKeyPem: string;
@@ -813,4 +830,476 @@ describe('10 new read-only providers end-to-end collection & health checks', () 
         provider: 'datadog',
       });
     }));
+
+  it('paginates Auth0 logs, preserves sanitized user_agent, classifies signup/reset/revocation/leak events, advances bursts, and fails closed on single-ms window_full', async () => {
+    const feed: RemoteFeed = {
+      provider: 'auth0',
+      source: 'provider-auth0-0123456789abcdef',
+      label: 'Acme Auth0',
+      configured: true,
+      resource: 'acme.us.auth0.com',
+      credential: 'synthetic-auth0-token-1234567890',
+    };
+    const seenPages: string[] = [];
+    const pagedFetcher: typeof fetch = (input) => {
+      const u = urlOf(input);
+      if (u.pathname === '/api/v2/logs') {
+        const page = u.searchParams.get('page') ?? '0';
+        seenPages.push(page);
+        if (page === '0') {
+          return Promise.resolve(
+            Response.json(
+              Array.from({ length: 100 }, (_, i) => ({
+                log_id: `p0-${i}`,
+                date: OBSERVED.toISOString(),
+                type:
+                  i === 0
+                    ? 'ss'
+                    : i === 1
+                      ? 'pwd_leak'
+                      : i === 2
+                        ? 'scpr'
+                        : i === 3
+                          ? 'scpr'
+                          : i === 4
+                            ? 'srrt'
+                            : 'fcoa',
+                // Include client_id on scpr rows so target precedence keeps distinct user targets.
+                client_id: 'oauth-app-1',
+                ...(i === 2
+                  ? { user_name: '  Alice@Example.Test  ' }
+                  : i === 3
+                    ? { user_name: 'alice@example.test' }
+                    : { user_name: `user-${i}@example.test` }),
+                ip: '198.51.100.10',
+                user_agent: i === 0 ? 'SyntheticUA/2.0\0 ' : 'SyntheticUA/2.0',
+              }))
+            )
+          );
+        }
+        return Promise.resolve(
+          Response.json([
+            {
+              log_id: 'p1-0',
+              date: OBSERVED.toISOString(),
+              type: 'limit_sul',
+              ip: '198.51.100.11',
+              user_agent: '   ',
+            },
+          ])
+        );
+      }
+      if (u.pathname === '/api/v2/guardian/factors') return Promise.resolve(Response.json([]));
+      if (u.pathname === '/api/v2/connections') return Promise.resolve(Response.json([]));
+      return Promise.resolve(new Response(null, { status: 404 }));
+    };
+
+    const result = await collectAuth0(
+      feed,
+      NOW,
+      null,
+      new Date(NOW.getTime() - 3600_000),
+      pagedFetcher,
+      undefined,
+      fakeClock()
+    );
+    expect(seenPages).toEqual(['0', '1']);
+    expect(result.events).toHaveLength(101);
+    for (const ev of result.events) {
+      expect(() => eventInputSchema.parse(ev)).not.toThrow();
+    }
+    expect(result.events[0]).toMatchObject({
+      action: 'account_created',
+      outcome: 'success',
+      user_agent: 'SyntheticUA/2.0',
+      target: { kind: 'user' },
+    });
+    expect(result.events[1]).toMatchObject({ action: 'sign_in_failed', outcome: 'denied' });
+    expect(result.events[2]).toMatchObject({
+      action: 'password_reset_requested',
+      outcome: 'success',
+      target: { kind: 'user' },
+    });
+    // Trimmed case-folded user_name variants hash to the exact same user target even with client_id set.
+    expect(result.events[2]?.target?.id).toBe(result.events[3]?.target?.id);
+    expect(result.events[2]?.target?.id).not.toBe(result.events[0]?.target?.id);
+    expect(result.events[4]).toMatchObject({
+      action: 'session_revoked',
+      outcome: 'success',
+    });
+    expect(result.events[100]).toMatchObject({ action: 'rate_limit_counted', outcome: 'denied' });
+    expect(result.events[100]?.user_agent).toBeUndefined();
+
+    // Multi-timestamp burst across all 10 pages advances safely to lastMs - 1 ms without deadlocking,
+    // and leaves the 10-minute replay for a poll that has caught up.
+    const cursor = new Date(NOW.getTime() - 30 * 60_000);
+    const seenFromQueries: string[] = [];
+    const burstFetcher: typeof fetch = (input) => {
+      const u = urlOf(input);
+      if (u.pathname === '/api/v2/logs') {
+        const q = u.searchParams.get('q') ?? '';
+        const page = Number(u.searchParams.get('page') ?? '0');
+        if (page === 0) seenFromQueries.push(q);
+        const startsAtCursor = q.includes(`date:[${cursor.toISOString()}`);
+        const baseMs = startsAtCursor ? cursor.getTime() + 1_000 : cursor.getTime() - 9 * 60_000;
+        return Promise.resolve(
+          Response.json(
+            Array.from({ length: 100 }, (_, i) => ({
+              log_id: `${startsAtCursor ? 'retry' : 'overlap'}-${page}-${i}`,
+              date: new Date(baseMs + (page * 100 + i) * 500).toISOString(),
+              type: 'fcoa',
+              ip: '198.51.100.12',
+              user_agent: 'SyntheticBurst/1.0',
+            }))
+          )
+        );
+      }
+      return Promise.resolve(Response.json([]));
+    };
+    const burstResult = await collectAuth0(
+      feed,
+      NOW,
+      cursor,
+      new Date(NOW.getTime() - 7200_000),
+      burstFetcher,
+      undefined,
+      fakeClock()
+    );
+    expect(seenFromQueries).toHaveLength(1);
+    expect(burstResult.through.getTime()).toBeGreaterThan(cursor.getTime());
+    expect(burstResult.events).toHaveLength(999);
+    for (const ev of burstResult.events) {
+      expect(() => eventInputSchema.parse(ev)).not.toThrow();
+    }
+
+    // Overflowing all 10 pages at a single unadvanceable timestamp fails closed with window_full.
+    const fullFetcher: typeof fetch = (input) => {
+      const u = urlOf(input);
+      if (u.pathname === '/api/v2/logs') {
+        const page = u.searchParams.get('page') ?? '0';
+        return Promise.resolve(
+          Response.json(
+            Array.from({ length: 100 }, (_, i) => ({
+              log_id: `full-${page}-${i}`,
+              date: OBSERVED.toISOString(),
+              type: 'fcoa',
+              ip: '198.51.100.12',
+              user_agent: 'SyntheticBurst/1.0',
+            }))
+          )
+        );
+      }
+      return Promise.resolve(Response.json([]));
+    };
+    await expect(
+      collectAuth0(
+        feed,
+        NOW,
+        null,
+        new Date(NOW.getTime() - 3600_000),
+        fullFetcher,
+        undefined,
+        fakeClock()
+      )
+    ).rejects.toThrow('window_full');
+  });
+});
+
+describe('Auth0 log reads that stop early', () => {
+  const feed: RemoteFeed = {
+    provider: 'auth0',
+    source: 'provider-auth0-0123456789abcdef',
+    label: 'Acme Auth0',
+    configured: true,
+    resource: 'acme.us.auth0.com',
+    credential: 'synthetic-auth0-token-1234567890',
+  };
+  const cursor = new Date(NOW.getTime() - 30 * 60_000);
+  const createdAt = new Date(NOW.getTime() - 7200_000);
+  const fullPage = (fromMs: number, page: number) =>
+    Response.json(
+      Array.from({ length: 100 }, (_, i) => ({
+        log_id: `log-${fromMs}-${page}-${i}`,
+        date: new Date(fromMs + (page * 100 + i) * 100).toISOString(),
+        type: 'fp',
+        user_name: 'alice@example.test',
+        ip: '198.51.100.12',
+        user_agent: 'SyntheticBurst/1.0',
+      }))
+    );
+  const stops: [string, () => Promise<Response>, string][] = [
+    [
+      'a 429',
+      () => Promise.resolve(new Response(null, { status: 429, headers: { 'retry-after': '600' } })),
+      'rate_limited',
+    ],
+    [
+      'the time limit',
+      () => Promise.reject(new DOMException('The operation timed out.', 'TimeoutError')),
+      'unreachable',
+    ],
+  ];
+
+  it.each(stops)('keeps the full pages read before %s', async (_name, stop) => {
+    const pages: string[] = [];
+    const result = await collectAuth0(
+      feed,
+      NOW,
+      cursor,
+      createdAt,
+      (input) => {
+        const u = urlOf(input);
+        const page = Number(u.searchParams.get('page') ?? '0');
+        pages.push(`${u.pathname}#${page}`);
+        return page < 3 ? Promise.resolve(fullPage(cursor.getTime() + 1_000, page)) : stop();
+      },
+      undefined,
+      fakeClock()
+    );
+    // The row at the boundary millisecond is left for the next poll, and no posture check follows.
+    const lastMs = cursor.getTime() + 1_000 + 299 * 100;
+    expect(result.through.getTime()).toBe(lastMs - 1);
+    expect(result.events).toHaveLength(299);
+    expect(pages).toEqual([0, 1, 2, 3].map((page) => `/api/v2/logs#${page}`));
+  });
+
+  const shortPage = (atMs: number, id: string) =>
+    Response.json([
+      { log_id: id, date: new Date(atMs).toISOString(), type: 'fp', ip: '198.51.100.12' },
+    ]);
+  const isReplay = (u: URL) => u.searchParams.get('sort') === 'date:-1';
+
+  it.each(stops)('keeps new entries when the replay is stopped by %s', async (_name, stop) => {
+    for (const readable of [0, 2]) {
+      const asked: string[] = [];
+      const result = await collectAuth0(
+        feed,
+        NOW,
+        cursor,
+        createdAt,
+        (input) => {
+          const u = urlOf(input);
+          const page = Number(u.searchParams.get('page') ?? '0');
+          if (u.pathname !== '/api/v2/logs') {
+            asked.push(u.pathname);
+            return Promise.resolve(Response.json([]));
+          }
+          asked.push(isReplay(u) ? `replay#${page}` : `new#${page}`);
+          if (!isReplay(u)) return Promise.resolve(shortPage(cursor.getTime() + 1_000, 'new'));
+          return page < readable
+            ? Promise.resolve(fullPage(cursor.getTime() - 9 * 60_000, page))
+            : stop();
+        },
+        undefined,
+        fakeClock()
+      );
+      expect(result.through).toEqual(new Date(NOW.getTime() - 2 * 60_000));
+      expect(result.events).toHaveLength(1 + readable * 100);
+      expect(asked).toEqual([
+        'new#0',
+        '/api/v2/guardian/factors',
+        '/api/v2/connections',
+        ...Array.from({ length: readable + 1 }, (_, page) => `replay#${page}`),
+      ]);
+    }
+  });
+
+  it.each(['/api/v2/guardian/factors', '/api/v2/connections'])(
+    'keeps the log pages when %s is rate limited',
+    async (limited) => {
+      const asked: string[] = [];
+      const result = await collectAuth0(
+        feed,
+        NOW,
+        cursor,
+        createdAt,
+        (input) => {
+          const u = urlOf(input);
+          asked.push(u.pathname);
+          if (u.pathname === limited)
+            return Promise.resolve(
+              new Response(null, { status: 429, headers: { 'retry-after': '600' } })
+            );
+          return Promise.resolve(
+            u.pathname === '/api/v2/logs'
+              ? shortPage(cursor.getTime() + 1_000, 'new')
+              : Response.json([])
+          );
+        },
+        undefined,
+        fakeClock()
+      );
+      expect(result.events).toHaveLength(1);
+      expect(result.through).toEqual(new Date(NOW.getTime() - 2 * 60_000));
+      // The tenant is not asked again in a poll that it has refused.
+      expect(asked.at(-1)).toBe(limited);
+    }
+  );
+
+  it('stores an entry once when it is in both the new entries and the replay', async () => {
+    const result = await collectAuth0(
+      feed,
+      NOW,
+      cursor,
+      createdAt,
+      (input) =>
+        Promise.resolve(
+          urlOf(input).pathname === '/api/v2/logs'
+            ? shortPage(cursor.getTime(), 'at-the-cursor')
+            : Response.json([])
+        ),
+      undefined,
+      fakeClock()
+    );
+    expect(result.events).toHaveLength(1);
+  });
+
+  it.each(stops)('reports %s when nothing new was read', async (_name, stop, kind) => {
+    let requests = 0;
+    await expect(
+      collectAuth0(
+        feed,
+        NOW,
+        cursor,
+        createdAt,
+        () => {
+          requests += 1;
+          return stop();
+        },
+        undefined,
+        fakeClock()
+      )
+    ).rejects.toMatchObject({ kind, retryMs: kind === 'rate_limited' ? 600_000 : 0 });
+    expect(requests).toBe(1);
+  });
+
+  it.each([
+    [50, 500],
+    [900, 900],
+  ])(
+    'spaces 22 requests that take %i ms each within the 20 second limit',
+    async (latency, spacing) => {
+      const clock = fakeClock();
+      const startedAt: number[] = [];
+      const result = await collectAuth0(
+        feed,
+        NOW,
+        cursor,
+        createdAt,
+        (input) => {
+          startedAt.push(clock.now());
+          clock.advance(latency);
+          const u = urlOf(input);
+          if (u.pathname !== '/api/v2/logs') return Promise.resolve(Response.json([]));
+          const page = Number(u.searchParams.get('page') ?? '0');
+          if (isReplay(u)) return Promise.resolve(fullPage(cursor.getTime() - 9 * 60_000, page));
+          return Promise.resolve(
+            page < 9
+              ? fullPage(cursor.getTime() + 1_000, page)
+              : shortPage(cursor.getTime() + 600_000, 'last')
+          );
+        },
+        undefined,
+        clock
+      );
+      expect(result.events).toHaveLength(901 + 1_000);
+      expect(startedAt).toHaveLength(22);
+      expect(startedAt.slice(1).map((at, i) => at - startedAt[i]!)).toEqual(
+        Array.from({ length: 21 }, () => spacing)
+      );
+      expect(clock.now() - startedAt[0]!).toBeLessThan(20_000);
+    }
+  );
+
+  // Entries a second, milliseconds a page takes, and pages the tenant allows in one poll.
+  it.each([
+    [0.9, 4_000, 22],
+    [1.6, 50, 22],
+    [2, 2_100, 22],
+    [1, 50, 5],
+  ])(
+    'keeps up with %d entries a second at %i ms a page and %i pages a poll',
+    async (perSecond, latency, allowed) => {
+      const start = NOW.getTime();
+      const step = Math.round(1000 / perSecond);
+      const stored = new Set<string>();
+      let at = start;
+      let through = new Date(start - 30 * 60_000);
+      const first = through.getTime();
+      while (at < start + 4 * 3600_000) {
+        const clock = fakeClock();
+        let asked = 0;
+        const result = await collectAuth0(
+          feed,
+          new Date(at),
+          through,
+          createdAt,
+          (input) => {
+            asked += 1;
+            if (asked > allowed) return stops[0]![1]();
+            clock.advance(latency);
+            if (clock.now() > 20_000) return stops[1]![1]();
+            const u = urlOf(input);
+            if (u.pathname !== '/api/v2/logs') return Promise.resolve(Response.json([]));
+            const [from = 0, to = 0] = [
+              ...(u.searchParams.get('q') ?? '').matchAll(/\d{4}-[^ \]]+Z/g),
+            ].map((match) => Date.parse(match[0]));
+            const page = Number(u.searchParams.get('page') ?? '0');
+            const low = Math.ceil(from / step);
+            const high = Math.floor(to / step);
+            const rows: object[] = [];
+            for (let i = page * 100; i < page * 100 + 100 && low + i <= high; i += 1) {
+              const n = isReplay(u) ? high - i : low + i;
+              rows.push({ log_id: `log-${n}`, date: new Date(n * step).toISOString(), type: 'fp' });
+            }
+            return Promise.resolve(Response.json(rows));
+          },
+          undefined,
+          clock
+        );
+        for (const event of result.events) stored.add(event.event_id ?? '');
+        through = result.through;
+        at += at - through.getTime() > 10 * 60_000 ? 60_000 : 5 * 60_000;
+      }
+      expect(at - through.getTime()).toBeLessThan(15 * 60_000);
+      // Nothing between the first checkpoint and the last one is missing.
+      expect(stored.size).toBeGreaterThanOrEqual(
+        Math.floor(through.getTime() / step) - Math.ceil(first / step)
+      );
+    }
+  );
+
+  it('reads past an unusable user_name or user_agent and still refuses a broken row', async () => {
+    const row = (id: string, extra: Record<string, unknown>) => ({
+      log_id: id,
+      date: OBSERVED.toISOString(),
+      type: 'fp',
+      client_id: 'oauth-app-1',
+      ip: '198.51.100.12',
+      ...extra,
+    });
+    const read = (rows: unknown[]) =>
+      collectAuth0(
+        feed,
+        NOW,
+        null,
+        createdAt,
+        (input) =>
+          Promise.resolve(Response.json(urlOf(input).pathname === '/api/v2/logs' ? rows : [])),
+        undefined,
+        fakeClock()
+      );
+    const result = await read([
+      row('null-fields', { user_name: null, user_agent: null }),
+      row('wrong-types', { user_name: 42, user_agent: { name: 'SyntheticUA/2.0' } }),
+      row('usable', { user_name: 'alice@example.test', user_agent: 'SyntheticUA/2.0' }),
+    ]);
+    expect(result.events.map((event) => [event.target?.kind, event.user_agent])).toEqual([
+      ['api_key', undefined],
+      ['api_key', undefined],
+      ['user', 'SyntheticUA/2.0'],
+    ]);
+    for (const broken of [{ log_id: null }, { date: 'yesterday' }, { type: 7 }])
+      await expect(read([row('broken', broken)])).rejects.toMatchObject({ kind: 'malformed' });
+  });
 });

@@ -7,7 +7,7 @@ Panoptes includes four tightly integrated, strictly defensive, deterministic-fir
 1. **Local Zero-Egress Behavioral ML and Pattern Intelligence (`panoptes-behavioral-v2.0.0`)** -- Sub-millisecond, `$0.00` local 3-member diverse calibrated neural ensemble + benign-only denoising autoencoder and 24-dim latent Mahalanobis OOD detector with epistemic uncertainty (Jensen-Shannon divergence), exact analytical feature attributions, counterfactual "what would normalize this?" explanations, live operator feedback calibration precision scorecard, live cross-layer telemetry fusion, Spectral DFT/FFT beaconing, EWMA acceleration, Markov kill-chain surprise, and multi-actor campaign correlation.
 2. **Smart Multi-Vendor WAF Mitigations and Paired Root-Cause Remediation Follow-Ups** -- Deterministic temporary perimeter rule suggestions across 7 native WAF providers (Cloudflare, AWS WAFv2, ModSecurity/CRS, NGINX, Google Cloud Armor, Fastly VCL, and Envoy / Istio, plus `other`), deterministic dry-run payload and bypass simulation, multi-finding rule consolidation, copyable Jira / GitHub / Linear root-cause remediation tickets and 4-step post-fix WAF retirement runbooks, explicitly framed as **Temporary Mitigations (never remediations)** and atomically paired with tracked root-cause fixes.
 3. **Opt-In Linux eBPF CO-RE Kernel EDR (`sensor/ebpf/`)** -- Strictly read-only, MIT-licensed Linux eBPF sensor (12 tracepoints, `CAP_BPF`/`CAP_PERFMON` only, Seccomp `RuntimeDefault`, in-agent sliding-window burst deduplication, plus Cilium Tetragon, Falco, Linux `auditd`, `/proc`, and `osquery` adapters and companion manifests under `charts/panoptes/examples/`) with 22 deterministic kernel rules, process lineage reconstruction, and runtime-to-finding correlation.
-4. **High-Volume Partitioned PostgreSQL SIEM (`POST /v1/siem/ingest`)** -- Native Node 24 `Content-Encoding: zstd` and `gzip` bomb-capped ingest with memory-bounded per-token `429` rate limiting, linear-time zero-ReDoS parsing across 8 log formats (including DNS Query with Shannon-entropy tunneling/DGA scoring and SCM Audit), native daily UTC range partitions with a mandatory 7-day retention floor, atomic hourly rollups, IOC matching, 20 declarative zero-regex correlation rules, safe linear-time structured SIEM query language (`parseSiemQuery`), and cross-layer attack stories with one-click case promotion (`siem.story_promote`).
+4. **High-Volume Partitioned PostgreSQL SIEM (`POST /v1/siem/ingest`)** -- Native Node 24 `Content-Encoding: zstd` and `gzip` bomb-capped ingest with memory-bounded per-token `429` rate limiting, linear-time zero-ReDoS parsing across 8 log formats (including DNS Query with Shannon-entropy tunneling/DGA scoring and SCM Audit), native daily UTC range partitions with a mandatory 7-day retention floor, atomic hourly rollups, IOC matching, 22 declarative zero-regex correlation rules, safe linear-time structured SIEM query language (`parseSiemQuery`), and cross-layer attack stories with one-click case promotion (`siem.story_promote`).
 
 Every telemetry collector, scanner engine, and external integration starts **off** by default. All four subsystems run 100% deterministically with zero external LLM calls, zero cloud egress, and explicit human ownership over triage and closure decisions.
 
@@ -51,7 +51,7 @@ Head A classifies 48-feature subject windows (`24h`, `7d`, `30d`, `90d`) across 
 
 All metrics reported in the [Model Card](../scripts/ml/MODEL_CARD.md) (leak-free held-out synthetic Macro-F1 `0.9997`, temperature-scaled ECE `0.00011`, hard-negative benign classifier FPR `0.000%` across 14 operational benign archetypes / `0.198%` composite `>= 50`, and unseen synthetic OOD AUROC `1.00000` with latent Mahalanobis AUROC `0.99998`) are measured on synthetic behavioral distributions; operators should always review behavioral insights alongside deterministic alerts, epistemic uncertainty bands (`low`, `medium`, `high`), and organizational context.
 
-### Statistical engine, live cross-layer fusion, 35 detection rules, and 36 playbooks
+### Statistical engine, live cross-layer fusion, 39 detection rules, and 40 playbooks
 
 `packages/core/src/behavioral-patterns.ts` computes 48 statistical, spectral, sequence, and cross-layer features per subject (`user`, `api_key`, `share_link`, `network`, `target`), including:
 
@@ -62,7 +62,7 @@ All metrics reported in the [Model Card](../scripts/ml/MODEL_CARD.md) (leak-free
 - **Multi-actor campaign correlation (`behavioral_campaigns`):** Links coordinated actors sharing source infrastructure, user agents, or targets inside a source.
 - **Operator feedback calibration precision scorecard (`behavior.model_info`):** Tracks live precision across operator-reviewed behavioral insights (`acknowledged` vs `dismissed`) per pattern class and overall so teams can inspect real-world signal quality directly in the console or over MCP.
 
-Panoptes ships **35 built-in YAML detection rules** (`rules/detections/*.yaml`, including 12 behavioral and cross-layer rules: `api_key_multi_network_abuse`, `automated_target_enumeration`, `credential_stuffing_spray`, `defense_evasion_rls_and_mfa`, `impossible_travel_session_jump`, `off_hours_bulk_exfiltration`, `persistence_key_after_role_change`, `privilege_to_delete_destructive_chain`, `waf_evasion_origin_bypass`, `edr_container_escape_with_siem_exfil`, `cloud_iam_audit_tamper_chain`, and `ai_agent_mcp_runaway_enumeration`) paired with **36 playbooks** (`rules/playbooks/*.yaml`).
+Panoptes ships **39 built-in YAML detection rules** (`rules/detections/*.yaml`, including 12 behavioral and cross-layer rules: `api_key_multi_network_abuse`, `automated_target_enumeration`, `credential_stuffing_spray`, `defense_evasion_rls_and_mfa`, `impossible_travel_session_jump`, `off_hours_bulk_exfiltration`, `persistence_key_after_role_change`, `privilege_to_delete_destructive_chain`, `waf_evasion_origin_bypass`, `edr_container_escape_with_siem_exfil`, `cloud_iam_audit_tamper_chain`, and `ai_agent_mcp_runaway_enumeration`) paired with **40 playbooks** (`rules/playbooks/*.yaml`).
 
 ### Deterministic purple-team cross-layer detection replay (`panoptes replay`)
 
@@ -187,8 +187,9 @@ Panoptes includes an optional, MIT-licensed, strictly defensive, read-only Linux
   - `POST /v1/edr/ingest` -- `application/json`, `application/x-ndjson`, or `application/ndjson`, optional `Content-Encoding: zstd` (native Node 24) or `gzip`, max 5 MiB (before and after decompression) and 5,000 events per batch (default token bucket: burst `120` req, refill `120 req/min` per token).
 - **Read-only REST and MCP tools:** `edr.sensors_list` (`edr_sensors_list`), `edr.detections_list` (`edr_detections_list`), and `edr.events_search` (`edr_events_search`).
 - **Triage and ingest (REST and browser only, `mcp: false`):** `edr.heartbeat`, `edr.ingest`, and `edr.detection_update` (supports promoting a runtime detection into a tracked case).
+- **Notices:** High and critical detections create an [inbox notice](inbox.md#serious-detections) and count toward [reminders](inbox.md#reminders-for-unanswered-work) while they are `open`.
 - **Reopening triaged detections:** Each `edr.detection_update` records when the decision was made and at what severity (`triaged_at`, `triaged_severity`). A `resolved` or `mitigated` detection returns to `open` when ingest receives a matching event observed after that time. A `false_positive` returns to `open` only when such an event is also more severe than the one reviewed. Replayed events are ignored, and late events observed before the decision update the counts and severity without reopening it. `investigating` detections and existing case links are left alone. The comparison uses the sensor's clock, so keep sensor hosts synchronized.
-- **Web console:** Integrated under **Inventory -> Cloud & K8s posture -> Runtime EDR (eBPF)** (`/cloud-posture`).
+- **Web console:** Integrated under **Inventory -> Cloud & K8s posture -> Runtime EDR (eBPF)** (`/cloud-posture`). Notices link straight to it at `/cloud-posture/runtime`.
 
 ## High-volume partitioned PostgreSQL SIEM
 
@@ -204,9 +205,38 @@ Panoptes includes a native high-volume SIEM ingestion and correlation pipeline b
   3. **RFC 5424 / RFC 3164 Syslog (`syslog`)** -- Structured and traditional syslog lines.
   4. **Cloud Audit (`cloud_audit`)** -- AWS CloudTrail (`{ "Records": [...] }` or individual records), GCP Audit Logs, and Azure Activity logs.
   5. **WAF / HTTP Edge (`waf_http`)** -- Cloudflare, AWS WAFv2, ModSecurity, NGINX, Cloud Armor, Fastly VCL, and Envoy HTTP/WAF logs (directly powering live `mitigations.telemetry` hit verification).
-  6. **Kubernetes Audit (`k8s_audit`)** -- Kubernetes API server `audit.k8s.io/v1` events.
+  6. **Kubernetes Audit (`k8s_audit`)** -- Kubernetes API server `audit.k8s.io/v1` events, and the same events from GKE, which arrive as Google Cloud Audit entries with the service name `k8s.io`. Other Google Cloud entries stay `cloud_audit`.
   7. **DNS Query (`dns_query`)** -- Structured DNS resolver logs with deterministic linear-time Shannon-entropy subdomain tunneling and DGA/NXDOMAIN scoring.
   8. **SCM Audit (`scm_audit`)** -- GitHub and GitLab audit log events (including branch protection removal, direct pushes, workflow changes, and repository permission edits).
+
+### Watch Kubernetes secrets
+
+Three rules watch for this:
+
+- `siem:k8s_secret_list_read` matches one successful request that covers every secret in a namespace, or more than one namespace, such as `kubectl get secrets -A`.
+- `siem:k8s_bulk_secret_enumeration` matches one account reading five different secrets within five minutes.
+- `siem:k8s_secret_list_denied_burst` matches one address refused ten times within five minutes when listing secrets.
+
+What to know before you use them:
+
+- **Turn on the logs first.** GKE doesn't record secret reads until you turn on [Data Access audit logs](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/audit-logging) for Kubernetes Engine. On other clusters, the audit policy must record `get`, `list` and `watch` on `secrets` at the `Metadata` level. Don't use a higher level: it puts the secret values in the log.
+- **Expect some matches on the first day.** cert-manager, External Secrets, monitoring tools, ingress controllers, Argo CD and `helm list` all read secrets this way. Check each account in the case, then add the ones you expect to the rule's exclusions. Only an administrator can do this.
+- **Give each exclusion a program.** Select **Exclusions** on the rule and enter one per line: the account, a space, then how its user agent starts, such as `system:serviceaccount:cert-manager:* cert-manager/`. With the program on the line, the same account used from another program still matches. Write the account exactly as the event shows it, because letter case counts. If a name contains a space, set the exclusion with `siem.rule_save` instead.
+- **A user agent can be faked.** Someone who copies the program's name isn't caught by that rule. Limit which secrets each account can read as well.
+- **Impersonated requests always match.** The event names both accounts.
+- **Two people can't overwrite each other.** If someone changes the rule while you have it open, your save is refused. API callers get the same check when they pass the rule they read as `expected_rule`.
+- **A saved rule keeps its version, and so does a built-in rule that has matched.** Later Panoptes releases won't change its conditions.
+
+#### Add a canary
+
+A canary is a fake secret that nothing uses, so any read of it is worth a look.
+
+1. Create a secret with an ordinary name and a made-up value, such as `canary-db-admin` in the `demo` namespace.
+2. Under **Detection -> Events -> SIEM**, open **Correlation rules** and select **Save correlation rule**.
+3. Set **Severity** to **Critical**, **Mode** to **Single event**, **Match field** to `target`, **Operator** to `equals` and **Match value** to `demo/secrets/canary-db-admin`. Set **MITRE ATT&CK techniques** to `T1552.007`, fill in the key, title and description, and save.
+4. Read the secret once, and check that a case opens. The first match opens a case, and later ones join it.
+
+A request that lists every secret, or covers every namespace, doesn't match the canary's full name. The `siem:k8s_secret_list_read` rule covers that. For a canary in another system, match the name its logs use, such as the full resource name in `target` for Google Secret Manager.
 
 ### Partitioned storage, retention floor, and rollups
 
@@ -216,11 +246,12 @@ Panoptes includes a native high-volume SIEM ingestion and correlation pipeline b
   - `public.drop_expired_telemetry_partitions(cutoff_date)` verifies partition inheritance via `pg_catalog.pg_inherits` (preventing decoy-table drops) and enforces a **mandatory 7-day UTC minimum retention floor** regardless of caller cutoff. The worker maintenance cycle (`apps/worker/src/minimize.ts`) pre-creates 14 days ahead and drops partitions older than 30 days.
 - **Backup policy:** `scripts/backup.mjs` preserves `edr_sensors`, `edr_detections`, `siem_rollups_hourly`, `siem_iocs`, and `siem_correlation_rules` while excluding raw high-volume partitioned streams (`edr_events`, `siem_events`, and all daily child partitions matched via `pg_inherits`) so disaster-recovery archives stay compact. See [Backup and recovery](recovery.md).
 
-### Structured query language, IOC matching, 20 correlation rules, and attack stories
+### Structured query language, IOC matching, 22 correlation rules, and attack stories
 
 - **Safe linear-time structured SIEM query language (`parseSiemQuery`):** `siem.search` (`siem_search`) accepts a structured `query` string supporting allowlisted `field:value` filters (`source`, `severity`, `outcome`, `host`, `actor`, `src_ip`, `waf_rule_id`, `tag`, `indicator`), `NOT` / `-field:` negation, IP/CIDR matching, trailing prefix wildcards, and quoted phrases parsed in strictly bounded linear time with zero user-supplied regular expressions.
 - **Structured IOC watchlist (`siem_iocs`):** Deterministic O(1) hash and CIDR matching across `ip`, `cidr`, `domain`, `sha256`, `user_agent`, and `ja3` indicators (`siem.iocs_list`, `siem.ioc_upsert`, `siem.ioc_revoke`).
-- **Declarative zero-regex Sigma-style correlation rules (`siem_correlation_rules`):** Ships **20 built-in correlation rules** (`siem:waf_probe_to_origin_5xx`, `siem:cloudtrail_iam_escalation_and_trail_stop`, `siem:cloudtrail_root_console_login`, `siem:k8s_cluster_admin_binding`, `siem:k8s_exec_into_prod_pod`, `siem:k8s_bulk_secret_enumeration`, `siem:distributed_waf_idp_brute_force`, `siem:single_ip_credential_spray`, `siem:mass_storage_object_exfiltration`, `siem:waf_sensitive_file_probe_wave`, `siem:ssh_or_syslog_auth_burst`, `siem:egress_or_dns_ioc_hit`, `siem:waf_sqli_rce_block_spike`, `siem:cloud_public_bucket_exposure`, `siem:dns_tunneling_high_entropy_burst`, `siem:dga_nxdomain_wave`, `siem:scm_branch_protection_disabled_then_push`, `siem:waf_bypass_followed_by_edr_shell`, `siem:imds_ssrf_followed_by_cloud_iam_abuse`, and `siem:mcp_tool_burst_and_secret_access`) plus admin-authored custom rules (`siem.rule_save`) evaluated strictly without arbitrary user regexes to eliminate ReDoS risk.
+- **Declarative zero-regex Sigma-style correlation rules (`siem_correlation_rules`):** Ships **22 built-in correlation rules** (`siem:waf_probe_to_origin_5xx`, `siem:cloudtrail_iam_escalation_and_trail_stop`, `siem:cloudtrail_root_console_login`, `siem:k8s_cluster_admin_binding`, `siem:k8s_exec_into_prod_pod`, `siem:k8s_bulk_secret_enumeration`, `siem:k8s_secret_list_read`, `siem:k8s_secret_list_denied_burst`, `siem:distributed_waf_idp_brute_force`, `siem:single_ip_credential_spray`, `siem:mass_storage_object_exfiltration`, `siem:waf_sensitive_file_probe_wave`, `siem:ssh_or_syslog_auth_burst`, `siem:egress_or_dns_ioc_hit`, `siem:waf_sqli_rce_block_spike`, `siem:cloud_public_bucket_exposure`, `siem:dns_tunneling_high_entropy_burst`, `siem:dga_nxdomain_wave`, `siem:scm_branch_protection_disabled_then_push`, `siem:waf_bypass_followed_by_edr_shell`, `siem:imds_ssrf_followed_by_cloud_iam_abuse`, and `siem:mcp_tool_burst_and_secret_access`) plus admin-authored custom rules (`siem.rule_save`) evaluated strictly without arbitrary user regexes to eliminate ReDoS risk.
+- **Cases from rule matches:** A high or critical match opens a case or joins the rule's open one, which [notifies the team](inbox.md#serious-detections). The case evidence has `kind: "siem_rule"`, the `rule_key` and up to 50 `group_keys`. The case page doesn't show evidence, so a system note lists the latest match for each new group.
 - **Cross-layer attack stories (`siem.attack_stories` / `siem_attack_stories`) and one-click case promotion (`siem.story_promote` / `siem_story_promote`):** Fuses recent SIEM events, open eBPF kernel EDR detections, behavioral ML insights, and open code/cloud findings sharing host, container, actor, IP, route, or image pivots into unified MITRE ATT&CK kill-chain timelines with temporary mitigation and root-cause remediation guidance. Operators (and operator-approved `triage`-scoped REST/MCP workflows) can promote any correlated story into a tracked Panoptes case in one step via `siem.story_promote`, which creates the case with structured timeline evidence and links matching unassigned eBPF EDR detections and behavioral ML insights.
 - **Web console:** Available under **Detection -> Events -> SIEM** (`/events`), alongside existing **Event log** and **Hunt** views.
 - **Pairing with external petabyte log lakes:** Organizations that also retain multi-terabyte or petabyte compliance log archives can continue forwarding Panoptes findings, alerts, and cases outbound via sanitized OCSF 1.3.0, CEF, RFC 5424 Syslog, or Splunk HEC (see [Telemetry intake and outbound SIEM export](telemetry.md#outbound-siem-and-security-event-export)).

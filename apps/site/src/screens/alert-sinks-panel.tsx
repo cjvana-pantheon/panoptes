@@ -94,7 +94,18 @@ export const SINK_META: Record<
   },
 };
 
-export const SINK_TOPICS = ['finding', 'alert', 'case_opened', 'overdue', 'autoupdate'] as const;
+export const SINK_TOPICS = [
+  'finding',
+  'alert',
+  'case_opened',
+  'overdue',
+  'unanswered',
+  'autoupdate',
+] as const;
+const DEFAULT_TOPICS = ['finding', 'alert', 'case_opened', 'overdue', 'unanswered'];
+/** Each reminder would open another ticket. */
+const sinkTakesTopic = (kind: AlertSinkKind, topic: string) =>
+  topic !== 'unanswered' || (kind !== 'jira' && kind !== 'linear');
 
 export function deliveryTone(status: string): Tone {
   if (status === 'sent') return 'go';
@@ -115,7 +126,7 @@ export function AlertSinksPanel(): ReactNode {
   const [name, setName] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [minSeverity, setMinSeverity] = useState<(typeof SEVERITIES)[number]>('high');
-  const [topics, setTopics] = useState<string[]>(['finding', 'alert', 'case_opened', 'overdue']);
+  const [topics, setTopics] = useState<string[]>(DEFAULT_TOPICS);
   const [targetValue, setTargetValue] = useState('');
   const [jiraProjectKey, setJiraProjectKey] = useState('');
   const [secretValue, setSecretValue] = useState('');
@@ -159,7 +170,7 @@ export function AlertSinksPanel(): ReactNode {
     setName('');
     setEnabled(true);
     setMinSeverity('high');
-    setTopics(['finding', 'alert', 'case_opened', 'overdue']);
+    setTopics(DEFAULT_TOPICS);
     setTargetValue('');
     setJiraProjectKey('');
     setSecretValue('');
@@ -210,6 +221,7 @@ export function AlertSinksPanel(): ReactNode {
     setFormError('');
     const trimmedName = name.trim();
     const trimmedSecret = secretValue.trim();
+    const sentTopics = topics.filter((topic) => sinkTakesTopic(kind, topic));
     const validationErr = validateAlertSinkForm({
       kind,
       name: trimmedName,
@@ -219,7 +231,7 @@ export function AlertSinksPanel(): ReactNode {
       secret: trimmedSecret,
       targetValue,
       jiraProjectKey,
-      topics,
+      topics: sentTopics,
     });
     if (validationErr) {
       setFormError(validationErr);
@@ -242,7 +254,7 @@ export function AlertSinksPanel(): ReactNode {
           name: trimmedName,
           enabled,
           min_severity: minSeverity,
-          topics,
+          topics: sentTopics,
           target_config: targetConfig,
           ...(trimmedSecret ? { secret: trimmedSecret } : {}),
         },
@@ -602,7 +614,7 @@ export function AlertSinksPanel(): ReactNode {
           <fieldset className="flex flex-col gap-1.5">
             <legend className="text-[13px] font-medium text-ink">Subscribed topics</legend>
             <div className="flex flex-wrap gap-3">
-              {SINK_TOPICS.map((topic) => (
+              {SINK_TOPICS.filter((topic) => sinkTakesTopic(kind, topic)).map((topic) => (
                 <label
                   key={topic}
                   className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 text-xs"

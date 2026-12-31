@@ -408,7 +408,7 @@ function CaseBody({
                   <code className="incident-key">{alert.detection}</code>
                   {alert.subject_key ? (
                     <p className="ph-no-capture font-mono text-xs text-muted">
-                      Target:{' '}
+                      Subject:{' '}
                       <bdi className="text-ink">
                         <Text value={alert.subject_key} />
                       </bdi>

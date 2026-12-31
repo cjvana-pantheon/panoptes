@@ -227,7 +227,8 @@ export async function sendJiraNotification(
       externalRef: null,
       retryAfterMs: null,
       errorClass: 'unreachable',
-      retryable: true,
+      // Jira may have created the issue before the connection broke.
+      retryable: false,
     };
   }
 }
