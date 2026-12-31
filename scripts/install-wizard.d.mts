@@ -261,6 +261,8 @@ export interface WizardResult {
   mcpUrl?: string;
   channel?: string;
   accessMode?: AccessMode;
+  /** True when an existing .env decided the access mode, so setup did not ask for it. */
+  accessKept?: boolean;
   oidcPreset?: OidcPresetChoice | undefined;
   oidcCallbackUrl?: string | undefined;
   oidcNotes?: string[] | undefined;
@@ -298,6 +300,7 @@ export interface WizardResult {
   autoupdateUnits?: string[];
   backupUnits?: string[];
   serviceCommands?: string[];
+  timerNote?: string;
   mcpQuickstartPath?: string;
   reverseProxySnippet?: string;
   proxyConfigPath?: string;
@@ -308,6 +311,8 @@ export interface WizardResult {
     composeConfig: string;
     health: string;
     healthDetail: string;
+    /** Why the Compose check did not run, when it did not. */
+    composeConfigDetail?: string;
     autoupdate: string;
     dailyBackup: string;
   };
@@ -378,7 +383,6 @@ export function renderComposeLocalYaml(plan: Record<string, unknown>): string;
 export function renderLinuxAutoupdateUnits(input: {
   installDir: string;
   channel: string;
-  port: number;
   nodePath?: string;
 }): { service: string; timer: string };
 export function renderLinuxBackupUnits(input: {
@@ -389,7 +393,6 @@ export function renderLinuxBackupUnits(input: {
 export function renderMacLaunchAgentAutoupdate(input: {
   installDir: string;
   channel: string;
-  port: number;
   nodePath?: string;
 }): string;
 export function renderMacLaunchAgentBackup(input: {
