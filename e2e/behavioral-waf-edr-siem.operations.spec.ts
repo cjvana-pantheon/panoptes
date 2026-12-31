@@ -277,7 +277,7 @@ test('Smart WAF Mitigation Card on /findings/:id enforces temporary-only framing
       providerGroup.getByRole('button', { name: 'Cloudflare', exact: true })
     ).toHaveAttribute('aria-pressed', 'true');
   } else {
-    const providerSelect = wafSection.getByLabel(/WAF provider/i);
+    const providerSelect = wafSection.getByRole('combobox', { name: 'WAF provider', exact: true });
     await expect(providerSelect).toBeVisible();
     const optionLabels = await providerSelect.locator('option').allTextContents();
     for (const provider of coreProviders) {

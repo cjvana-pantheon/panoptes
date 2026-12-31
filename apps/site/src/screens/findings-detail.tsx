@@ -1815,7 +1815,6 @@ function VerificationPanel({
 }): ReactNode {
   const { api, account } = useApp();
   const headingId = useId();
-  const branchSelectId = useId();
   const [selectedBranch, setSelectedBranch] = useState('');
   const [rechecking, setRechecking] = useState(false);
   const [recheckError, setRecheckError] = useState<string | null>(null);
@@ -1875,13 +1874,7 @@ function VerificationPanel({
         {canRecheck ? (
           <div className={bar}>
             {verification.watched_branches.length > 1 ? (
-              <label className="sr-only" htmlFor={branchSelectId}>
-                Branch scope for recheck
-              </label>
-            ) : null}
-            {verification.watched_branches.length > 1 ? (
               <select
-                id={branchSelectId}
                 className={INPUT}
                 aria-label="Branch scope for recheck"
                 value={selectedBranch}

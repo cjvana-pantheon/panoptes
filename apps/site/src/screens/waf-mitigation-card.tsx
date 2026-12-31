@@ -1150,7 +1150,7 @@ export function WafMitigationSuggestionPanel({
   onOpenRecordForm,
   onJumpToFollowup,
 }: WafMitigationSuggestionPanelProps): ReactNode {
-  const providerSelectId = useId();
+  const providerLabelId = useId();
 
   if (!suggestion.waf_applicable) {
     return (
@@ -1278,13 +1278,12 @@ export function WafMitigationSuggestionPanel({
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0 space-y-1">
-          <p className="font-medium text-ink">WAF provider</p>
+          <p id={providerLabelId} className="font-medium text-ink">
+            WAF provider
+          </p>
           <div className="sm:hidden">
-            <label htmlFor={providerSelectId} className="sr-only">
-              Select WAF provider
-            </label>
             <select
-              id={providerSelectId}
+              aria-labelledby={providerLabelId}
               className={INPUT}
               value={activeRule.provider}
               onChange={(e) => onSelectProvider(e.target.value as NativeWafProvider)}
