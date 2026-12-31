@@ -1,5 +1,6 @@
 // Read-only Auth0 Management API collector (https://<tenant>.auth0.com/api/v2/*).
 // Reads tenant logs (/api/v2/logs), Guardian MFA factors, and connection security settings.
+import { setTimeout } from 'node:timers/promises';
 import { isAddress } from '@panoptes/capabilities';
 import type { EventAction, EventInput } from '@panoptes/core';
 import { z } from 'zod';
@@ -10,6 +11,8 @@ import { digest, type RemoteFeed } from './settings.js';
 const AUTH0_PAGE_SIZE = 100;
 const AUTH0_MAX_LOG_PAGES = 10;
 const AUTH0_TIMEOUT_MS = 20_000;
+// Between the starts of two log pages. 20 pages then need at least 9.5 of the 20 seconds.
+const AUTH0_PAGE_INTERVAL_MS = 500;
 const MAX_USER_AGENT_CHARS = 1_000;
 
 const auth0LogsSchema = z
@@ -19,9 +22,10 @@ const auth0LogsSchema = z
       date: z.iso.datetime({ offset: true }),
       type: z.string().min(1).max(32),
       user_id: z.string().optional(),
-      user_name: z.string().optional(),
+      // Optional context. A value of another type is dropped instead of failing the whole read.
+      user_name: z.string().optional().catch(undefined),
       ip: z.string().optional(),
-      user_agent: z.string().optional(),
+      user_agent: z.string().optional().catch(undefined),
       client_id: z.string().optional(),
     })
   )
@@ -126,13 +130,20 @@ function classifyAuth0LogType(type: string): {
   }
 }
 
+interface PageClock {
+  now(): number;
+  sleep(ms: number): Promise<unknown>;
+}
+const systemClock: PageClock = { now: () => performance.now(), sleep: (ms) => setTimeout(ms) };
+
 export async function collectAuth0(
   feed: RemoteFeed,
   now: Date,
   cursor: Date | null,
   createdAt: Date,
   fetcher: typeof fetch,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  clock: PageClock = systemClock
 ): Promise<ProviderCollectionResult> {
   const origin = feed.origin ?? `https://${feed.resource}`;
   const range = collectionWindow(now, cursor, createdAt);
@@ -150,14 +161,22 @@ export async function collectAuth0(
     ...(signal ? { signal } : {}),
   });
 
+  let nextPageAt = clock.now();
+  const waitForPage = async () => {
+    const wait = nextPageAt - clock.now();
+    if (wait > 0) await clock.sleep(wait);
+    nextPageAt = clock.now() + AUTH0_PAGE_INTERVAL_MS;
+  };
+
   type Auth0LogRow = z.infer<typeof auth0LogsSchema>[number];
   const readWindow = async (
     from: Date
-  ): Promise<{ rows: Auth0LogRow[]; through: Date; complete: boolean }> => {
+  ): Promise<{ rows: Auth0LogRow[]; through: Date; complete: boolean; stopped?: ReadError }> => {
     const query = `date:[${from.toISOString()} TO ${range.until.toISOString()}]`;
     const rows: Auth0LogRow[] = [];
     const seenLogIds = new Set<string>();
     let complete = true;
+    let stopped: ReadError | undefined;
     for (let page = 0; page < AUTH0_MAX_LOG_PAGES; page += 1) {
       const params = new URLSearchParams({
         q: query,
@@ -165,11 +184,26 @@ export async function collectAuth0(
         sort: 'date:1',
         ...(page > 0 ? { page: String(page) } : {}),
       });
-      const logs = await client.requestJson(
-        `${origin}/api/v2/logs?${params.toString()}`,
-        { method: 'GET', headers },
-        auth0LogsSchema
-      );
+      await waitForPage();
+      let logs: Auth0LogRow[];
+      try {
+        logs = await client.requestJson(
+          `${origin}/api/v2/logs?${params.toString()}`,
+          { method: 'GET', headers },
+          auth0LogsSchema
+        );
+      } catch (error) {
+        // Every earlier page was full, so keep those rows and resume after them on the next poll.
+        if (
+          page === 0 ||
+          !(error instanceof ReadError) ||
+          (error.kind !== 'rate_limited' && error.kind !== 'unreachable')
+        )
+          throw error;
+        stopped = error;
+        complete = false;
+        break;
+      }
       for (const row of logs) {
         if (seenLogIds.has(row.log_id)) continue;
         seenLogIds.add(row.log_id);
@@ -188,22 +222,32 @@ export async function collectAuth0(
     }
     // Advance only to lastMs - 1 ms so an incomplete slice of the boundary millisecond is re-read next pass.
     if (!Number.isFinite(firstMs) || lastMs <= firstMs) {
-      return { rows: [], through: from, complete: false };
+      return { rows: [], through: from, complete: false, ...(stopped ? { stopped } : {}) };
     }
     const safeThroughMs = lastMs - 1;
     const boundedRows = rows.filter((row) => Date.parse(row.date) <= safeThroughMs);
-    return { rows: boundedRows, through: new Date(safeThroughMs), complete: false };
+    return {
+      rows: boundedRows,
+      through: new Date(safeThroughMs),
+      complete: false,
+      ...(stopped ? { stopped } : {}),
+    };
   };
 
   let batch = await readWindow(range.from);
-  if (!batch.complete && cursor !== null && batch.through.getTime() <= cursor.getTime()) {
+  if (
+    !batch.complete &&
+    !batch.stopped &&
+    cursor !== null &&
+    batch.through.getTime() <= cursor.getTime()
+  ) {
     batch = await readWindow(cursor);
   }
   if (
     !batch.complete &&
     (batch.rows.length === 0 || (cursor !== null && batch.through.getTime() <= cursor.getTime()))
   ) {
-    throw new ReadError('window_full');
+    throw batch.stopped ?? new ReadError('window_full');
   }
 
   const events: EventInput[] = [];
