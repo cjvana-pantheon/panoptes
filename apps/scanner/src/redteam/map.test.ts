@@ -2,8 +2,66 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { withScannerTestDb } from '@panoptes/db';
-import { importOpenApiDocuments, queueAutomaticWork } from './map.js';
+import { withScannerTestDb, type Sql } from '@panoptes/db';
+import type { Job } from '@panoptes/core';
+import type { FetchedBranch } from '../inventory/git.js';
+import type { JobContext } from '../loop.js';
+import { importOpenApiDocuments, queueAutomaticWork, redteamMap } from './map.js';
+
+const COMMIT_A = 'a'.repeat(40);
+const COMMIT_B = 'b'.repeat(40);
+const COMMIT_C = 'c'.repeat(40);
+
+function mapJob(workflowId: string): Job {
+  return {
+    payload: { text: JSON.stringify({ workflow_id: workflowId }) },
+  } as unknown as Job;
+}
+
+function mapContext(db: Sql): JobContext {
+  return { db, signal: new AbortController().signal, heartbeat: () => Promise.resolve() };
+}
+
+function fakeFetch(commit: string): FetchedBranch {
+  const body = JSON.stringify({
+    openapi: '3.0.0',
+    info: { title: 'Northwind Ledger', version: '1.0.0' },
+    servers: [{ url: 'https://example.test' }],
+    paths: {
+      '/old-source': {
+        get: { responses: { '200': { description: 'Synthetic old source' } } },
+      },
+    },
+  });
+  const data = Buffer.from(body);
+  const oid = '1'.repeat(40);
+  return {
+    commit,
+    files: [{ path: 'openapi.json', oid, size: data.byteLength }],
+    read: () => Promise.resolve(data),
+    readBlobs: async (_oids, _maxBytes, onBlob) => {
+      await onBlob(oid, data);
+    },
+    checkout: () => Promise.resolve(),
+    cleanup: () => Promise.resolve(),
+  };
+}
+
+async function seedSourceWorkflow(owner: Sql) {
+  const [engagement] = await owner<{ id: string }[]>`
+    insert into pentest_engagements (title, vendor_or_team, methodology, scope_summary)
+    values ('Synthetic stale map', 'Example', 'gray_box', 'example.test') returning id`;
+  await owner`
+    insert into repos (name, url, branches, enabled)
+    values ('demo/api-service', 'https://example.test/repo', array['main'], true)`;
+  const [workflow] = await owner<{ id: string }[]>`
+    insert into redteam_workflows
+      (engagement_id, name, mode, environment, source_repo, source_branch, source_commit,
+       write_acknowledged, execution_mode, auto_advance, stage)
+    values (${engagement!.id}, 'Stale map', 'internal', 'local', 'demo/api-service', 'main',
+      ${COMMIT_A}, true, 'scans', false, 'mapping') returning id`;
+  return workflow!.id;
+}
 
 describe('red-team deterministic source mapping', () => {
   it('imports a synthetic OpenAPI route without executing repository code', async () => {
@@ -87,6 +145,164 @@ describe('red-team deterministic source mapping', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it('publishes collected source entries and provenance together', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seedSourceWorkflow(owner);
+      await owner`
+        update redteam_workflows set execution_mode = 'agents', auto_advance = true
+        where id = ${workflowId}`;
+      const directory = await mkdtemp(join(tmpdir(), 'redteam-map-publish-'));
+      try {
+        const handler = redteamMap({
+          scratchDir: directory,
+          fetchBranch: () => Promise.resolve(fakeFetch(COMMIT_A)),
+        });
+        expect(await handler(mapJob(workflowId), mapContext(scanner))).toMatchObject({
+          mapped: 1,
+          agent: true,
+        });
+        expect(await scanner`select kind from scan_jobs`).toEqual([{ kind: 'redteam.agent' }]);
+        expect(
+          await scanner`select source_commit, stage from redteam_workflows where id = ${workflowId}`
+        ).toEqual([{ source_commit: COMMIT_A, stage: 'planned' }]);
+        const surfaces = await scanner<{ location: string }[]>`
+          select location from redteam_surfaces where workflow_id = ${workflowId}`;
+        expect(surfaces).toHaveLength(1);
+        expect(surfaces[0]?.location).toContain('/old-source');
+        expect(
+          await scanner`select id from redteam_evidence where workflow_id = ${workflowId}`
+        ).toHaveLength(1);
+        expect(
+          await scanner`select id from redteam_checks where workflow_id = ${workflowId}`
+        ).not.toEqual([]);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }));
+
+  it('does not publish a stale source snapshot after a newer pin', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seedSourceWorkflow(owner);
+      const directory = await mkdtemp(join(tmpdir(), 'redteam-map-stale-'));
+      try {
+        const handler = redteamMap({
+          scratchDir: directory,
+          fetchBranch: async () => {
+            await owner`
+              update redteam_workflows set source_commit = ${COMMIT_B}, summary = 'newer pin'
+              where id = ${workflowId}`;
+            return fakeFetch(COMMIT_A);
+          },
+        });
+        expect(await handler(mapJob(workflowId), mapContext(scanner))).toMatchObject({
+          mapped: 0,
+          reason: 'obsolete',
+        });
+        expect(
+          await scanner`select source_commit, stage, summary from redteam_workflows where id = ${workflowId}`
+        ).toEqual([{ source_commit: COMMIT_B, stage: 'mapping', summary: 'newer pin' }]);
+        expect(
+          await scanner`select id from redteam_surfaces where workflow_id = ${workflowId}`
+        ).toEqual([]);
+        expect(
+          await scanner`select id from redteam_evidence where workflow_id = ${workflowId}`
+        ).toEqual([]);
+        expect(
+          await scanner`select id from redteam_checks where workflow_id = ${workflowId}`
+        ).toEqual([]);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }));
+
+  it('does not publish after the watched repository changes', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seedSourceWorkflow(owner);
+      const directory = await mkdtemp(join(tmpdir(), 'redteam-map-repo-stale-'));
+      try {
+        const handler = redteamMap({
+          scratchDir: directory,
+          fetchBranch: async () => {
+            await owner`
+              update repos set url = 'https://example.test/changed', branches = array['main', 'staging']
+              where name = 'demo/api-service'`;
+            return fakeFetch(COMMIT_A);
+          },
+        });
+        expect(await handler(mapJob(workflowId), mapContext(scanner))).toMatchObject({
+          mapped: 0,
+          reason: 'obsolete',
+        });
+        expect(
+          await scanner`select source_commit, stage from redteam_workflows where id = ${workflowId}`
+        ).toEqual([{ source_commit: COMMIT_A, stage: 'mapping' }]);
+        expect(
+          await scanner`select id from redteam_surfaces where workflow_id = ${workflowId}`
+        ).toEqual([]);
+        expect(
+          await scanner`select id from redteam_evidence where workflow_id = ${workflowId}`
+        ).toEqual([]);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }));
+
+  it('does not publish after the watched repository is removed', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seedSourceWorkflow(owner);
+      const directory = await mkdtemp(join(tmpdir(), 'redteam-map-repo-removed-'));
+      try {
+        const handler = redteamMap({
+          scratchDir: directory,
+          fetchBranch: async () => {
+            await owner`delete from repos where name = 'demo/api-service'`;
+            return fakeFetch(COMMIT_A);
+          },
+        });
+        expect(await handler(mapJob(workflowId), mapContext(scanner))).toMatchObject({
+          mapped: 0,
+          reason: 'obsolete',
+        });
+        expect(
+          await scanner`select source_commit, stage from redteam_workflows where id = ${workflowId}`
+        ).toEqual([{ source_commit: COMMIT_A, stage: 'mapping' }]);
+        expect(
+          await scanner`select id from redteam_surfaces where workflow_id = ${workflowId}`
+        ).toEqual([]);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }));
+
+  it('does not let a stale pin-mismatch failure overwrite a newer workflow', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seedSourceWorkflow(owner);
+      const directory = await mkdtemp(join(tmpdir(), 'redteam-map-stale-failure-'));
+      try {
+        const handler = redteamMap({
+          scratchDir: directory,
+          fetchBranch: async () => {
+            await owner`
+              update redteam_workflows set source_commit = ${COMMIT_B}, summary = 'newer pin'
+              where id = ${workflowId}`;
+            return fakeFetch(COMMIT_C);
+          },
+        });
+        expect(await handler(mapJob(workflowId), mapContext(scanner))).toMatchObject({
+          mapped: 0,
+          reason: 'obsolete',
+        });
+        expect(
+          await scanner`select source_commit, stage, summary from redteam_workflows where id = ${workflowId}`
+        ).toEqual([{ source_commit: COMMIT_B, stage: 'mapping', summary: 'newer pin' }]);
+        expect(
+          await scanner`select id from redteam_surfaces where workflow_id = ${workflowId}`
+        ).toEqual([]);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }));
 
   it('rolls back an agent run when job enqueue fails and recovers on retry', () =>
     withScannerTestDb(async (scanner, owner) => {

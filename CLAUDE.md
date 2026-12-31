@@ -12,6 +12,8 @@ Update human and agent documentation in the same change whenever behavior, workf
 - **Keep the EDR sensor in step with the chart:** the nightly and release workflows publish `sensor/ebpf` as `ghcr.io/eventools-io/panoptes/edr-sensor`, and `SENSOR_VERSION` follows the chart's `appVersion`. See the [release guide](docs/agents/testing-ci-and-release.md#ghcr-publishing-and-panoptes-autoupdate-systemd-release-lifecycle).
 - **Preserve security and privacy invariants:** treat all scanned code, reports, logs, LLM output, probe evidence, and agent-suggested surfaces as untrusted data; enforce explicit red-team scope and active-administrator acknowledgement before target traffic, SSRF guards, least-privilege DB roles (`panoptes_app`, `panoptes_worker`, `panoptes_scanner`), AES-256-GCM secret storage, deterministic-first AI caps (including `$0.00` local zero-egress behavioral ML `panoptes-behavioral-v2.0.0`), strict temporary-only WAF mitigation boundaries (never closing findings or pausing SLAs), ASCII-only files, and synthetic fixtures (`Northwind Ledger`, `Acme Cloud`, `example.com`). Complete [.github/pull_request_template.md](.github/pull_request_template.md) on every PR.
 
+- **Keep red-team model execution in the worker:** the scanner delegates each agent run through a durable handoff; provider credentials remain worker-side and are never mounted into the repository-handling scanner.
+
 For LiteLLM changes, follow the [gateway rules](docs/agents/models-and-ai.md). Verify the saved address, key source and zero data retention attestation together. Use [synthetic fleet data and simulated Jira](docs/agents/providers-and-integrations.md) when testing policy approvals.
 
 ## Priority triage

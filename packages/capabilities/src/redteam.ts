@@ -531,7 +531,7 @@ export const redteamWorkflowCreate = defineCapability({
   title: 'Create an authorized red-team workflow',
   description:
     'Creates a draft linked to a PTaaS engagement with explicit scope, principals, execution and budget rules.',
-  scope: 'triage',
+  scope: 'admin',
   write: true,
   accountOnly: true,
   mcp: false,
@@ -603,7 +603,7 @@ export const redteamWorkflowUpdate = defineCapability({
   title: 'Update red-team workflow rules',
   description:
     'Updates draft execution, scope-adjacent and budget rules without changing the linked engagement.',
-  scope: 'triage',
+  scope: 'admin',
   write: true,
   accountOnly: true,
   mcp: false,
@@ -655,7 +655,7 @@ export const redteamWorkflowScopesSet = defineCapability({
   title: 'Replace red-team scope rules',
   description:
     'Replaces include and exclude rules before execution; existing outcomes remain visible for review.',
-  scope: 'triage',
+  scope: 'admin',
   write: true,
   accountOnly: true,
   mcp: false,
@@ -682,7 +682,7 @@ export const redteamPrincipalUpsert = defineCapability({
   title: 'Save a red-team test principal',
   description:
     'Stores a named principal and optionally seals its authorization value; plaintext is never returned.',
-  scope: 'triage',
+  scope: 'admin',
   write: true,
   accountOnly: true,
   mcp: false,
@@ -738,7 +738,7 @@ export const redteamWorkflowStart = defineCapability({
   title: 'Start an authorized red-team workflow',
   description:
     'Requires an active administrator and an explicit acknowledgement, then queues deterministic surface mapping.',
-  scope: 'run',
+  scope: 'admin',
   write: true,
   accountOnly: true,
   input: z.strictObject({ id: uuid, acknowledge: z.literal(true) }),
@@ -777,7 +777,7 @@ export const redteamWorkflowTest = defineCapability({
   name: 'redteam.workflow_test',
   title: 'Queue safe red-team probes',
   description: 'Queues scoped, non-destructive probes for an accepted surface and check plan.',
-  scope: 'run',
+  scope: 'admin',
   write: true,
   accountOnly: true,
   input: z.strictObject({ id: uuid, surface_id: uuid.optional(), check_id: uuid.optional() }),
@@ -834,7 +834,7 @@ export const redteamOffensiveQueue = defineCapability({
   title: 'Queue an explicitly authorized offensive action',
   description:
     'Queues a scoped exploit chain, bounded brute-force or credential-stuffing action, or an allowlisted repository build. Requires an active administrator and acknowledgement.',
-  scope: 'run',
+  scope: 'admin',
   write: true,
   accountOnly: true,
   input: redteamOffensiveInputSchema,
@@ -912,7 +912,7 @@ export const redteamAgentQueue = defineCapability({
   title: 'Queue a red-team agent draft',
   description:
     'Queues recon, hunt or verify work on a selected local or cloud model profile. Output remains a draft pending human review.',
-  scope: 'run',
+  scope: 'admin',
   write: true,
   accountOnly: true,
   input: z.strictObject({
@@ -1388,9 +1388,16 @@ export const redteamAgentReview = defineCapability({
       if (!runSaved) throw new PanoptesError('conflict', 'The agent review state changed.');
       if (input.decision === 'accepted' && output !== null) {
         if (run.check_id !== null) {
+          let nextStatus: z.output<typeof checkRow>['status'] | undefined = input.check_status;
+          if (nextStatus === undefined && output.finding !== undefined) nextStatus = 'finding';
+          if (nextStatus === undefined) {
+            const [check] = await tx<{ status: z.output<typeof checkRow>['status'] }[]>`
+              select status from redteam_checks where id = ${run.check_id} for update`;
+            nextStatus = check?.status ?? 'todo';
+          }
           await tx`
             update redteam_checks set review_status = 'accepted',
-              status = ${input.check_status ?? (output.finding === undefined ? 'todo' : 'finding')},
+              status = ${nextStatus},
               note = ${input.note ?? output.summary}, updated_at = ${now} where id = ${run.check_id}`;
         }
         for (const surface of output.new_surfaces) {
@@ -1552,6 +1559,7 @@ const workflowDetailSchema = z.object({
   checks: z.array(redteamCheckSchema),
   evidence: z.array(redteamEvidenceSchema),
   agent_runs: z.array(redteamAgentRunSchema),
+  agent_runs_next_cursor: z.string().nullable(),
   findings: z.array(redteamFindingSchema),
   artifacts: z.array(redteamArtifactSchema),
   metrics: z.object({
@@ -1573,7 +1581,12 @@ export const redteamWorkflowGet = defineCapability({
   scope: 'read',
   write: false,
   repeatableRead: true,
-  input: z.strictObject({ id: uuid }),
+  input: z.strictObject({
+    id: uuid,
+    // Unwrap the page default so an omitted agent page keeps the existing 500-row bound.
+    agent_limit: pageLimitSchema.unwrap().optional(),
+    agent_cursor: workflowCursorSchema.optional(),
+  }),
   output: workflowDetailSchema,
   async handler(ctx, input) {
     const [workflow] = await ctx.db<
@@ -1581,6 +1594,7 @@ export const redteamWorkflowGet = defineCapability({
     >`select * from redteam_workflows where id = ${input.id}`;
     if (!workflow) throw new PanoptesError('not_found', 'No red-team workflow has this ID.');
     const max = 500;
+    const agentLimit = input.agent_limit ?? max;
     const [
       scopeRows,
       principalRows,
@@ -1607,9 +1621,16 @@ export const redteamWorkflowGet = defineCapability({
       ctx.db<
         z.output<typeof evidenceRow>[]
       >`select * from redteam_evidence where workflow_id = ${input.id} order by created_at, id limit ${max + 1}`,
-      ctx.db<
-        z.output<typeof agentRunRow>[]
-      >`select * from redteam_agent_runs where workflow_id = ${input.id} order by created_at desc, id desc limit ${max + 1}`,
+      ctx.db<(z.output<typeof agentRunRow> & { stamp: string })[]>`
+        select *, to_char(created_at at time zone 'UTC', ${CURSOR_TIME_FORMAT}) as stamp
+        from redteam_agent_runs
+        where workflow_id = ${input.id}
+          ${
+            input.agent_cursor === undefined
+              ? ctx.db``
+              : ctx.db`and (created_at, id) < (${input.agent_cursor[0]}::timestamptz, ${input.agent_cursor[1]}::uuid)`
+          }
+        order by created_at desc, id desc limit ${agentLimit + 1}`,
       ctx.db<
         z.output<typeof findingRow>[]
       >`select * from redteam_findings where workflow_id = ${input.id} order by created_at, id limit ${max + 1}`,
@@ -1638,7 +1659,11 @@ export const redteamWorkflowGet = defineCapability({
       findingRows,
       artifactRows,
     ];
-    const truncated = arrays.some((rows) => rows.length > max);
+    const agentPage = pageFrom(agentRows, agentLimit, redteamAgentRunFromRow, (row) => [
+      z.string().parse(row.stamp),
+      z.guid().parse(row.id),
+    ]);
+    const truncated = arrays.some((rows) => rows.length > max) || agentPage.next_cursor !== null;
     const take = <T>(rows: readonly T[]): T[] => rows.slice(0, max);
     const metrics = metricRows[0] ?? { todo: 0, pass: 0, finding: 0, blocked: 0, na: 0 };
     return {
@@ -1648,7 +1673,8 @@ export const redteamWorkflowGet = defineCapability({
       surfaces: take(surfaceRows).map(redteamSurfaceFromRow),
       checks: take(checkRows).map(redteamCheckFromRow),
       evidence: take(evidenceRows).map(redteamEvidenceFromRow),
-      agent_runs: take(agentRows).map(redteamAgentRunFromRow),
+      agent_runs: agentPage.items,
+      agent_runs_next_cursor: agentPage.next_cursor,
       findings: take(findingRows).map(redteamFindingFromRow),
       artifacts: take(artifactRows).map(redteamArtifactFromRow),
       metrics: {

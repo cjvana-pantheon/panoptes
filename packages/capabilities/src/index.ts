@@ -181,6 +181,7 @@ export * from './alert-sinks.js';
 export * from './oidc-config.js';
 export * from './models-multi.js';
 export { planRedteamWorkflow } from './redteam.js';
+export { redteamAgentExecution, type RedteamAgentConfig } from './redteam-agent.js';
 export * from './model-scorecard.js';
 export * from './clock-policy.js';
 export * from './installation.js';

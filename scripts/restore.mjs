@@ -111,7 +111,7 @@ export const settle = `
         from terminal group by workflow_id
       )
       update public.redteam_workflows w
-      set spent_micros=greatest(0,w.spent_micros-totals.bounds+totals.charges)::int,
+      set spent_micros=greatest(0,w.spent_micros-totals.bounds+totals.charges),
         updated_at=now()
       from totals where w.id=totals.workflow_id;
     end if;

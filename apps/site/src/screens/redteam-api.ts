@@ -7,6 +7,7 @@ import { outside } from './workflow-ui.js';
 
 const id = z.guid();
 const time = z.string();
+const bigintText = z.string().regex(/^[0-9]+$/);
 const nullableOutside = outside.nullable();
 const action = z.object({}).passthrough();
 
@@ -25,7 +26,7 @@ export const redteamWorkflowItemSchema = z.object({
   execution_mode: z.enum(['scans', 'agents', 'hybrid', 'offensive']),
   auto_advance: z.boolean(),
   budget_micros: z.number(),
-  spent_micros: z.number(),
+  spent_micros: bigintText,
   stage: z.enum([
     'intake',
     'mapping',
@@ -188,8 +189,8 @@ export const redteamAgentRunItemSchema = z.object({
   review_status: z.string(),
   review_note: nullableOutside,
   error: nullableOutside,
-  budget_bound_micros: z.number(),
-  billed_micros: z.number(),
+  budget_bound_micros: bigintText,
+  billed_micros: bigintText,
   created_at: time,
   started_at: time.nullable(),
   finished_at: time.nullable(),
@@ -203,6 +204,7 @@ export const redteamWorkflowDetailSchema = z.object({
   checks: z.array(redteamCheckItemSchema),
   evidence: z.array(redteamEvidenceItemSchema),
   agent_runs: z.array(redteamAgentRunItemSchema),
+  agent_runs_next_cursor: z.string().nullable(),
   findings: z.array(redteamFindingItemSchema),
   artifacts: z.array(redteamArtifactItemSchema),
   metrics: z.object({

@@ -36,7 +36,7 @@ async function oneRoute(
   owner: Sql,
   workflowId: string,
   options: {
-    method?: 'GET' | 'HEAD';
+    method?: 'GET' | 'HEAD' | null;
     classes?: string[];
     rate?: number;
     execution?: 'scans' | 'agents';
@@ -49,7 +49,7 @@ async function oneRoute(
       execution_mode = ${options.execution ?? 'scans'}, base_url = null where id = ${workflowId}`;
   const [surface] = await owner<{ id: string }[]>`
     insert into redteam_surfaces (workflow_id, dedupe_key, kind, location, method, reach, source)
-    values (${workflowId}, 'one-route', 'route', 'https://example.test/probe', ${options.method ?? 'GET'}, 'user', 'test')
+    values (${workflowId}, 'one-route', 'route', 'https://example.test/probe', ${options.method === undefined ? 'GET' : options.method}, 'user', 'test')
     returning id`;
   const classes = options.classes ?? ['exposure'];
   for (const [index, checkClass] of classes.entries()) {
@@ -278,6 +278,67 @@ describe('red-team scoped probes', () => {
       expect(
         await scanner`select status from redteam_checks where workflow_id = ${workflowId}`
       ).toEqual([{ status: 'na' }]);
+    }));
+
+  it('applies a method forbidden during the final admission refresh', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId, { method: null, classes: ['exposure'] });
+      let requests = 0;
+      const handler = redteamProbe({
+        now: () => NOW,
+        sleep: async () => {},
+        resolve: async () => {
+          await owner`update redteam_workflows set forbidden_methods = array['GET'] where id = ${workflowId}`;
+          return [{ address: '93.184.216.34', family: 4 }];
+        },
+        request: () => {
+          requests += 1;
+          return Promise.resolve({ status: 200, headers: {}, body: new Uint8Array() });
+        },
+      });
+      await handler(probeJob(workflowId), probeContext(scanner));
+      expect(requests).toBe(0);
+      expect(
+        await scanner`select status from redteam_checks where workflow_id = ${workflowId}`
+      ).toEqual([{ status: 'na' }]);
+    }));
+
+  it('blocks missing, pending, and rejected surfaces during final admission', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      for (const state of ['pending', 'rejected', 'missing'] as const) {
+        await oneRoute(owner, workflowId, { classes: ['exposure'] });
+        let requests = 0;
+        const handler = redteamProbe({
+          now: () => NOW,
+          sleep: async () => {},
+          resolve: async () => {
+            if (state === 'missing') {
+              await owner`delete from redteam_surfaces where workflow_id = ${workflowId}`;
+            } else {
+              await owner`update redteam_surfaces set review_status = ${state} where workflow_id = ${workflowId}`;
+            }
+            return [{ address: '93.184.216.34', family: 4 }];
+          },
+          request: () => {
+            requests += 1;
+            return Promise.resolve({ status: 200, headers: {}, body: new Uint8Array() });
+          },
+        });
+        const result = await handler(probeJob(workflowId), probeContext(scanner));
+        expect(requests).toBe(0);
+        expect(result).toMatchObject({ results: [{ status: 'blocked' }] });
+        const checks = await scanner`
+          select status, unblock_reason from redteam_checks where workflow_id = ${workflowId}`;
+        if (state === 'missing') {
+          expect(checks).toEqual([]);
+        } else {
+          expect(checks).toHaveLength(1);
+          expect(checks[0]?.status).toBe('blocked');
+          expect(checks[0]?.unblock_reason).toContain('surface review changed');
+        }
+      }
     }));
 
   it('rechecks scope after the reservation wait and sends no request', () =>

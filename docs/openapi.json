@@ -43309,7 +43309,8 @@
                       "detections.rerun",
                       "baselines.refresh",
                       "hunts.run",
-                      "behavior.analyze"
+                      "behavior.analyze",
+                      "redteam.agent"
                     ],
                     "type": "string"
                   },
@@ -43409,7 +43410,8 @@
                                   "detections.rerun",
                                   "baselines.refresh",
                                   "hunts.run",
-                                  "behavior.analyze"
+                                  "behavior.analyze",
+                                  "redteam.agent"
                                 ],
                                 "type": "string"
                               },
@@ -57558,7 +57560,7 @@
     },
     "/api/v1/capabilities/redteam.agent_queue": {
       "post": {
-        "description": "Queues recon, hunt or verify work on a selected local or cloud model profile. Output remains a draft pending human review.\n\nScope: run. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Queues recon, hunt or verify work on a selected local or cloud model profile. Output remains a draft pending human review.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "redteam.agent_queue",
         "requestBody": {
           "content": {
@@ -57620,16 +57622,8 @@
                         "run": {
                           "additionalProperties": false,
                           "properties": {
-                            "billed_micros": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
-                            "budget_bound_micros": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
+                            "billed_micros": { "pattern": "^[0-9]+$", "type": "string" },
+                            "budget_bound_micros": { "pattern": "^[0-9]+$", "type": "string" },
                             "check_id": {
                               "anyOf": [
                                 {
@@ -58270,8 +58264,8 @@
           "mcp": false,
           "mcp_name": null,
           "name": "redteam.agent_queue",
-          "roles": ["admin", "member"],
-          "scope": "run",
+          "roles": ["admin"],
+          "scope": "admin",
           "service_token_allowed": false,
           "write": true
         }
@@ -58453,16 +58447,8 @@
                         "run": {
                           "additionalProperties": false,
                           "properties": {
-                            "billed_micros": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
-                            "budget_bound_micros": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
+                            "billed_micros": { "pattern": "^[0-9]+$", "type": "string" },
+                            "budget_bound_micros": { "pattern": "^[0-9]+$", "type": "string" },
                             "check_id": {
                               "anyOf": [
                                 {
@@ -59788,7 +59774,7 @@
     },
     "/api/v1/capabilities/redteam.offensive_queue": {
       "post": {
-        "description": "Queues a scoped exploit chain, bounded brute-force or credential-stuffing action, or an allowlisted repository build. Requires an active administrator and acknowledgement.\n\nScope: run. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Queues a scoped exploit chain, bounded brute-force or credential-stuffing action, or an allowlisted repository build. Requires an active administrator and acknowledgement.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "redteam.offensive_queue",
         "requestBody": {
           "content": {
@@ -60030,11 +60016,7 @@
                                 { "type": "null" }
                               ]
                             },
-                            "spent_micros": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
+                            "spent_micros": { "pattern": "^[0-9]+$", "type": "string" },
                             "stage": {
                               "enum": [
                                 "intake",
@@ -60122,8 +60104,8 @@
           "mcp": false,
           "mcp_name": null,
           "name": "redteam.offensive_queue",
-          "roles": ["admin", "member"],
-          "scope": "run",
+          "roles": ["admin"],
+          "scope": "admin",
           "service_token_allowed": false,
           "write": true
         }
@@ -60131,7 +60113,7 @@
     },
     "/api/v1/capabilities/redteam.principal_upsert": {
       "post": {
-        "description": "Stores a named principal and optionally seals its authorization value; plaintext is never returned.\n\nScope: triage. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Stores a named principal and optionally seals its authorization value; plaintext is never returned.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "redteam.principal_upsert",
         "requestBody": {
           "content": {
@@ -60284,8 +60266,8 @@
           "mcp": false,
           "mcp_name": null,
           "name": "redteam.principal_upsert",
-          "roles": ["admin", "member"],
-          "scope": "triage",
+          "roles": ["admin"],
+          "scope": "admin",
           "service_token_allowed": false,
           "write": true
         }
@@ -60918,7 +60900,7 @@
     },
     "/api/v1/capabilities/redteam.workflow_create": {
       "post": {
-        "description": "Creates a draft linked to a PTaaS engagement with explicit scope, principals, execution and budget rules.\n\nScope: triage. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Creates a draft linked to a PTaaS engagement with explicit scope, principals, execution and budget rules.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "redteam.workflow_create",
         "requestBody": {
           "content": {
@@ -61195,11 +61177,7 @@
                             { "type": "null" }
                           ]
                         },
-                        "spent_micros": {
-                          "maximum": 9007199254740991,
-                          "minimum": -9007199254740991,
-                          "type": "integer"
-                        },
+                        "spent_micros": { "pattern": "^[0-9]+$", "type": "string" },
                         "stage": {
                           "enum": [
                             "intake",
@@ -61283,8 +61261,8 @@
           "mcp": false,
           "mcp_name": null,
           "name": "redteam.workflow_create",
-          "roles": ["admin", "member"],
-          "scope": "triage",
+          "roles": ["admin"],
+          "scope": "admin",
           "service_token_allowed": false,
           "write": true
         }
@@ -61300,6 +61278,8 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "agent_cursor": { "maxLength": 512, "type": "string" },
+                  "agent_limit": { "minimum": 1, "type": "number" },
                   "id": {
                     "format": "uuid",
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
@@ -61327,16 +61307,8 @@
                           "items": {
                             "additionalProperties": false,
                             "properties": {
-                              "billed_micros": {
-                                "maximum": 9007199254740991,
-                                "minimum": -9007199254740991,
-                                "type": "integer"
-                              },
-                              "budget_bound_micros": {
-                                "maximum": 9007199254740991,
-                                "minimum": -9007199254740991,
-                                "type": "integer"
-                              },
+                              "billed_micros": { "pattern": "^[0-9]+$", "type": "string" },
+                              "budget_bound_micros": { "pattern": "^[0-9]+$", "type": "string" },
                               "check_id": {
                                 "anyOf": [
                                   {
@@ -61942,6 +61914,7 @@
                           },
                           "type": "array"
                         },
+                        "agent_runs_next_cursor": { "type": ["string", "null"] },
                         "artifacts": {
                           "items": {
                             "additionalProperties": false,
@@ -62927,11 +62900,7 @@
                                 { "type": "null" }
                               ]
                             },
-                            "spent_micros": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
+                            "spent_micros": { "pattern": "^[0-9]+$", "type": "string" },
                             "stage": {
                               "enum": [
                                 "intake",
@@ -63000,6 +62969,7 @@
                         "checks",
                         "evidence",
                         "agent_runs",
+                        "agent_runs_next_cursor",
                         "findings",
                         "artifacts",
                         "metrics",
@@ -63230,11 +63200,7 @@
                                   { "type": "null" }
                                 ]
                               },
-                              "spent_micros": {
-                                "maximum": 9007199254740991,
-                                "minimum": -9007199254740991,
-                                "type": "integer"
-                              },
+                              "spent_micros": { "pattern": "^[0-9]+$", "type": "string" },
                               "stage": {
                                 "enum": [
                                   "intake",
@@ -63512,11 +63478,7 @@
                                 { "type": "null" }
                               ]
                             },
-                            "spent_micros": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
+                            "spent_micros": { "pattern": "^[0-9]+$", "type": "string" },
                             "stage": {
                               "enum": [
                                 "intake",
@@ -63613,7 +63575,7 @@
     },
     "/api/v1/capabilities/redteam.workflow_scopes_set": {
       "post": {
-        "description": "Replaces include and exclude rules before execution; existing outcomes remain visible for review.\n\nScope: triage. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Replaces include and exclude rules before execution; existing outcomes remain visible for review.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "redteam.workflow_scopes_set",
         "requestBody": {
           "content": {
@@ -63850,11 +63812,7 @@
                                 { "type": "null" }
                               ]
                             },
-                            "spent_micros": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
+                            "spent_micros": { "pattern": "^[0-9]+$", "type": "string" },
                             "stage": {
                               "enum": [
                                 "intake",
@@ -63942,8 +63900,8 @@
           "mcp": false,
           "mcp_name": null,
           "name": "redteam.workflow_scopes_set",
-          "roles": ["admin", "member"],
-          "scope": "triage",
+          "roles": ["admin"],
+          "scope": "admin",
           "service_token_allowed": false,
           "write": true
         }
@@ -63951,7 +63909,7 @@
     },
     "/api/v1/capabilities/redteam.workflow_start": {
       "post": {
-        "description": "Requires an active administrator and an explicit acknowledgement, then queues deterministic surface mapping.\n\nScope: run. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Requires an active administrator and an explicit acknowledgement, then queues deterministic surface mapping.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "redteam.workflow_start",
         "requestBody": {
           "content": {
@@ -64135,11 +64093,7 @@
                                 { "type": "null" }
                               ]
                             },
-                            "spent_micros": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
+                            "spent_micros": { "pattern": "^[0-9]+$", "type": "string" },
                             "stage": {
                               "enum": [
                                 "intake",
@@ -64227,8 +64181,8 @@
           "mcp": false,
           "mcp_name": null,
           "name": "redteam.workflow_start",
-          "roles": ["admin", "member"],
-          "scope": "run",
+          "roles": ["admin"],
+          "scope": "admin",
           "service_token_allowed": false,
           "write": true
         }
@@ -64236,7 +64190,7 @@
     },
     "/api/v1/capabilities/redteam.workflow_test": {
       "post": {
-        "description": "Queues scoped, non-destructive probes for an accepted surface and check plan.\n\nScope: run. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Queues scoped, non-destructive probes for an accepted surface and check plan.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "redteam.workflow_test",
         "requestBody": {
           "content": {
@@ -64429,11 +64383,7 @@
                                 { "type": "null" }
                               ]
                             },
-                            "spent_micros": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
+                            "spent_micros": { "pattern": "^[0-9]+$", "type": "string" },
                             "stage": {
                               "enum": [
                                 "intake",
@@ -64521,8 +64471,8 @@
           "mcp": false,
           "mcp_name": null,
           "name": "redteam.workflow_test",
-          "roles": ["admin", "member"],
-          "scope": "run",
+          "roles": ["admin"],
+          "scope": "admin",
           "service_token_allowed": false,
           "write": true
         }
@@ -64530,7 +64480,7 @@
     },
     "/api/v1/capabilities/redteam.workflow_update": {
       "post": {
-        "description": "Updates draft execution, scope-adjacent and budget rules without changing the linked engagement.\n\nScope: triage. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Updates draft execution, scope-adjacent and budget rules without changing the linked engagement.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "redteam.workflow_update",
         "requestBody": {
           "content": {
@@ -64779,11 +64729,7 @@
                             { "type": "null" }
                           ]
                         },
-                        "spent_micros": {
-                          "maximum": 9007199254740991,
-                          "minimum": -9007199254740991,
-                          "type": "integer"
-                        },
+                        "spent_micros": { "pattern": "^[0-9]+$", "type": "string" },
                         "stage": {
                           "enum": [
                             "intake",
@@ -64867,8 +64813,8 @@
           "mcp": false,
           "mcp_name": null,
           "name": "redteam.workflow_update",
-          "roles": ["admin", "member"],
-          "scope": "triage",
+          "roles": ["admin"],
+          "scope": "admin",
           "service_token_allowed": false,
           "write": true
         }

@@ -15,7 +15,12 @@
 // - The JSON Schema of a structured request is platform text and is sent as written.
 //
 // Redaction can miss private details. It is a second line behind choosing what to send.
-import { type ModelMessage, type ModelTextPart, redactCaseText } from '@panoptes/core';
+import {
+  type ModelMessage,
+  type ModelTextPart,
+  redactBriefProse,
+  redactCaseText,
+} from '@panoptes/core';
 
 const HIDDEN = '[redacted]';
 
@@ -169,6 +174,111 @@ const PLACEHOLDER_VALUE =
   /^(?:\[redacted\]|<[^<>]+>|\$\{\{[^}]+\}\}|\$\{[^}]+\}|\$[A-Z_][A-Z0-9_]*|%(?:s|d)|string|number|boolean|object|function|symbol|bigint|undefined|null|true|false|required|optional|process\.env\.[A-Za-z0-9_]+|Deno\.env\.get\([^)]+\)|your[-_][A-Za-z0-9_-]+|example[-_]?[A-Za-z0-9_-]*|changeme|placeholder|x{6,}|0{6,})$/i;
 const LIKELY_CODE_EXPR =
   /^(?:(?:await|new|typeof|function|async|readonly)\s+|(?:this|req|res|ctx|env|config|options|opts|props|state|self|process\.env|Deno\.env|import\.meta\.env|os\.environ)\b|[A-Za-z_$][A-Za-z0-9_$.]*\([^)]*\)[,;]?$|(?:string|number|boolean|unknown|any|never|void|null|undefined|Record|Promise|Array|Map|Set)(?:[\s|&<>[\],.?]+(?:string|number|boolean|unknown|any|never|void|null|undefined|Record|Promise|Array|Map|Set))*[,;]?$|[A-Za-z_$][A-Za-z0-9_$]*(?:\??\.[A-Za-z_$][A-Za-z0-9_$]*)*[,;]$)/;
+
+const CREDENTIAL_AUTH_CLAUSE =
+  /\b(Bearer|Basic)([ \t]+)([^\r\n"'`<>]+?)(?=[.!?;,#]+(?:\s|$)|\r?\n|$|\s+to\s+(?:reproduce|verify|test)\b|\s+(?:and|then|but|so)\s+(?:then\s+)?(?:rotate|revoke|change|reset)\s+it\b|\s+(?:and|then|but|so)\s+it\s+(?:was\s+|were\s+)?(?:rotated|revoked|changed|reset)\b)/gi;
+const CREDENTIAL_LABEL_CLAUSE =
+  /(?<![?&])\b(password|passwd|passphrase|secret|token|credential|api[_ -]?key)(\s*[:=]\s*|\s+(?:is|was|equals)\s+)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|`([^`\r\n]*)`|(?!Bearer(?:\s|$)|Basic(?:\s|$))([^\r\n"'`<>=]+?)(?=\s*=|[.!?;,#]+(?:\s|$)|\r?\n|$|\s+to\s+(?:reproduce|verify|test)\b|\s+(?:and|then|but|so)\s+(?:then\s+)?(?:rotate|revoke|change|reset)\s+it\b|\s+(?:and|then|but|so)\s+it\s+(?:was\s+|were\s+)?(?:rotated|revoked|changed|reset)\b))/gi;
+
+function splitCredentialValue(raw: string): { value: string; suffix: string } {
+  const trailingSpace = /[ \t]+$/.exec(raw)?.[0] ?? '';
+  const core = raw.slice(0, raw.length - trailingSpace.length);
+  const punctuation = /[.,!?;:]+$/.exec(core)?.[0] ?? '';
+  return {
+    value: core.slice(0, core.length - punctuation.length),
+    suffix: punctuation + trailingSpace,
+  };
+}
+
+function isUrlOrPathContext(text: string, offset: number): boolean {
+  const lineStart =
+    Math.max(text.lastIndexOf('\n', offset - 1), text.lastIndexOf('\r', offset - 1)) + 1;
+  const prefix = text.slice(lineStart, offset);
+  const token = prefix.split(/\s+/).at(-1) ?? '';
+  const attached = prefix.length > 0 && !/\s$/.test(prefix);
+  return (
+    attached && (token.includes('://') || token.includes('/') || /(?:[?&][^=]*=)$/.test(token))
+  );
+}
+
+function isSourceTypeAnnotation(
+  text: string,
+  offset: number,
+  separator: string,
+  matchEnd: number
+): boolean {
+  if (!separator.includes(':')) return false;
+  const lineStart =
+    Math.max(text.lastIndexOf('\n', offset - 1), text.lastIndexOf('\r', offset - 1)) + 1;
+  const before = text.slice(lineStart, offset);
+  if (
+    !/\b(?:const|let|var|function|interface|type|class|enum|namespace|readonly|public|private|protected|static|export)\b/.test(
+      before
+    )
+  )
+    return false;
+  return /^\s*(?:=|;|,|\)|\]|\}|$)/.test(text.slice(matchEnd));
+}
+
+function credentialNeedsRedaction(label: string, separator: string, value: string): boolean {
+  const candidate = value.trim();
+  if (
+    candidate === '' ||
+    isPlaceholderLiteral(candidate) ||
+    LIKELY_CODE_EXPR.test(candidate) ||
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)
+  )
+    return false;
+  const probe = `${label}${separator}${candidate}`.replace(/\bwas\b/i, 'is');
+  const normalized = /^Basic\b/i.test(probe) ? probe.replace(/^Basic\b/i, 'Bearer') : probe;
+  // Classify only the bounded clause; a whole-field prose pass would discard safe reproduction
+  // URLs and source syntax.
+  return redactBriefProse(normalized).includes(HIDDEN);
+}
+
+/** Redacts credential values in prose without discarding safe URLs or source syntax. */
+export function redactCredentialClauses(text: string): string {
+  const authRedacted = text.replace(
+    CREDENTIAL_AUTH_CLAUSE,
+    (match, scheme: string, space: string, raw: string, offset: number, whole: string) => {
+      if (isUrlOrPathContext(whole, offset)) return match;
+      const { value, suffix } = splitCredentialValue(raw);
+      if (!credentialNeedsRedaction(scheme, space, value)) return match;
+      return `${scheme}${space}${HIDDEN}${suffix}`;
+    }
+  );
+  return authRedacted.replace(
+    CREDENTIAL_LABEL_CLAUSE,
+    (
+      match,
+      label: string,
+      separator: string,
+      doubleQuoted: string | undefined,
+      singleQuoted: string | undefined,
+      backtickQuoted: string | undefined,
+      unquoted: string | undefined,
+      offset: number,
+      whole: string
+    ) => {
+      if (isUrlOrPathContext(whole, offset)) return match;
+      const quote =
+        doubleQuoted !== undefined
+          ? '"'
+          : singleQuoted !== undefined
+            ? "'"
+            : backtickQuoted !== undefined
+              ? '`'
+              : '';
+      if (quote === '' && isSourceTypeAnnotation(whole, offset, separator, offset + match.length))
+        return match;
+      const raw = doubleQuoted ?? singleQuoted ?? backtickQuoted ?? unquoted ?? '';
+      const { value, suffix } =
+        quote === '' ? splitCredentialValue(raw) : { value: raw, suffix: '' };
+      if (!credentialNeedsRedaction(label, separator, value)) return match;
+      return `${label}${separator}${quote}${HIDDEN}${quote}${suffix}`;
+    }
+  );
+}
 
 function isPlaceholderLiteral(value: string): boolean {
   const trimmed = value.trim();

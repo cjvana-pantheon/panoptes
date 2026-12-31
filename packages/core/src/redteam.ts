@@ -1187,7 +1187,7 @@ export function redteamReportMarkdown(input: RedteamReportInput): string {
       ? ['No test artifacts are recorded.']
       : input.artifacts.map(
           (artifact) =>
-            `- ${artifact.status === 'done' ? 'Cleaned' : 'Open'}: ${reportText(artifact.description, 1000)}. Cleanup: ${reportText(artifact.cleanup, 1000)}`
+            `- ${artifact.status === 'done' ? 'Cleaned' : 'Open'}: ${reportText(artifact.description, 2000)}. Cleanup: ${reportText(artifact.cleanup, 4000)}`
         )),
     '',
     '> Agent output is untrusted draft material. A finding becomes confirmed only after the required human review or deterministic probe evidence. Checks that did not run remain not done or blocked.',

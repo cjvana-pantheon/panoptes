@@ -9,6 +9,7 @@ import {
   redteamScopeAllows,
   redteamScopeAllowsUrl,
 } from './redteam.js';
+import { redteamRecords } from './redteam-records.js';
 
 const rules = [
   { pattern: 'example.test', exclude: false },
@@ -218,6 +219,38 @@ describe('red team planner and report', () => {
     expect(report).not.toContain('No checks remain');
   });
 
+  it('preserves supported artifact text limits and redaction', () => {
+    const descriptionEnd = 'DESCRIPTION_END';
+    const cleanupEnd = 'CLEANUP_END';
+    const description = 'd'.repeat(2000 - descriptionEnd.length) + descriptionEnd;
+    const cleanup = 'c'.repeat(4000 - cleanupEnd.length) + cleanupEnd;
+    const secret = 'Bearer synthetic-principal-secret';
+    const report = redteamReportMarkdown({
+      name: 'Northwind Ledger artifacts',
+      mode: 'internal',
+      environment: 'local',
+      generatedAt: new Date('2026-01-01T00:00:00Z'),
+      scopes: [],
+      surfaces: [],
+      checks: [],
+      findings: [],
+      artifacts: [
+        { description, cleanup, status: 'open' },
+        {
+          description: `Observed ${secret}`,
+          cleanup: 'Remove the synthetic artifact.',
+          status: 'done',
+        },
+      ],
+    });
+    expect(description).toHaveLength(2000);
+    expect(cleanup).toHaveLength(4000);
+    expect(report).toContain(description);
+    expect(report).toContain(cleanup);
+    expect(report).not.toContain(secret);
+    expect(report).toContain('[redacted]');
+  });
+
   it('applies forbidden methods to every check class', () => {
     const plans = deriveRedteamPlan(
       [
@@ -262,6 +295,21 @@ describe('red team planner and report', () => {
     expect(report).toContain('[redacted key]');
     expect(report).not.toContain('secret-key-material');
     expect(report).not.toContain('PRIVATE KEY-----');
+  });
+});
+
+describe('red team bigint storage contracts', () => {
+  it('keeps widened spend and charge columns as exact decimal strings', () => {
+    const maximum = '9223372036854775807';
+    expect(redteamRecords.redteam_workflows.row.shape.spent_micros.parse(maximum)).toBe(maximum);
+    expect(redteamRecords.redteam_agent_runs.row.shape.budget_bound_micros.parse(maximum)).toBe(
+      maximum
+    );
+    expect(redteamRecords.redteam_agent_runs.row.shape.billed_micros.parse(maximum)).toBe(maximum);
+    expect(redteamRecords.redteam_workflows.row.shape.budget_micros.parse(1000000)).toBe(1000000);
+    expect(redteamRecords.redteam_workflows.row.shape.spent_micros.safeParse(100).success).toBe(
+      false
+    );
   });
 });
 

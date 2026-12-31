@@ -371,6 +371,8 @@ Rewrite vague system messages until an operator knows exactly what happened, wha
 
 Pair every destructive confirmation verb with a clear neutral **Cancel** button (for example, **Cancel** and **Revoke token**). Never label a confirmation button "OK" or "Yes".
 
+Loading and failed cursor-page states must name the recovery action (for example, **Previous page** or **Retry**) and must not show an empty create-workflow message while a workflow is active.
+
 ## Consistent nouns across every surface.
 
 <!-- page:terms chapter:Voice tone:night -->

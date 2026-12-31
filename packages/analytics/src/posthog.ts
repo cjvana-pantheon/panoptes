@@ -17,6 +17,7 @@ const jobs = z.enum([
   'hunts.run',
   'baselines.refresh',
   'behavior.analyze',
+  'redteam.agent',
 ]);
 const outcomes = z.enum(['completed', 'failed', 'interrupted']);
 type Environment = Readonly<Record<string, string | undefined>>;

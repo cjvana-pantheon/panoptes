@@ -469,8 +469,22 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
     const results: { check_id: string; status: string }[] = [];
     for (const check of checks) {
       if (check.auto_probe === 'none' || check.review_status === 'pending') continue;
-      const [currentWorkflow] = await ctx.db<{ forbidden_classes: string[] }[]>`
-        select forbidden_classes from redteam_workflows where id = ${workflow.id}`;
+      const surface = surfaces.get(check.surface_id);
+      if (!surface) {
+        const status = await blockCheck(ctx.db, check, 'Surface is missing.', now(), {
+          check_class: check.check_class,
+        });
+        results.push({ check_id: check.id, status });
+        continue;
+      }
+      const method = surface.method ?? 'GET';
+      const [currentWorkflow] = await ctx.db<
+        {
+          forbidden_classes: string[];
+          forbidden_methods: string[];
+        }[]
+      >`
+        select forbidden_classes, forbidden_methods from redteam_workflows where id = ${workflow.id}`;
       if (!currentWorkflow) {
         const status = await blockCheck(ctx.db, check, 'Workflow is missing.', now(), {
           check_class: check.check_class,
@@ -478,16 +492,11 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
         results.push({ check_id: check.id, status });
         continue;
       }
-      if (currentWorkflow.forbidden_classes.includes(check.check_class)) {
+      if (
+        currentWorkflow.forbidden_classes.includes(check.check_class) ||
+        currentWorkflow.forbidden_methods.includes(method)
+      ) {
         const status = await excludeCheck(ctx.db, check, now());
-        results.push({ check_id: check.id, status });
-        continue;
-      }
-      const surface = surfaces.get(check.surface_id);
-      if (!surface) {
-        const status = await blockCheck(ctx.db, check, 'Surface is missing.', now(), {
-          check_class: check.check_class,
-        });
         results.push({ check_id: check.id, status });
         continue;
       }
@@ -580,7 +589,6 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
       const responses: RedteamResponse[] = [];
       let blockedReason: string | null = null;
       let excluded = false;
-      const method = surface.method ?? 'GET';
       const requestMeta: Record<string, unknown> = {
         check_class: check.check_class,
         target: `${target.origin}${target.pathname}`,
@@ -653,11 +661,14 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
             'The shared per-host request rate limit was exhausted; no request was sent.';
           break;
         }
-        const [finalWorkflowRows, finalScopeRows] = await Promise.all([
+        const [finalWorkflowRows, finalScopeRows, finalSurfaceRows] = await Promise.all([
           ctx.db<z.output<typeof workflowRow>[]>`
             select * from redteam_workflows where id = ${workflow.id}`,
           ctx.db<z.output<typeof scopeRow>[]>`
             select * from redteam_scope_rules where workflow_id = ${workflow.id}`,
+          ctx.db<{ review_status: string }[]>`
+            select review_status from redteam_surfaces
+            where id = ${surface.id} and workflow_id = ${workflow.id}`,
         ]);
         const finalRawWorkflow = finalWorkflowRows[0];
         if (!finalRawWorkflow) {
@@ -673,7 +684,10 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
           blockedReason = 'The workflow authorization or target changed; no request was sent.';
           break;
         }
-        if (finalWorkflow.forbidden_classes.includes(check.check_class)) {
+        if (
+          finalWorkflow.forbidden_classes.includes(check.check_class) ||
+          finalWorkflow.forbidden_methods.includes(method)
+        ) {
           excluded = true;
           break;
         }
@@ -683,6 +697,18 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
         );
         if (!finalAdmission.allowed) {
           blockedReason = `Target is ${finalAdmission.reason}; no request was sent.`;
+          break;
+        }
+        const finalSurfaceRow = finalSurfaceRows[0];
+        if (!finalSurfaceRow) {
+          excluded = true;
+          break;
+        }
+        if (
+          finalSurfaceRow.review_status === 'pending' ||
+          finalSurfaceRow.review_status === 'rejected'
+        ) {
+          blockedReason = 'The surface review changed before the request; no request was sent.';
           break;
         }
         try {

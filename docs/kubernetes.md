@@ -180,6 +180,27 @@ networkPolicy:
 
 For authorized [internal red-team workflows](./redteam.md), set `scanner.engines.redteam: true` explicitly. Workflow acknowledgement, exact scope, safe-probe, and model-review boundaries still apply; the default remains off.
 
+For authorized safe probes, add only the target-specific egress required by the workflow with `networkPolicy.extraEgress`. For example, allow TCP `8080` to a private target CIDR and TCP `443` to one public address:
+
+```yaml
+networkPolicy:
+  extraEgress:
+    - to:
+        - ipBlock:
+            cidr: 10.20.0.0/16
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.20/32
+      ports:
+        - protocol: TCP
+          port: 443
+```
+
+Use the exact authorized addresses and ports. The workflow scope must also explicitly authorize a private target and its port; `networkPolicy.allowExternalHttpsEgress.scanner: true` covers only public HTTPS on TCP `443`, not scoped private targets or other ports. Keep `networkPolicy.enabled: true` and the default-deny ingress and egress policies; do not disable default-deny or open broad egress.
+
 Deploy Panoptes with Helm. In external-database mode, `job-migrate.yaml` creates an ephemeral `pre-install,pre-upgrade` hook ServiceAccount (`<fullname>-migrate` at hook weight `-10`) strictly before the `pre-install,pre-upgrade` migration Job (hook weight `-5`), inheriting `serviceAccount.annotations` (such as AWS IRSA or GKE Workload Identity) so fresh installs never hit `serviceaccount not found`:
 
 ```sh

@@ -44,4 +44,72 @@ describe('red-team database roles', () => {
         code: '42501',
       });
     }));
+
+  it('requeues nonterminal receipts without duplicating the activity row', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seedWorkflow(owner);
+      const [run] = await owner<{ id: string }[]>`
+        insert into redteam_agent_runs (workflow_id, role) values (${workflowId}, 'recon') returning id`;
+      const handoff = () =>
+        scanner<
+          {
+            job_id: string;
+            job_kind: string;
+            job_state: string;
+            deduplicated: boolean;
+          }[]
+        >`
+          select job_id, job_kind, job_state, deduplicated
+          from public.handoff_redteam_agent(${workflowId}, ${run!.id})`;
+      const [first] = await handoff();
+      if (!first) throw new Error('Missing handoff receipt');
+      await owner`update jobs set state = 'failed', attempts = 3 where id = ${first.job_id}`;
+      const [recovered] = await handoff();
+      expect(recovered).toMatchObject({
+        job_id: first.job_id,
+        job_state: 'queued',
+        deduplicated: true,
+      });
+      expect(await owner`select state, attempts from jobs where id = ${first.job_id}`).toEqual([
+        { state: 'queued', attempts: 0 },
+      ]);
+
+      await owner`update jobs set state = 'done' where id = ${first.job_id}`;
+      const [reopened] = await handoff();
+      expect(reopened).toMatchObject({ job_state: 'queued', deduplicated: true });
+      await owner`update redteam_agent_runs set state = 'failed' where id = ${run!.id}`;
+      await owner`update jobs set state = 'failed', attempts = 10 where id = ${first.job_id}`;
+      const [terminal] = await handoff();
+      expect(terminal).toMatchObject({ job_state: 'failed', deduplicated: true });
+      expect(await owner`select count(*)::int as count from jobs`).toEqual([{ count: 1 }]);
+    }));
+
+  it('grants only the narrow handoff and validates the workflow/run pair', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seedWorkflow(owner);
+      const [run] = await owner<{ id: string }[]>`
+        insert into redteam_agent_runs (workflow_id, role) values (${workflowId}, 'recon') returning id`;
+      const [privileges] = await owner`
+        select
+          has_function_privilege(
+            'panoptes_scanner', 'public.handoff_redteam_agent(uuid,uuid)', 'EXECUTE'
+          ) as scanner,
+          has_function_privilege(
+            'panoptes_app', 'public.handoff_redteam_agent(uuid,uuid)', 'EXECUTE'
+          ) as app,
+          has_table_privilege('panoptes_scanner', 'public.jobs', 'INSERT') as jobs_insert`;
+      expect(privileges).toEqual({ scanner: true, app: false, jobs_insert: false });
+      const [receipt] = await scanner`
+        select job_id, job_kind, job_state, deduplicated
+        from public.handoff_redteam_agent(${workflowId}, ${run!.id})`;
+      expect(receipt).toMatchObject({
+        job_kind: 'redteam.agent',
+        job_state: 'queued',
+        deduplicated: false,
+      });
+      const otherWorkflowId = await seedWorkflow(owner);
+      await expect(
+        scanner`select * from public.handoff_redteam_agent(${otherWorkflowId}, ${run!.id})`
+      ).rejects.toMatchObject({ code: '22023' });
+    }));
 });

@@ -2,7 +2,18 @@
 
 import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react';
 import { useLoad } from '../load.js';
-import { Button, Dialog, Field, INPUT, ScreenHeader, TableFrame, TD, TH, useApp } from '../ui.js';
+import {
+  Button,
+  Dialog,
+  Field,
+  INPUT,
+  Pager,
+  ScreenHeader,
+  TableFrame,
+  TD,
+  TH,
+  useApp,
+} from '../ui.js';
 import { ErrorLine, useAction } from './workflow-ui.js';
 import { KpiStrip, StatusPill, downloadTextFile, type Tone } from './parity-ui.js';
 import {
@@ -220,6 +231,10 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
   const [artifactOpen, setArtifactOpen] = useState(false);
   const [acceptCandidate, setAcceptCandidate] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState('');
+  const [agentPages, setAgentPages] = useState<{ workflowId: string; cursors: string[] }>({
+    workflowId: '',
+    cursors: [],
+  });
   const [agentProvider, setAgentProvider] = useState<(typeof providerOptions)[number]>('');
   const [agentProfile, setAgentProfile] =
     useState<(typeof profileOptions)[number]>('investigation');
@@ -299,12 +314,23 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
   const workflows = workflowsLoad.data?.items ?? [];
   const engagements = engagementsLoad.data?.items ?? [];
   const active = workflows.find((workflow) => workflow.id === selectedId) ?? workflows[0] ?? null;
+  const agentCursors =
+    active !== null && agentPages.workflowId === active.id ? agentPages.cursors : [];
+  const agentCursor = agentCursors.at(-1);
   const detailLoad = useLoad(
     () =>
       active
-        ? api.call('redteam.workflow_get', { id: active.id }, redteamWorkflowDetailSchema)
+        ? api.call(
+            'redteam.workflow_get',
+            {
+              id: active.id,
+              agent_limit: 50,
+              ...(agentCursor === undefined ? {} : { agent_cursor: agentCursor }),
+            },
+            redteamWorkflowDetailSchema
+          )
         : Promise.resolve(null),
-    active?.id ?? '',
+    JSON.stringify({ workflowId: active?.id ?? '', agentCursor: agentCursor ?? null }),
     { enabled: active !== null }
   );
   const detail = detailLoad.data;
@@ -975,17 +1001,48 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           </section>
           {detail.truncated ? (
             <p className="text-sm text-warn" role="status">
-              Some detail lists reached the 500-row display bound. Generate the report for the
-              complete durable record.
+              Some detail lists are truncated. Use the agent draft pages for older drafts or
+              generate the coverage report for the remaining records.
             </p>
           ) : null}
         </>
+      ) : active ? (
+        <p className="text-sm text-muted" role="status">
+          {detailLoad.loading
+            ? 'Loading workflow details...'
+            : 'Workflow details are unavailable. Retry or choose another page.'}
+        </p>
       ) : (
         <p className="text-sm text-muted">
           Create a workflow to begin. Mapping is deterministic; no target traffic is sent by this
           panel.
         </p>
       )}
+      {active ? (
+        <Pager
+          canPrevious={agentCursors.length > 0}
+          canNext={
+            detail?.agent_runs_next_cursor !== null && detail?.agent_runs_next_cursor !== undefined
+          }
+          busy={detailLoad.loading}
+          onPrevious={() => {
+            if (!active) return;
+            setAgentPages({
+              workflowId: active.id,
+              cursors: agentCursors.slice(0, -1),
+            });
+          }}
+          onNext={() => {
+            if (!active) return;
+            const next = detail?.agent_runs_next_cursor;
+            if (next)
+              setAgentPages({
+                workflowId: active.id,
+                cursors: [...agentCursors, next],
+              });
+          }}
+        />
+      ) : null}
 
       <Dialog
         open={createOpen}

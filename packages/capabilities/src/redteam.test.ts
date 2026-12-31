@@ -41,6 +41,25 @@ describe('authorized red-team capabilities', () => {
     for (const name of names) expect(name).toMatch(/^redteam\.[a-z][a-z0-9_]*$/);
   });
 
+  it('publishes administrator scope for administrator-only operations', () => {
+    const scopes = Object.fromEntries(
+      redteamCapabilities.map((capability) => [capability.name, capability.scope])
+    );
+    for (const name of [
+      'redteam.workflow_create',
+      'redteam.workflow_update',
+      'redteam.workflow_scopes_set',
+      'redteam.principal_upsert',
+      'redteam.workflow_start',
+      'redteam.workflow_test',
+      'redteam.offensive_queue',
+      'redteam.agent_queue',
+    ])
+      expect(scopes[name]).toBe('admin');
+    expect(scopes['redteam.surface_review']).toBe('triage');
+    expect(scopes['redteam.agent_review']).toBe('triage');
+  });
+
   it('seals principals, gates execution, plans checks and reviews agent findings', () =>
     withRuntimeTestDb(async (app, owner) => {
       const directory = await mkdtemp(join(tmpdir(), 'redteam-capability-'));
@@ -85,6 +104,7 @@ describe('authorized red-team capabilities', () => {
         const storedPrincipal = await app`
           select authorization_ciphertext is not null as sealed, authorization_masked
           from redteam_principals where workflow_id = ${workflow.id} order by name`;
+        expect(storedPrincipal).toHaveLength(2);
         expect(storedPrincipal.every((row) => row.sealed)).toBe(true);
         expect(JSON.stringify(storedPrincipal)).not.toContain(secret);
 
@@ -263,6 +283,87 @@ describe('authorized red-team capabilities', () => {
       expect(
         await app`select review_status, status from redteam_checks where id = ${check!.id}`
       ).toEqual([{ review_status: 'not_required', status: 'todo' }]);
+    }));
+
+  it('preserves the current check outcome unless acceptance explicitly replaces it', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const workflowId = await seedWorkflow(owner);
+      const [surface] = await owner<{ id: string }[]>`
+        insert into redteam_surfaces (workflow_id, dedupe_key, kind, location, method, reach, source)
+        values (${workflowId}, ${`redteam:status:${workflowId}`}, 'route',
+          'https://example.test/probe', 'GET', 'user', 'test') returning id`;
+      const [check] = await owner<{ id: string }[]>`
+        insert into redteam_checks
+          (workflow_id, surface_id, check_class, risk_score, priority, rationale,
+           required_principals, auto_probe, review_status, status)
+        values (${workflowId}, ${surface!.id}, 'exposure', 80, 'high', 'Synthetic review',
+          'none', 'http', 'pending', 'finding') returning id`;
+      const output = {
+        assessment: 'needs_evidence',
+        summary: 'Synthetic draft',
+        note: 'No finding is supported.',
+        new_surfaces: [],
+      };
+      const runs = await owner<{ id: string }[]>`
+        insert into redteam_agent_runs
+          (workflow_id, check_id, surface_id, role, state, output, review_status)
+        values
+          (${workflowId}, ${check!.id}, ${surface!.id}, 'hunt', 'done', ${owner.json(output)}, 'pending'),
+          (${workflowId}, ${check!.id}, ${surface!.id}, 'hunt', 'done', ${owner.json(output)}, 'pending')
+        returning id`;
+      const admin: Actor = { kind: 'account', id: await insertAccount(owner), scopes: ['admin'] };
+      await call(app, admin, 'redteam.agent_review', {
+        id: runs[0]!.id,
+        decision: 'accepted',
+      });
+      expect(await app`select status from redteam_checks where id = ${check!.id}`).toEqual([
+        { status: 'finding' },
+      ]);
+      await call(app, admin, 'redteam.agent_review', {
+        id: runs[1]!.id,
+        decision: 'accepted',
+        check_status: 'blocked',
+      });
+      expect(await app`select status from redteam_checks where id = ${check!.id}`).toEqual([
+        { status: 'blocked' },
+      ]);
+    }));
+
+  it('pages agent runs newest first without losing older drafts', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const workflowId = await seedWorkflow(owner);
+      await owner`
+        insert into redteam_agent_runs
+          (id, workflow_id, role, state, review_status, created_at, updated_at)
+        select
+          ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+          ${workflowId}, 'hunt', 'done', 'pending',
+          '2026-01-01T00:00:00Z'::timestamptz + n * interval '1 second',
+          '2026-01-01T00:00:00Z'::timestamptz + n * interval '1 second'
+        from generate_series(1, 501) as n`;
+      const triage = tokenActor(randomUUID(), ['read']);
+      const first = (await call(app, triage, 'redteam.workflow_get', {
+        id: workflowId,
+      })) as {
+        agent_runs: { id: string }[];
+        agent_runs_next_cursor: string | null;
+        truncated: boolean;
+      };
+      expect(first.agent_runs).toHaveLength(500);
+      expect(first.agent_runs[0]?.id).toBe('00000000-0000-4000-8000-000000000501');
+      expect(first.agent_runs.at(-1)?.id).toBe('00000000-0000-4000-8000-000000000002');
+      expect(first.agent_runs_next_cursor).not.toBeNull();
+      expect(first.truncated).toBe(true);
+      const second = (await call(app, triage, 'redteam.workflow_get', {
+        id: workflowId,
+        agent_limit: 1,
+        agent_cursor: first.agent_runs_next_cursor!,
+      })) as typeof first;
+      expect(second.agent_runs.map((run) => run.id)).toEqual([
+        '00000000-0000-4000-8000-000000000001',
+      ]);
+      expect(second.agent_runs_next_cursor).toBeNull();
+      expect(second.truncated).toBe(false);
     }));
 
   it('persists a complete report beyond the former column limit', () =>

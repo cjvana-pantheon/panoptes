@@ -36,6 +36,7 @@ export const JOB_KINDS = [
   'baselines.refresh',
   'hunts.run',
   'behavior.analyze',
+  'redteam.agent',
 ] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
@@ -63,6 +64,10 @@ export const activityJob = z.discriminatedUnion('kind', [
         const span = Date.parse(until) - Date.parse(since);
         return span > 0 && span <= 92 * 86_400_000;
       }),
+  }),
+  z.object({
+    kind: z.literal('redteam.agent'),
+    payload: z.strictObject({ workflow_id: z.guid(), agent_run_id: z.guid() }),
   }),
 ]);
 export type ActivityJob = z.output<typeof activityJob>;

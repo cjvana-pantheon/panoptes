@@ -54,6 +54,25 @@ describe('red-team agent output sanitization', () => {
     expect(cleaned.new_surfaces[0]?.tags).toEqual(['tenant-param']);
   });
 
+  it('keeps redacted fields within their schema bounds', () => {
+    const suffix = ' password: a';
+    const title = 'x'.repeat(500 - suffix.length) + suffix;
+    const summaryBase = 'safe summary with words. '.repeat(200);
+    const summary = summaryBase.slice(0, 4000 - suffix.length) + suffix;
+    expect(title).toHaveLength(500);
+    expect(summary).toHaveLength(4000);
+    const cleaned = sanitizeRedteamAgentOutput({
+      ...draft,
+      summary,
+      finding: { ...draft.finding, title },
+    });
+    expect(cleaned.finding?.title).toHaveLength(500);
+    expect(cleaned.finding?.title).toContain('[redacted]');
+    expect(cleaned.summary.length).toBeLessThanOrEqual(4000);
+    expect(cleaned.summary.length).toBeGreaterThan(0);
+    expect(cleaned.summary).toContain('[redacted]');
+  });
+
   it('fails closed when required prose is completely redacted', () => {
     expect(() =>
       sanitizeRedteamAgentOutput({
@@ -61,6 +80,30 @@ describe('red-team agent output sanitization', () => {
         summary: 'Bearer synthetic-principal-secret',
       })
     ).toThrow();
+  });
+});
+
+describe('red-team finding credential clauses', () => {
+  it('redacts finding prose while preserving safe URLs and source syntax', () => {
+    const cleaned = sanitizeRedteamAgentOutput({
+      ...draft,
+      finding: {
+        ...draft.finding,
+        title: 'Use Bearer shortpin',
+        reproduction: 'Use Bearer shortpin to reproduce at https://example.test/api/users.',
+        impact: 'The password is violet garden. Rotate it.',
+        remediation:
+          'Keep https://example.com/password:abc and const password: abc = getPassword(); rotate it.',
+      },
+    });
+    const serialized = JSON.stringify(cleaned.finding);
+    expect(serialized).not.toContain('shortpin');
+    expect(serialized).not.toContain('violet garden');
+    expect(serialized).not.toContain('shortpass');
+    expect(cleaned.finding?.reproduction).toContain('https://example.test/api/users');
+    expect(cleaned.finding?.remediation).toContain('https://example.com/password:abc');
+    expect(cleaned.finding?.remediation).toContain('const password: abc = getPassword();');
+    expect(cleaned.finding?.impact).toBe('The password is [redacted]. Rotate it.');
   });
 });
 

@@ -24,6 +24,7 @@ const uuid = z.guid();
 const time = z.date();
 const text = z.string();
 const integer = z.int();
+const bigintText = text.regex(/^[0-9]+$/);
 const flag = z.boolean();
 const object = z.record(text, z.unknown());
 const array = z.array(z.unknown());
@@ -60,7 +61,7 @@ const workflowRow = z.object({
   execution_mode: z.enum(REDTEAM_EXECUTION_MODES),
   auto_advance: flag,
   budget_micros: integer,
-  spent_micros: integer,
+  spent_micros: bigintText,
   stage: z.enum(REDTEAM_STAGES),
   summary: text.nullable(),
   report_markdown: text.nullable(),
@@ -167,8 +168,8 @@ const agentRunRow = z.object({
   review_status: review,
   review_note: text.nullable(),
   error: text.nullable(),
-  budget_bound_micros: integer,
-  billed_micros: integer,
+  budget_bound_micros: bigintText,
+  billed_micros: bigintText,
   created_at: time,
   started_at: time.nullable(),
   finished_at: time.nullable(),

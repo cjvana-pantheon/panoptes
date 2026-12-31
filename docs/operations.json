@@ -32923,7 +32923,8 @@
               "detections.rerun",
               "baselines.refresh",
               "hunts.run",
-              "behavior.analyze"
+              "behavior.analyze",
+              "redteam.agent"
             ]
           },
           "limit": { "type": "number", "minimum": 1 },
@@ -33005,7 +33006,8 @@
                     "detections.rerun",
                     "baselines.refresh",
                     "hunts.run",
-                    "behavior.analyze"
+                    "behavior.analyze",
+                    "redteam.agent"
                   ]
                 },
                 "seconds": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
@@ -43343,10 +43345,10 @@
       "name": "redteam.agent_queue",
       "title": "Queue a red-team agent draft",
       "description": "Queues recon, hunt or verify work on a selected local or cloud model profile. Output remains a draft pending human review.",
-      "scope": "run",
+      "scope": "admin",
       "write": true,
       "account_only": true,
-      "roles": ["admin", "member"],
+      "roles": ["admin"],
       "mcp": false,
       "mcp_name": null,
       "input_schema": {
@@ -43461,16 +43463,8 @@
                 "type": "string",
                 "enum": ["not_required", "pending", "accepted", "rejected", "superseded"]
               },
-              "budget_bound_micros": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "billed_micros": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
+              "budget_bound_micros": { "type": "string", "pattern": "^[0-9]+$" },
+              "billed_micros": { "type": "string", "pattern": "^[0-9]+$" },
               "created_at": { "type": "string", "format": "date-time" },
               "started_at": {
                 "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
@@ -44061,16 +44055,8 @@
                 "type": "string",
                 "enum": ["not_required", "pending", "accepted", "rejected", "superseded"]
               },
-              "budget_bound_micros": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
-              "billed_micros": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
+              "budget_bound_micros": { "type": "string", "pattern": "^[0-9]+$" },
+              "billed_micros": { "type": "string", "pattern": "^[0-9]+$" },
               "created_at": { "type": "string", "format": "date-time" },
               "started_at": {
                 "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
@@ -45201,10 +45187,10 @@
       "name": "redteam.offensive_queue",
       "title": "Queue an explicitly authorized offensive action",
       "description": "Queues a scoped exploit chain, bounded brute-force or credential-stuffing action, or an allowlisted repository build. Requires an active administrator and acknowledgement.",
-      "scope": "run",
+      "scope": "admin",
       "write": true,
       "account_only": true,
-      "roles": ["admin", "member"],
+      "roles": ["admin"],
       "mcp": false,
       "mcp_name": null,
       "input_schema": {
@@ -45374,11 +45360,7 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
-              "spent_micros": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
+              "spent_micros": { "type": "string", "pattern": "^[0-9]+$" },
               "stage": {
                 "type": "string",
                 "enum": [
@@ -45490,10 +45472,10 @@
       "name": "redteam.principal_upsert",
       "title": "Save a red-team test principal",
       "description": "Stores a named principal and optionally seals its authorization value; plaintext is never returned.",
-      "scope": "triage",
+      "scope": "admin",
       "write": true,
       "account_only": true,
-      "roles": ["admin", "member"],
+      "roles": ["admin"],
       "mcp": false,
       "mcp_name": null,
       "input_schema": {
@@ -46146,10 +46128,10 @@
       "name": "redteam.workflow_create",
       "title": "Create an authorized red-team workflow",
       "description": "Creates a draft linked to a PTaaS engagement with explicit scope, principals, execution and budget rules.",
-      "scope": "triage",
+      "scope": "admin",
       "write": true,
       "account_only": true,
-      "roles": ["admin", "member"],
+      "roles": ["admin"],
       "mcp": false,
       "mcp_name": null,
       "input_schema": {
@@ -46377,11 +46359,7 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
-          "spent_micros": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
+          "spent_micros": { "type": "string", "pattern": "^[0-9]+$" },
           "stage": {
             "type": "string",
             "enum": [
@@ -46488,7 +46466,9 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
-          }
+          },
+          "agent_limit": { "type": "number", "minimum": 1 },
+          "agent_cursor": { "type": "string", "maxLength": 512 }
         },
         "required": ["id"],
         "additionalProperties": false
@@ -46600,11 +46580,7 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
-              "spent_micros": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
+              "spent_micros": { "type": "string", "pattern": "^[0-9]+$" },
               "stage": {
                 "type": "string",
                 "enum": [
@@ -47353,16 +47329,8 @@
                   "type": "string",
                   "enum": ["not_required", "pending", "accepted", "rejected", "superseded"]
                 },
-                "budget_bound_micros": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                },
-                "billed_micros": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                },
+                "budget_bound_micros": { "type": "string", "pattern": "^[0-9]+$" },
+                "billed_micros": { "type": "string", "pattern": "^[0-9]+$" },
                 "created_at": { "type": "string", "format": "date-time" },
                 "started_at": {
                   "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
@@ -47833,6 +47801,7 @@
               "additionalProperties": false
             }
           },
+          "agent_runs_next_cursor": { "type": ["string", "null"] },
           "findings": {
             "type": "array",
             "items": {
@@ -48040,6 +48009,7 @@
           "checks",
           "evidence",
           "agent_runs",
+          "agent_runs_next_cursor",
           "findings",
           "artifacts",
           "metrics",
@@ -48195,11 +48165,7 @@
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
                 },
-                "spent_micros": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                },
+                "spent_micros": { "type": "string", "pattern": "^[0-9]+$" },
                 "stage": {
                   "type": "string",
                   "enum": [
@@ -48424,11 +48390,7 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
-              "spent_micros": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
+              "spent_micros": { "type": "string", "pattern": "^[0-9]+$" },
               "stage": {
                 "type": "string",
                 "enum": [
@@ -48535,10 +48497,10 @@
       "name": "redteam.workflow_scopes_set",
       "title": "Replace red-team scope rules",
       "description": "Replaces include and exclude rules before execution; existing outcomes remain visible for review.",
-      "scope": "triage",
+      "scope": "admin",
       "write": true,
       "account_only": true,
-      "roles": ["admin", "member"],
+      "roles": ["admin"],
       "mcp": false,
       "mcp_name": null,
       "input_schema": {
@@ -48676,11 +48638,7 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
-              "spent_micros": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
+              "spent_micros": { "type": "string", "pattern": "^[0-9]+$" },
               "stage": {
                 "type": "string",
                 "enum": [
@@ -48824,10 +48782,10 @@
       "name": "redteam.workflow_start",
       "title": "Start an authorized red-team workflow",
       "description": "Requires an active administrator and an explicit acknowledgement, then queues deterministic surface mapping.",
-      "scope": "run",
+      "scope": "admin",
       "write": true,
       "account_only": true,
-      "roles": ["admin", "member"],
+      "roles": ["admin"],
       "mcp": false,
       "mcp_name": null,
       "input_schema": {
@@ -48951,11 +48909,7 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
-              "spent_micros": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
+              "spent_micros": { "type": "string", "pattern": "^[0-9]+$" },
               "stage": {
                 "type": "string",
                 "enum": [
@@ -49067,10 +49021,10 @@
       "name": "redteam.workflow_test",
       "title": "Queue safe red-team probes",
       "description": "Queues scoped, non-destructive probes for an accepted surface and check plan.",
-      "scope": "run",
+      "scope": "admin",
       "write": true,
       "account_only": true,
-      "roles": ["admin", "member"],
+      "roles": ["admin"],
       "mcp": false,
       "mcp_name": null,
       "input_schema": {
@@ -49203,11 +49157,7 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
-              "spent_micros": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              },
+              "spent_micros": { "type": "string", "pattern": "^[0-9]+$" },
               "stage": {
                 "type": "string",
                 "enum": [
@@ -49319,10 +49269,10 @@
       "name": "redteam.workflow_update",
       "title": "Update red-team workflow rules",
       "description": "Updates draft execution, scope-adjacent and budget rules without changing the linked engagement.",
-      "scope": "triage",
+      "scope": "admin",
       "write": true,
       "account_only": true,
-      "roles": ["admin", "member"],
+      "roles": ["admin"],
       "mcp": false,
       "mcp_name": null,
       "input_schema": {
@@ -49517,11 +49467,7 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
-          "spent_micros": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
+          "spent_micros": { "type": "string", "pattern": "^[0-9]+$" },
           "stage": {
             "type": "string",
             "enum": [
