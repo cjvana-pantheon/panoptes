@@ -63,7 +63,7 @@ export interface ProviderCollectionResult {
   readonly through: Date;
   readonly deployment?: Snapshot['deployment'];
   readonly cloudSnapshot?: CloudAccountSnapshot;
-  /** How long a rate limited provider asked to be left alone, when part of the read succeeded. */
+  /** How long a provider that refused part of the read asked to be left alone. The rest is kept. */
   readonly retryAfterMs?: number;
 }
 

@@ -931,7 +931,7 @@ describe('10 new read-only providers end-to-end collection & health checks', () 
     expect(result.events[100]?.user_agent).toBeUndefined();
 
     // Multi-timestamp burst across all 10 pages advances safely to lastMs - 1 ms without deadlocking,
-    // and leaves the 10-minute replay for a poll that has caught up.
+    // and still replays the ten minutes before the checkpoint.
     const cursor = new Date(NOW.getTime() - 30 * 60_000);
     const seenFromQueries: string[] = [];
     const burstFetcher: typeof fetch = (input) => {
@@ -965,9 +965,9 @@ describe('10 new read-only providers end-to-end collection & health checks', () 
       undefined,
       fakeClock()
     );
-    expect(seenFromQueries).toHaveLength(1);
+    expect(seenFromQueries).toHaveLength(2);
     expect(burstResult.through.getTime()).toBeGreaterThan(cursor.getTime());
-    expect(burstResult.events).toHaveLength(999);
+    expect(burstResult.events).toHaveLength(999 + 1_000);
     for (const ev of burstResult.events) {
       expect(() => eventInputSchema.parse(ev)).not.toThrow();
     }
@@ -1111,7 +1111,7 @@ describe('Auth0 log reads that stop early', () => {
     }
   );
 
-  it('reads a skipped replay after the time the tenant asked for', () =>
+  it('shows a refused poll as rate limited, waits as asked and then reads the skipped replay', () =>
     withRuntimeTestDb(async (db) => {
       const env = {
         PANOPTES_PROVIDER_AUTH0_DOMAIN: 'Auth=acme.us.auth0.com',
@@ -1119,13 +1119,12 @@ describe('Auth0 log reads that stop early', () => {
       };
       const minute = (n: number) => new Date(NOW.getTime() + n * 60_000);
       let readable = [minute(-20)];
-      let limited = false;
-      const poll = async (at: Date) => {
-        await collectProviders(db, at, env, (input) => {
+      const poll = async (at: number, retryAfter?: string) => {
+        await collectProviders(db, minute(at), env, (input) => {
           const u = urlOf(input);
-          if (limited && isReplay(u))
+          if (retryAfter !== undefined && isReplay(u))
             return Promise.resolve(
-              new Response(null, { status: 429, headers: { 'retry-after': '3600' } })
+              new Response(null, { status: 429, headers: { 'retry-after': retryAfter } })
             );
           const [from = 0, to = 0] = [
             ...(u.searchParams.get('q') ?? '').matchAll(/\d{4}-[^ \]]+Z/g),
@@ -1145,34 +1144,36 @@ describe('Auth0 log reads that stop early', () => {
           );
         });
         const [state] = await db`
-          select last_error, collected_through, next_attempt_at,
+          select last_error, last_ok_at, collected_through, next_attempt_at,
                  (select count(*)::int from events where source = provider_feeds.source) as stored
           from provider_feeds where provider = 'auth0'`;
         return state;
       };
 
-      expect(await poll(NOW)).toMatchObject({ stored: 1, collected_through: minute(-2) });
+      expect(await poll(0)).toMatchObject({ stored: 1, last_error: null });
       readable = [...readable, minute(1)];
-      limited = true;
-      expect(await poll(minute(5))).toEqual({
-        last_error: null,
-        stored: 2,
-        collected_through: minute(-2),
-        next_attempt_at: minute(65),
+      const held = { stored: 2, last_error: 'rate_limited', collected_through: minute(-2) };
+      // Never sooner than five minutes after a refusal, also when the checkpoint falls behind.
+      expect(await poll(5, '5')).toEqual({
+        ...held,
+        last_ok_at: minute(5),
+        next_attempt_at: minute(10),
       });
+      expect(await poll(10, '5')).toMatchObject({ ...held, next_attempt_at: minute(15) });
+      expect(await poll(15, '3600')).toMatchObject({ ...held, next_attempt_at: minute(75) });
       // This entry was written before the first checkpoint and became readable after it.
       readable = [...readable, minute(-8)];
-      limited = false;
-      expect(await poll(minute(64))).toMatchObject({ stored: 2 });
-      expect(await poll(minute(65))).toEqual({
-        last_error: null,
+      expect(await poll(74)).toMatchObject(held);
+      expect(await poll(75)).toEqual({
         stored: 3,
-        collected_through: minute(63),
-        next_attempt_at: minute(70),
+        last_error: null,
+        last_ok_at: minute(75),
+        collected_through: minute(73),
+        next_attempt_at: minute(80),
       });
     }));
 
-  it('reads the settings of a tenant with more entries than one poll can hold', async () => {
+  it('reads late entries and settings when a poll cannot hold all new entries', async () => {
     const asked: string[] = [];
     const result = await collectAuth0(
       feed,
@@ -1181,21 +1182,65 @@ describe('Auth0 log reads that stop early', () => {
       createdAt,
       (input) => {
         const u = urlOf(input);
-        asked.push(u.pathname);
+        asked.push(isReplay(u) ? 'replay' : u.pathname);
         if (u.pathname === '/api/v2/guardian/factors')
           return Promise.resolve(Response.json([{ name: 'otp', enabled: false }]));
         if (u.pathname !== '/api/v2/logs') return Promise.resolve(Response.json([]));
         return Promise.resolve(
-          fullPage(cursor.getTime() + 1_000, Number(u.searchParams.get('page') ?? '0'))
+          isReplay(u)
+            ? shortPage(cursor.getTime() - 60_000, 'late')
+            : fullPage(cursor.getTime() + 1_000, Number(u.searchParams.get('page') ?? '0'))
         );
       },
       undefined,
       fakeClock()
     );
-    expect(asked.slice(10)).toEqual(['/api/v2/guardian/factors', '/api/v2/connections']);
+    expect(asked.slice(10)).toEqual(['replay', '/api/v2/guardian/factors', '/api/v2/connections']);
     expect(result.through.getTime()).toBe(cursor.getTime() + 1_000 + 999 * 100 - 1);
-    expect(result.events).toHaveLength(999 + 1);
+    expect(result.events).toHaveLength(999 + 1 + 1);
     expect(result.events.at(-1)?.action).toBe('idp_mfa_bypassed');
+  });
+
+  it('gives the settings a turn before the logs of a tenant that allows few requests', async () => {
+    const day = Array.from({ length: 288 }, (_, i) => new Date(NOW.getTime() + i * 5 * 60_000));
+    const read = async (at: Date, minutesBehind: number, allowed: number) => {
+      const asked: string[] = [];
+      const from = new Date(at.getTime() - minutesBehind * 60_000);
+      const result = collectAuth0(
+        feed,
+        at,
+        from,
+        createdAt,
+        (input) => {
+          const u = urlOf(input);
+          asked.push(u.pathname.split('/').at(-1)!);
+          if (asked.length > allowed) return stops[0]![1]();
+          return Promise.resolve(
+            u.pathname === '/api/v2/logs'
+              ? shortPage(from.getTime() + 1_000, 'new')
+              : Response.json([])
+          );
+        },
+        undefined,
+        fakeClock()
+      );
+      return { asked, failed: await result.then(() => false).catch(() => true) };
+    };
+    // Whatever the time between two polls, some poll of the day starts with the settings.
+    for (const every of [1, 3, 12]) {
+      const polls = await Promise.all(
+        day.filter((_, i) => i % every === 0).map((at) => read(at, 7, 3))
+      );
+      const first = polls.filter(({ asked }) => asked[0] === 'factors');
+      expect(first.length).toBeGreaterThan(0);
+      expect(first.length).toBeLessThan(polls.length / 5);
+      for (const { asked } of first)
+        expect(asked).toEqual(['factors', 'connections', 'logs', 'logs']);
+      expect(polls.every(({ failed }) => !failed)).toBe(true);
+    }
+    // A tenant that allows a single request still gets its logs read once the checkpoint is old.
+    const slow = await Promise.all(day.map((at) => read(at, 20, 1)));
+    expect(slow.every(({ asked, failed }) => asked[0] === 'logs' && !failed)).toBe(true);
   });
 
   it('never moves the checkpoint past the range it asked for', async () => {
