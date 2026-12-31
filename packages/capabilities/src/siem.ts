@@ -4,6 +4,7 @@
 // Sigma-style zero-regex correlation rules, and cross-layer attack-story correlation
 // and case promotion fusing SIEM, eBPF EDR, Behavioral ML, and open findings.
 
+import { isDeepStrictEqual } from 'node:util';
 import {
   BUILTIN_SIEM_RULES,
   EDR_EVENT_KINDS,
@@ -55,7 +56,7 @@ import {
 } from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
-import { type Capability, defineCapability, jsonObjectSchema, storedTextSchema } from './define.js';
+import { type Capability, defineCapability, jsonObjectUpTo, storedTextSchema } from './define.js';
 
 export const SIEM_INGEST_BATCH_MAX = 10_000;
 const SIEM_INSERT_CHUNK_SIZE = 400;
@@ -2000,13 +2001,15 @@ export const siemRuleSave = defineCapability({
         severity: z.enum(SEVERITIES),
         enabled: z.boolean(),
         mitre_techniques: z.array(z.string()),
-        definition: jsonObjectSchema,
+        // Rule definitions have no length limit of their own. A request holds at most 1 MiB.
+        definition: jsonObjectUpTo(1_048_576),
       })
       .optional(),
   }),
   output: siemRuleSaveOutputSchema,
   async handler(ctx, input) {
-    const isBuiltin = BUILTIN_RULE_MAP.has(input.rule_key);
+    const builtin = BUILTIN_RULE_MAP.get(input.rule_key);
+    const isBuiltin = builtin !== undefined;
     try {
       compileSiemRule({
         rule_key: input.rule_key,
@@ -2027,6 +2030,24 @@ export const siemRuleSave = defineCapability({
 
     const now = ctx.now();
     const expected = input.expected_rule;
+    // A built-in rule has no row until someone saves it or it matches. Until then the version in
+    // this release is the current one. Rows are never deleted.
+    const isCurrentBuiltin =
+      expected !== undefined &&
+      builtin !== undefined &&
+      isDeepStrictEqual(expected, {
+        title: builtin.title,
+        description: builtin.description,
+        severity: builtin.severity,
+        enabled: builtin.enabled,
+        mitre_techniques: builtin.mitre_techniques,
+        definition: builtin.definition,
+      });
+    if (expected && !isCurrentBuiltin) {
+      const [stored] = await ctx.db`
+        select 1 from public.siem_correlation_rules where rule_key = ${input.rule_key}`;
+      if (!stored) throw new PanoptesError('conflict', 'this rule changed since it was read');
+    }
     // Every match moves updated_at, so it can't tell whether a person changed the rule.
     const unchanged = expected
       ? ctx.db`

@@ -755,6 +755,8 @@ test('a rule changed by someone else is not overwritten from an open page', asyn
   await expect(dialog).toBeHidden();
   expect(await enabled()).toBe(false);
 
+  // Saving reloads the list. The page must hold the old state before the rule changes.
+  await expect(rule.getByRole('button', { name: 'Enable' })).toBeEnabled();
   await setEnabled(true);
   await rule.getByRole('button', { name: 'Enable' }).click();
   await expect(page.getByText('This changed while you were working.')).toBeVisible();
