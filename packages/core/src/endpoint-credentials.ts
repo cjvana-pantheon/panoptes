@@ -205,20 +205,23 @@ export function resolveEndpointPath(raw: string): string {
   return resolveSegments(stripControlChars(raw).toWellFormed().replaceAll('\\', '/'));
 }
 
+function escapeChars(text: string): string {
+  return text.replace(/./gsu, (char) => `\\${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 /**
  * The text that tells one file from another, for hashing. It is the resolved path, but a control
- * character or unpaired surrogate becomes an escape where `resolveEndpointPath` drops or replaces
- * it, so two raw paths never share a case. A resolved path holds no backslash, so none can spell
- * an escape.
+ * character, an unpaired surrogate, or a space at either end becomes an escape where
+ * `resolveEndpointPath` drops or replaces it. A backslash is always a separator, also on linux, so
+ * a resolved path holds none and cannot spell an escape.
  */
 export function endpointPathKey(raw: string): string {
+  const path = raw.trim();
+  const start = raw.length - raw.trimStart().length;
   return resolveSegments(
-    raw
-      .replaceAll('\\', '/')
-      .replace(
-        /[\p{Cc}\p{Cs}]/gu,
-        (char) => `\\${char.charCodeAt(0).toString(16).padStart(4, '0')}`
-      )
+    escapeChars(raw.slice(0, start)) +
+      path.replaceAll('\\', '/').replace(/[\p{Cc}\p{Cs}]/gu, escapeChars) +
+      escapeChars(raw.slice(start + path.length))
   );
 }
 

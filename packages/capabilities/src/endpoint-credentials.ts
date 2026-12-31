@@ -747,24 +747,25 @@ export const endpointCredsWeeklySummary = defineCapability({
           files_prev_7d: number;
         }[]
       >`
+        with writes as (
+          -- The hash of the case, because events from before the OS family was known keep theirs.
+          select e.credential_class, e.machine_key, e.observed_at,
+                 e.machine_key || ':' || coalesce(c.path_hash, e.path_hash) as file
+          from endpoint_credential_events e
+          left join endpoint_credential_cases c on c.id = e.case_id
+          where e.event_kind in ('created', 'modified')
+            and e.observed_at > ${priorWindowStart}
+            and e.observed_at <= ${now}
+        )
         select
           credential_class,
-          count(distinct machine_key) filter (
-            where observed_at > ${windowStart} and observed_at <= ${now}
-          )::int as machines_7d,
-          count(distinct (machine_key || ':' || path_hash)) filter (
-            where observed_at > ${windowStart} and observed_at <= ${now}
-          )::int as files_7d,
-          count(distinct machine_key) filter (
-            where observed_at > ${priorWindowStart} and observed_at <= ${windowStart}
-          )::int as machines_prev_7d,
-          count(distinct (machine_key || ':' || path_hash)) filter (
-            where observed_at > ${priorWindowStart} and observed_at <= ${windowStart}
-          )::int as files_prev_7d
-        from endpoint_credential_events
-        where event_kind in ('created', 'modified')
-          and observed_at > ${priorWindowStart}
-          and observed_at <= ${now}
+          count(distinct machine_key) filter (where observed_at > ${windowStart})::int
+            as machines_7d,
+          count(distinct file) filter (where observed_at > ${windowStart})::int as files_7d,
+          count(distinct machine_key) filter (where observed_at <= ${windowStart})::int
+            as machines_prev_7d,
+          count(distinct file) filter (where observed_at <= ${windowStart})::int as files_prev_7d
+        from writes
         group by credential_class`,
       ctx.db<
         {

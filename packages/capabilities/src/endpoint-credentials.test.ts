@@ -59,6 +59,12 @@ async function desk(db: Sql) {
       }),
     cases: (input: object = {}) =>
       call<{ overdue_count: number; items: Case[] }>(runner, 'endpointcreds.cases_list', input),
+    weekly: () =>
+      call<{ items: { credential_class: string; files_7d: number; machines_7d: number }[] }>(
+        runner,
+        'endpointcreds.weekly_summary',
+        {}
+      ),
     close: (id: string) =>
       call(admin, 'endpointcreds.case_close', { id, close_reason: 'Laptop wiped and returned' }),
   };
@@ -808,6 +814,41 @@ describe('endpoint plaintext credential-file hygiene capabilities', () => {
           { ...at(7, 'mac'), event_kind: 'modified', path: upper }
         )
       ).toMatchObject({ inserted: 3, cases_opened: 1 });
+    }));
+
+  it('counts a file once in the weekly summary when its OS family became known later', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, weekly } = await desk(db);
+      const path = '/home/Dev/App/.env';
+      await ingest({ event_kind: 'created', path, at: ago(3) });
+      await ingest({ event_kind: 'modified', path, os_family: 'linux', at: ago(2) });
+      await ingest({ event_kind: 'created', path: '/home/dev/app/.env', at: ago(1) });
+      const { items } = await weekly();
+      expect(items.find((item) => item.credential_class === 'dotenv')).toMatchObject({
+        machines_7d: 1,
+        files_7d: 2,
+      });
+    }));
+
+  it('does not close a case when a file with a space around its name is deleted', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, cases } = await desk(db);
+      const path = '/home/dev/.aws/credentials';
+      for (const [i, os_family] of ['linux', 'macos', 'windows', 'unknown'].entries()) {
+        const on = { machine_key: `host-${i}`, os_family };
+        await ingest({ ...on, event_kind: 'created', path, at: ago(3) });
+        for (const other of [`${path} `, ` ${path}`, `${path}\u00a0`]) {
+          expect(
+            await ingest(
+              { ...on, event_kind: 'created', path: other, at: ago(2) },
+              { ...on, event_kind: 'deleted', path: other, at: ago(1) }
+            )
+          ).toMatchObject({ cases_opened: 1, cases_closed_deleted: 1 });
+        }
+        expect((await cases({ machine_key: on.machine_key, status: 'open' })).items).toHaveLength(
+          1
+        );
+      }
     }));
 
   it('takes paths with control characters or broken text without merging them', () =>

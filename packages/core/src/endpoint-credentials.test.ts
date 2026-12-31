@@ -74,19 +74,23 @@ describe('endpoint credential path normalization and classifier', () => {
       '/home/dev/.npm\u0000rc',
       '/home/dev/.npmrc\n',
       '\n/home/dev/.npmrc',
+      '/home/dev/.npmrc ',
+      '/home/dev/.npmrc\u00a0',
+      ' /home/dev/.npmrc',
       '/home/dev/.npmrc\ud800',
       '/home/dev/.npmrc\udc00',
       '/home/dev/.npmrc\ufffd',
       // A path that spells out an escape is not the path the escape stands for.
       '/home/dev/.npm\\0007rc',
+      '/home/dev/.npmrc\\0020',
     ];
     for (const os of ['linux', 'macos'] as const) {
       const hashes = raw.map((path) => hashNormalizedEndpointPath(endpointPathKey(path), os));
       expect(new Set(hashes).size).toBe(raw.length);
     }
-    expect(raw.slice(0, 5).map(resolveEndpointPath)).toEqual(Array(5).fill(raw[0]));
+    expect(raw.slice(0, 8).map(resolveEndpointPath)).toEqual(Array(8).fill(raw[0]));
     for (const path of [
-      ' C:\\Work\\sub\\..\\.aws\\Credentials\\',
+      'C:\\Work\\sub\\..\\.aws\\Credentials\\',
       '~/a//./b/../.netrc',
       '/\u{1f511}/.env',
     ])
