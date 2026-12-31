@@ -204,15 +204,21 @@ const RULEID_ANNOTATION_RE =
 const OK_RULE_ANNOTATION_RE =
   /^\s*(?:\/\/|#|\/\*|--|<!--)\s*(?:todo)?ok:\s*(?:panoptes-[a-z0-9-]+|(?:semgrep|opengrep)[._-][a-z0-9_.-]+)(?:[\s,]+(?:panoptes-[a-z0-9-]+|(?:semgrep|opengrep)[._-][a-z0-9_.-]+))*(?:\s*(?:\*\/|-->))?\s*$/i;
 
+/** Example folders that do not ship, at the repository's root only (as in secrets.ts). */
+const ROOT_EXAMPLE_RE = /^(?:examples?|samples?)\//;
+
 /**
  * Returns true when a file's content carries OpenGrep/Semgrep rule-test annotations
- * (`# ruleid:`, `// ruleid:`, `todoruleid:`, or rule-scoped `ok:`).
+ * (`# ruleid:`, `// ruleid:`, `todoruleid:`, or rule-scoped `ok:`) and the file does not ship: it is
+ * under a test or fixture path, or a root `examples/` or `samples/` folder. Anywhere else the
+ * comment is the scanned repository's to write and hides nothing.
  * Never skips real GitHub workflows, SQL migrations, Dockerfiles, compose, or deploy configs.
  */
 export function isStaticAnalysisRuleTestContent(filePath: string, content: string): boolean {
   const lower = normalizeClassificationPath(filePath).toLowerCase();
   if (isProtectedInfraOrWorkflowLower(lower)) return false;
   if (!content.includes('ruleid:') && !content.includes('ok:')) return false;
+  if (!isTestOrFixturePath(lower) && !ROOT_EXAMPLE_RE.test(lower)) return false;
 
   const sample =
     content.length > MAX_CONTENT_INSPECT_BYTES

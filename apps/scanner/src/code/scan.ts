@@ -20,11 +20,13 @@
 // nothing and is counted. Shipped-only rules (the eval rule) count a hit in a test or docs file.
 //
 // Each filing records the branch in seen_on. A finding the branch's last complete run of its engine
-// or checks no longer reports loses the branch from seen_on (a file opengrep could not wholly scan
-// keeps its findings), and one seen on no branch is closed as fixed. A finding open on main and not
-// on staging, with staging's last code scan complete, is awaiting promotion. Only findings open or
-// awaiting promotion that the scanner filed (never a CI receipt finding or one a person triaged,
-// marked false positive or accepted) are moved, always through setStatus / closeFinding.
+// or checks no longer reports loses the branch from seen_on, and one seen on no branch is closed as
+// fixed. A finding open on main and not on staging, with staging's last code scan complete, is
+// awaiting promotion. A run that did not read a finding's file (left out of the tree, passed over
+// for its size, or not wholly scanned by opengrep) counts for none of this, on any watched branch;
+// each branch's unread files are kept in scan_state for the other branches' scans. Only findings
+// open or awaiting promotion that the scanner filed (never a CI receipt finding or one a person
+// triaged, marked false positive or accepted) are moved, always through setStatus / closeFinding.
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -127,6 +129,7 @@ import {
   OPENGREP_IGNORE_FILE,
   SCAN_FILE_MAX_BYTES,
   SCAN_TREE_MAX_FILES,
+  type UnreadFiles,
   writeTree,
 } from './tree.js';
 import { loadRepoWorkspaces, matchWorkspace } from './workspaces.js';
@@ -806,6 +809,7 @@ export function codeScan(config: ScanConfig): JobHandler {
           reported,
           completed,
           opengrepErrorPaths,
+          unread: written.unread,
           licences,
           at,
           counts,
@@ -824,6 +828,7 @@ export function codeScan(config: ScanConfig): JobHandler {
             engine_failure_reasons: engineFailureReasons,
             files: written.paths.length,
             files_skipped: filesSkipped,
+            unread_files: unreadFilesState(written.unread),
             truncated: written.truncated,
             findings: reports.length,
             engines: {
@@ -1938,6 +1943,8 @@ interface Settle {
   reported: ReadonlySet<string>;
   completed: Readonly<Record<Namespace, boolean>>;
   opengrepErrorPaths: ReadonlySet<string>;
+  /** The files this scan did not read (tree.ts). */
+  unread: UnreadFiles;
   licences: LicenceJudge;
   at: Date;
   counts: { findings_closed: number; findings_waived: number };
@@ -2031,6 +2038,33 @@ function readBranchLegacyEngineClean(
   return { finishedAt: scannedRaw, commit: readBranchCommit(scanState, branch) };
 }
 
+/** The most unread files, and the most characters of their paths, one branch's state lists. */
+const UNREAD_FILES_MAX = 500;
+const UNREAD_CHARS_MAX = 50_000;
+
+/** What a branch's scan state keeps of its unread files: null when they are too many to list. */
+function unreadFilesState(unread: UnreadFiles): UnreadFiles | null {
+  const paths = [...unread.all, ...unread.engines];
+  const chars = paths.reduce((sum, file) => sum + file.length, 0);
+  return paths.length > UNREAD_FILES_MAX || chars > UNREAD_CHARS_MAX ? null : unread;
+}
+
+const unreadFilesSchema = z.object({
+  unread_files: z.object({ all: z.array(z.string()), engines: z.array(z.string()) }),
+});
+
+/**
+ * The files a branch's last stored scan did not read, or null when its state has no list (they were
+ * too many, or it was written before the list was kept).
+ */
+function readBranchUnreadFiles(
+  scanState: Record<string, unknown>,
+  branch: string
+): UnreadFiles | null {
+  const entry = unreadFilesSchema.safeParse(scanState[branch]);
+  return entry.success ? entry.data.unread_files : null;
+}
+
 function isStaleForBranch(seenOn: Record<string, unknown>, branch: string, at: Date): boolean {
   const raw = seenOn[branch];
   if (typeof raw !== 'string') return false;
@@ -2078,10 +2112,33 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
 
   const currentBranchSuperseded = isCommitSupersededBySync(s.syncState, s.branch, s.commit, s.at);
 
+  const unreadByBranch = new Map(
+    s.branches.map((wb) => {
+      const unread = wb === s.branch ? s.unread : readBranchUnreadFiles(s.scanState, wb);
+      return [
+        wb,
+        unread === null ? null : { all: new Set(unread.all), engines: new Set(unread.engines) },
+      ];
+    })
+  );
+  /** Whether a branch's last scan did not read `file` whole for the namespace, or cannot say. */
+  const unscannedOn = (wb: string, namespace: Namespace, file: string | null): boolean => {
+    if (file === null) return false;
+    const unread = unreadByBranch.get(wb) ?? null;
+    if (unread === null || unread.all.has(file)) return true;
+    if ((namespace === 'opengrep' || namespace === 'gitleaks') && unread.engines.has(file)) {
+      return true;
+    }
+    return wb === s.branch && namespace === 'opengrep' && s.opengrepErrorPaths.has(file);
+  };
+
+  /** The branch's last run of the namespace's engine, when it proves a finding in `file` is gone. */
   const branchCleanRun = (
     wb: string,
-    namespace: Namespace
+    namespace: Namespace,
+    file: string | null
   ): { finishedAt: Date; commit: string | null } | null => {
+    if (unscannedOn(wb, namespace, file)) return null;
     const engine = ENGINE_BY_NAMESPACE[namespace];
     if (wb === s.branch) {
       return s.completed[namespace] && !currentBranchSuperseded
@@ -2173,13 +2230,13 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
       continue;
     }
 
+    // A run that did not read the finding's file is no evidence that the finding is gone.
+    const file = typeof row.location?.path === 'string' ? row.location.path : null;
+    const unscanned = unscannedOn(s.branch, namespace, file);
     const seen = Object.keys(row.seen_on).filter((key) => s.branches.includes(key));
     let keep = seen;
-    if (!s.reported.has(row.id) && s.completed[namespace]) {
-      const file = row.location?.path;
-      const unscanned =
-        namespace === 'opengrep' && typeof file === 'string' && s.opengrepErrorPaths.has(file);
-      if (!unscanned) keep = seen.filter((key) => key !== s.branch);
+    if (!s.reported.has(row.id) && s.completed[namespace] && !unscanned) {
+      keep = seen.filter((key) => key !== s.branch);
     }
     if (keep.length !== Object.keys(row.seen_on).length) {
       await tx`
@@ -2200,7 +2257,7 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
       const commits: Record<string, string> = {};
       let allBranchesClean = true;
       for (const wb of s.branches) {
-        const clean = branchCleanRun(wb, namespace);
+        const clean = branchCleanRun(wb, namespace, file);
         if (clean === null || clean.finishedAt.getTime() < verificationAnchor.getTime()) {
           allBranchesClean = false;
           break;
@@ -2237,7 +2294,7 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
       continue;
     }
     const stagingCleanRun = s.branches.includes('staging')
-      ? branchCleanRun('staging', namespace)
+      ? branchCleanRun('staging', namespace, file)
       : null;
     const stagingWasObserved = Object.prototype.hasOwnProperty.call(row.seen_on, 'staging');
     const stagingObservedRaw = stagingWasObserved ? row.seen_on.staging : undefined;
