@@ -4864,37 +4864,37 @@ describe('database contract', () => {
         const hash = 'a'.repeat(64);
         await owner`
           insert into endpoint_credential_cases
-            (machine_key, credential_class, normalized_path, path_hash, status, policy_mode,
+            (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
              first_seen_at, last_write_at, last_event_at)
-          values ('laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, 'open',
+          values ('laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, 'open',
                   'enforce_notify', now(), now(), now())`;
         await expect(
           owner`
             insert into endpoint_credential_cases
-              (machine_key, credential_class, normalized_path, path_hash, status, policy_mode,
+              (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
                first_seen_at, last_write_at, last_event_at)
-            values ('laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, 'open',
+            values ('laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, 'open',
                     'enforce_notify', now(), now(), now())`
         ).rejects.toMatchObject(violates('23505'));
         await expect(
           owner`
             insert into endpoint_credential_cases
-              (machine_key, credential_class, normalized_path, path_hash, status, policy_mode,
+              (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
                first_seen_at, last_write_at, last_event_at, closed_at)
-            values ('laptop-02', 'ssh_private_key', '~/.ssh/id_rsa', ${hash}, 'closed_manual',
+            values ('laptop-02', 'ssh_private_key', '~/.ssh/id_rsa', ${hash}, ${hash}, 'closed_manual',
                     'enforce_notify', now(), now(), now(), now())`
         ).rejects.toMatchObject(violates('23514'));
 
         // Reject duplicate (source, event_id) on append-only events table.
         await owner`
           insert into endpoint_credential_events
-            (source, event_id, event_kind, machine_key, credential_class, normalized_path, path_hash, observed_at)
-          values ('edr:acme', 'evt-1', 'created', 'laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, now())`;
+            (source, event_id, event_kind, machine_key, credential_class, normalized_path, path_hash, exact_path_hash, observed_at)
+          values ('edr:acme', 'evt-1', 'created', 'laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, now())`;
         await expect(
           owner`
             insert into endpoint_credential_events
-              (source, event_id, event_kind, machine_key, credential_class, normalized_path, path_hash, observed_at)
-            values ('edr:acme', 'evt-1', 'created', 'laptop-02', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, now())`
+              (source, event_id, event_kind, machine_key, credential_class, normalized_path, path_hash, exact_path_hash, observed_at)
+            values ('edr:acme', 'evt-1', 'created', 'laptop-02', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, now())`
         ).rejects.toMatchObject(violates('23505'));
 
         // Least privilege: endpoint_credential_events has INSERT,SELECT only (no UPDATE/DELETE/TRUNCATE); scanner has zero grants.
@@ -4983,9 +4983,9 @@ describe('database contract', () => {
         values ('closer@example.test', 'Closer', 'admin') returning id`;
       await owner`
         insert into endpoint_credential_cases
-          (machine_key, credential_class, normalized_path, path_hash, status, policy_mode,
+          (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
            first_seen_at, last_write_at, last_event_at, closed_at, closed_by, close_reason)
-        values ('laptop-01', 'netrc', '~/.netrc', ${'a'.repeat(64)}, 'closed_manual',
+        values ('laptop-01', 'netrc', '~/.netrc', ${'a'.repeat(64)}, ${'a'.repeat(64)}, 'closed_manual',
                 'report_only', now(), now(), now(), now(), ${closer!.id}, 'Laptop wiped')`;
       await expect(owner`delete from accounts where id = ${closer!.id}`).rejects.toMatchObject({
         code: '23503',

@@ -60,7 +60,10 @@ create table endpoint_credential_cases (
   normalized_path text not null check (
     length(btrim(normalized_path)) between 1 and 500 and length(normalized_path) <= 500
   ),
+  -- path_hash folds letter case except on linux. exact_path_hash never does, so a file keeps its
+  -- identity when its machine turns out to run linux.
   path_hash text not null check (path_hash ~ '^[0-9a-f]{64}$'),
+  exact_path_hash text not null check (exact_path_hash ~ '^[0-9a-f]{64}$'),
   process_name text check (
     process_name is null or (length(btrim(process_name)) between 1 and 160 and length(process_name) <= 160)
   ),
@@ -122,6 +125,7 @@ create table endpoint_credential_events (
     length(btrim(normalized_path)) between 1 and 500 and length(normalized_path) <= 500
   ),
   path_hash text not null check (path_hash ~ '^[0-9a-f]{64}$'),
+  exact_path_hash text not null check (exact_path_hash ~ '^[0-9a-f]{64}$'),
   process_name text check (
     process_name is null or (length(btrim(process_name)) between 1 and 160 and length(process_name) <= 160)
   ),

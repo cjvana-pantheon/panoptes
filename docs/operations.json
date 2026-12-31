@@ -18128,6 +18128,7 @@
             "additionalProperties": false
           },
           "path_hash": { "type": "string" },
+          "exact_path_hash": { "type": "string" },
           "process_name": {
             "anyOf": [
               {
@@ -18191,6 +18192,7 @@
           "credential_class",
           "normalized_path",
           "path_hash",
+          "exact_path_hash",
           "process_name",
           "status",
           "policy_mode",
@@ -18316,6 +18318,7 @@
                   "additionalProperties": false
                 },
                 "path_hash": { "type": "string" },
+                "exact_path_hash": { "type": "string" },
                 "process_name": {
                   "anyOf": [
                     {
@@ -18382,6 +18385,7 @@
                 "credential_class",
                 "normalized_path",
                 "path_hash",
+                "exact_path_hash",
                 "process_name",
                 "status",
                 "policy_mode",

@@ -153,24 +153,22 @@ type EndpointOsFamily = (typeof ENDPOINT_OS_FAMILIES)[number];
 /** The machine and path of an event: the hash linux uses, and the case-folded one of the others. */
 interface EventFile {
   readonly machine_key: string;
-  readonly os_family: EndpointOsFamily;
   readonly exact_hash: string;
   readonly folded_hash: string;
 }
 
 /**
- * The rows of the case or event table about the file of an event. A row stores the hash of its own
- * family, so when either side's family is unknown this compares the hash the row would have stored
- * for this path. Rows of a machine that reports linux therefore stay case sensitive.
+ * The rows of the case or event table about the file of an event. `osFamily` is the family of the
+ * machine, which counts as linux once anything on it was reported as linux. Linux compares the
+ * exact path, also with rows stored before the family was known.
  */
-const sameFile = (db: TransactionSql, file: EventFile) => db`
+const sameFile = (db: TransactionSql, file: EventFile, osFamily: EndpointOsFamily) => db`
   machine_key = ${file.machine_key}
   and path_hash in (${file.exact_hash}, ${file.folded_hash})
-  and path_hash = ${
-    file.os_family === 'unknown'
-      ? db`case os_family when 'linux' then ${file.exact_hash} else ${file.folded_hash} end`
-      : db`case os_family when 'unknown' then ${file.folded_hash}
-             else ${file.os_family === 'linux' ? file.exact_hash : file.folded_hash} end`
+  and ${
+    osFamily === 'linux'
+      ? db`exact_path_hash = ${file.exact_hash}`
+      : db`path_hash = ${file.folded_hash}`
   }`;
 
 const effectivePolicyOutputSchema = z.object({
@@ -336,6 +334,7 @@ export const endpointCredsEventsIngest = defineCapability({
     const policies = await loadEffectivePolicies(ctx.db);
 
     interface PreparedEvent extends EventFile {
+      readonly os_family: EndpointOsFamily;
       readonly event_id: string;
       readonly event_kind: (typeof ENDPOINT_CREDENTIAL_EVENT_KINDS)[number];
       readonly owner_handle: string | null;
@@ -403,6 +402,13 @@ export const endpointCredsEventsIngest = defineCapability({
       where machine_key = any(${machines}::text[]) and event_kind = 'deleted'
         and os_family = 'linux'`)
       linuxMachines.add(row.machine_key);
+    // Open cases from before the family was known now hold one file each, told apart by letter case.
+    if (linuxMachines.size > 0)
+      await ctx.db`
+        update endpoint_credential_cases
+        set os_family = 'linux', path_hash = exact_path_hash, updated_at = ${now}
+        where machine_key = any(${[...linuxMachines]}::text[])
+          and os_family = 'unknown' and status = 'open'`;
 
     let inserted = 0;
     let duplicates = 0;
@@ -451,19 +457,15 @@ export const endpointCredsEventsIngest = defineCapability({
             select id, os_family, credential_class, policy_mode, last_write_at, last_event_at,
                    due_at
             from endpoint_credential_cases
-            where ${sameFile(sp, ev)} and status = 'open'
-            order by path_hash = ${ev.exact_hash} desc
+            where ${sameFile(sp, ev, osFamily)} and status = 'open'
             limit 1
             for update`;
           const credentialClass = ev.credential_class ?? openCase?.credential_class;
           if (credentialClass === undefined) return null;
           if (openCase?.os_family === 'unknown' && osFamily !== 'unknown') {
-            // The case takes the family once it is known, so another file on linux whose path
-            // differs only in letter case gets its own.
             await sp`
               update endpoint_credential_cases
-              set os_family = ${osFamily}, path_hash = ${pathHash},
-                  normalized_path = ${ev.normalized_path}, updated_at = ${now}
+              set os_family = ${osFamily}, updated_at = ${now}
               where id = ${openCase.id}::uuid`;
           }
 
@@ -495,14 +497,14 @@ export const endpointCredsEventsIngest = defineCapability({
             const [[newerClosed], [newerDeleteEvent]] = await Promise.all([
               sp<{ closed_at: Date }[]>`
                 select closed_at from endpoint_credential_cases
-                where ${sameFile(sp, ev)}
+                where ${sameFile(sp, ev, osFamily)}
                   and status <> 'open'
                   and closed_at ${newer} ${ev.observed_at}
                 order by closed_at desc
                 limit 1`,
               sp<{ observed_at: Date }[]>`
                 select observed_at from endpoint_credential_events
-                where ${sameFile(sp, ev)}
+                where ${sameFile(sp, ev, osFamily)}
                   and event_kind = 'deleted'
                   and observed_at ${newer} ${ev.observed_at}
                 order by observed_at desc
@@ -532,12 +534,12 @@ export const endpointCredsEventsIngest = defineCapability({
               const [created] = await sp<{ id: string }[]>`
                 insert into endpoint_credential_cases (
                   machine_key, owner_handle, os_family, credential_class, normalized_path, path_hash,
-                  process_name, status, policy_mode, first_seen_at, last_write_at, last_event_at,
+                  exact_path_hash, process_name, status, policy_mode, first_seen_at, last_write_at, last_event_at,
                   due_at, created_at, updated_at
                 )
                 values (
                   ${ev.machine_key}, ${ev.owner_handle}, ${osFamily}, ${credentialClass},
-                  ${ev.normalized_path}, ${pathHash}, ${ev.process_name}, 'open', ${policy.mode},
+                  ${ev.normalized_path}, ${pathHash}, ${ev.exact_hash}, ${ev.process_name}, 'open', ${policy.mode},
                   ${ev.observed_at}, ${ev.observed_at}, ${ev.observed_at},
                   ${dueAfter(policy, ev.observed_at)}, ${now}, ${now}
                 )
@@ -552,13 +554,13 @@ export const endpointCredsEventsIngest = defineCapability({
           const [storedEvent] = await sp<{ id: string }[]>`
             insert into endpoint_credential_events (
               source, event_id, event_kind, machine_key, owner_handle, os_family,
-              credential_class, normalized_path, path_hash, process_name, case_id,
+              credential_class, normalized_path, path_hash, exact_path_hash, process_name, case_id,
               observed_at, ingested_at
             )
             values (
               ${input.source}, ${ev.event_id}, ${ev.event_kind}, ${ev.machine_key},
               ${ev.owner_handle}, ${osFamily}, ${credentialClass},
-              ${ev.normalized_path}, ${pathHash}, ${ev.process_name}, ${linkedCaseId}::uuid,
+              ${ev.normalized_path}, ${pathHash}, ${ev.exact_hash}, ${ev.process_name}, ${linkedCaseId}::uuid,
               ${ev.observed_at}, ${now}
             )
             on conflict (source, event_id) do nothing

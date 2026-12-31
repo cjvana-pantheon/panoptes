@@ -24309,6 +24309,7 @@
                         "due_at": {
                           "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
                         },
+                        "exact_path_hash": { "type": "string" },
                         "first_seen_at": { "format": "date-time", "type": "string" },
                         "id": {
                           "format": "uuid",
@@ -24390,6 +24391,7 @@
                         "credential_class",
                         "normalized_path",
                         "path_hash",
+                        "exact_path_hash",
                         "process_name",
                         "status",
                         "policy_mode",
@@ -24548,6 +24550,7 @@
                                   { "type": "null" }
                                 ]
                               },
+                              "exact_path_hash": { "type": "string" },
                               "first_seen_at": { "format": "date-time", "type": "string" },
                               "id": {
                                 "format": "uuid",
@@ -24630,6 +24633,7 @@
                               "credential_class",
                               "normalized_path",
                               "path_hash",
+                              "exact_path_hash",
                               "process_name",
                               "status",
                               "policy_mode",

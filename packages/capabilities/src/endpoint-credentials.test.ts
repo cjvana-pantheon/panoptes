@@ -757,6 +757,36 @@ describe('endpoint plaintext credential-file hygiene capabilities', () => {
       await ingest({ ...linux, ...at(6, learned), event_kind: 'deleted', path: lower });
       expect(await open(learned)).toEqual([`linux ${upper}`]);
 
+      // The first event that names linux can be about the other file. In both directions, it must
+      // neither take over the case nor close it.
+      for (const [name, first, second] of [
+        ['up', upper, lower],
+        ['low', lower, upper],
+      ] as const) {
+        const other = `host-other-${name}`;
+        await ingest({ ...at(9, other), event_kind: 'created', path: first });
+        expect(
+          await ingest({ ...linux, ...at(8, other), event_kind: 'created', path: second })
+        ).toMatchObject({ inserted: 1, cases_opened: 1 });
+        expect(await open(other)).toEqual([`linux ${upper}`, `linux ${lower}`]);
+        await ingest({ ...linux, ...at(7, other), event_kind: 'deleted', path: second });
+        expect(await open(other)).toEqual([`linux ${first}`]);
+
+        const gone = `host-gone-${name}`;
+        await ingest({ ...at(9, gone), event_kind: 'created', path: first });
+        expect(
+          await ingest({ ...linux, ...at(8, gone), event_kind: 'deleted', path: second })
+        ).toMatchObject({ cases_closed_deleted: 0 });
+        expect(await open(gone)).toEqual([`linux ${first}`]);
+
+        // A deletion of the other file does not turn a late write of this one away.
+        const late = `host-late-${name}`;
+        await ingest({ ...at(7, late), event_kind: 'deleted', path: first });
+        expect(
+          await ingest({ ...linux, ...at(8, late), event_kind: 'created', path: second })
+        ).toMatchObject({ cases_opened: 1 });
+      }
+
       // macOS and an unknown family fold case.
       expect(
         await ingest(
