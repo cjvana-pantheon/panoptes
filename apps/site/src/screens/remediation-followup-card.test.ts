@@ -99,6 +99,7 @@ const SAMPLE_FOLLOWUP: FollowupViewClient = {
   finding_severity: 'critical',
   mitigation_id: MITIGATION_ID,
   mitigation_provider: 'cloudflare',
+  mitigation_kind: 'waf_rule',
   mitigation_rule_mode: 'audit_only',
   mitigation_expires_at: '2027-01-03T12:00:00.000Z',
   title: { untrusted: true, text: 'Parameterize SQL query in GET /api/orders' },

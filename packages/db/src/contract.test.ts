@@ -4827,6 +4827,87 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades existing mitigations and evidence to 0098 and limits host controls and checks', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const names = (await readdir(MIGRATIONS_DIR))
+          .filter((name) => name.endsWith('.sql'))
+          .sort();
+        const steps = names.filter((name) => /^009[78]_/.test(name));
+        expect(steps).toHaveLength(2);
+        const copy = async (name: string) =>
+          writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        for (const name of names.filter((name) => name < steps[0]!)) await copy(name);
+        await migrate(owner, dir);
+
+        const [admin] = await owner<{ id: string }[]>`
+          insert into accounts (role, email, display_name)
+          values ('admin', 'checks@example.test', 'Check admin') returning id`;
+        const [mitigation] = await owner<{ id: string }[]>`
+          with asset as (
+            insert into assets (kind, key, name) values ('repo', 'repo:demo/api', 'demo/api')
+            returning id
+          ), finding as (
+            insert into findings (asset_id, fingerprint, source, rule_id, severity, title)
+            select id, 'fp-0098', 'scanner', 'demo:rule', 'high', 'Demo finding' from asset
+            returning id
+          )
+          insert into finding_mitigations
+            (finding_id, mitigation_kind, provider, rule_name, rule_expression, rule_mode,
+             target_scope, false_positive_risk, expires_at, created_by_kind)
+          select id, 'waf_rule', 'cloudflare', 'Demo rule', 'expr', 'enforcing', '/a', 'low',
+                 now() + interval '7 days', 'system' from finding
+          returning id`;
+        await owner`
+          with created as (
+            insert into cases (title, severity, written_by_kind)
+            values ('Demo case', 'high', 'system') returning id
+          )
+          insert into case_evidence_preservations
+            (case_id, source_kind, source_ref, retention_expires_at)
+          select id, 'cdn_logs', 'edge', now() + interval '1 day' from created`;
+
+        for (const step of steps) await copy(step);
+        expect(await migrate(owner, dir)).toEqual(steps);
+        expect(await migrate(owner, dir)).toEqual([]);
+        expect(
+          await owner`
+            select m.mitigation_kind, m.checked_at, m.checked_by_account_id, m.check_evidence,
+                   e.reminded_for
+            from finding_mitigations m cross join case_evidence_preservations e`
+        ).toEqual([
+          {
+            mitigation_kind: 'waf_rule',
+            checked_at: null,
+            checked_by_account_id: null,
+            check_evidence: null,
+            reminded_for: null,
+          },
+        ]);
+
+        const set = (values: Record<string, unknown>) =>
+          owner`update finding_mitigations set ${owner(values)} where id = ${mitigation!.id}`;
+        const now = new Date();
+        for (const invalid of [
+          { mitigation_kind: 'host_firewall' },
+          { mitigation_kind: 'permanent_patch', provider: 'other' },
+          { checked_at: now },
+          { check_evidence: 'It worked.' },
+          { checked_by_account_id: admin!.id },
+          { checked_at: now, check_evidence: ' ' },
+          { checked_at: now, check_evidence: 'x'.repeat(2001) },
+        ])
+          await expect(set(invalid)).rejects.toMatchObject({ code: '23514' });
+        await set({
+          mitigation_kind: 'host_firewall',
+          provider: 'other',
+          checked_at: now,
+          checked_by_account_id: admin!.id,
+          check_evidence: 'It worked.',
+        });
+      });
+    }));
+
   it('upgrades to 0095 atomically, enforces endpoint credential checks, and keeps events append-only', () =>
     withEmptyTestDb(async (owner) => {
       await temporaryDirectory(async (dir) => {

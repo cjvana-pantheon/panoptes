@@ -14,7 +14,9 @@ import {
   UserCircle,
 } from '@phosphor-icons/react';
 import {
+  HOST_MITIGATION_LABELS,
   MITIGATION_CLASSIFICATION,
+  MITIGATION_KINDS,
   MITIGATION_RULE_MODES,
   NATIVE_WAF_PROVIDERS,
   REMEDIATION_FOLLOWUP_PRIORITIES,
@@ -22,7 +24,9 @@ import {
   REMEDIATION_KINDS,
   WAF_PROVIDERS,
   buildRemediationTicketMarkdown,
+  isHostMitigationKind,
   isOpenFollowupStatus,
+  type MitigationKind,
   type MitigationRuleMode,
   type NativeWafProvider,
   type RemediationFollowupPriority,
@@ -71,6 +75,7 @@ export const followupViewClientSchema = z.object({
   finding_severity: z.enum(SEVERITIES),
   mitigation_id: z.guid().nullable(),
   mitigation_provider: z.enum(WAF_PROVIDERS).nullable(),
+  mitigation_kind: z.enum(MITIGATION_KINDS).nullable(),
   mitigation_rule_mode: z.enum(MITIGATION_RULE_MODES).nullable(),
   mitigation_expires_at: z.string().nullable(),
   title: outside,
@@ -207,6 +212,13 @@ export function providerDisplayLabel(provider: WafProvider): string {
   return PROVIDER_LABELS[provider];
 }
 
+/** A host or cluster control has no provider, so its kind says what it is. */
+export function controlLabel(provider: WafProvider, kind: MitigationKind | null): string {
+  return kind !== null && isHostMitigationKind(kind)
+    ? HOST_MITIGATION_LABELS[kind]
+    : providerDisplayLabel(provider);
+}
+
 /** Builds secret-scrubbed pure-ASCII Jira / GitHub / Linear Markdown for a recorded follow-up. */
 export function formatFollowupTicketMarkdown(item: FollowupViewClient): string {
   return buildRemediationTicketMarkdown({
@@ -224,6 +236,7 @@ export function formatFollowupTicketMarkdown(item: FollowupViewClient): string {
       item.mitigation_id && item.mitigation_provider
         ? {
             provider: item.mitigation_provider,
+            mitigation_kind: item.mitigation_kind,
             rule_name: `panoptes-mitigation-${shortId(item.mitigation_id)}`,
             rule_mode: item.mitigation_rule_mode,
             expires_at: item.mitigation_expires_at,
@@ -727,7 +740,7 @@ export function FollowupItemRow({
             <dd className="text-ink">
               <code>{shortId(item.mitigation_id)}</code>
               {item.mitigation_provider
-                ? ` (${providerDisplayLabel(item.mitigation_provider)}`
+                ? ` (${controlLabel(item.mitigation_provider, item.mitigation_kind)}`
                 : ''}
               {item.mitigation_rule_mode
                 ? `, ${MITIGATION_MODE_SHORT_LABELS[item.mitigation_rule_mode]}`

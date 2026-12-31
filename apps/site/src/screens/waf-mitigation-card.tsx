@@ -15,6 +15,7 @@ import {
 } from '@phosphor-icons/react';
 import {
   FALSE_POSITIVE_RISKS,
+  HOST_MITIGATION_LABELS,
   MITIGATION_CLASSIFICATION,
   MITIGATION_KINDS,
   MITIGATION_RULE_MODES,
@@ -25,6 +26,7 @@ import {
   WAF_PROVIDERS,
   buildRemediationTicketMarkdown,
   isActiveMitigationMode,
+  isHostMitigationKind,
   type FalsePositiveRisk,
   type MitigationKind,
   type MitigationRuleMode,
@@ -58,6 +60,7 @@ import { Button, Dialog, Field, INPUT, Mark, Text, useApp } from '../ui.js';
 import { StatusPill, type Tone, copyTextSafely } from './parity-ui.js';
 import { isCapabilityNotWired } from './parity-v2-api.js';
 import {
+  controlLabel,
   followupPriorityLabel,
   followupStatusLabel,
   followupStatusTone,
@@ -139,6 +142,9 @@ export const mitigationViewClientSchema = z.object({
   expires_at: z.string(),
   retired_at: z.string().nullable(),
   retirement_reason: outside.nullable(),
+  checked_at: z.string().nullable(),
+  checked_by_account_id: z.guid().nullable(),
+  check_evidence: outside.nullable(),
   expiring_soon: z.boolean(),
   expired: z.boolean(),
   waf_cleanup_needed: z.boolean(),
@@ -165,6 +171,10 @@ export const mitigationCreateResponseSchema = z.object({
   is_remediation: z.literal(false),
 });
 export type MitigationCreateResponse = z.output<typeof mitigationCreateResponseSchema>;
+
+export const mitigationRecordCheckResponseSchema = z.object({
+  mitigation: mitigationViewClientSchema,
+});
 
 export const mitigationUpdateModeResponseSchema = z.object({
   mitigation: mitigationViewClientSchema,
@@ -406,6 +416,7 @@ const MITIGATION_KIND_LABELS: Readonly<Record<MitigationKind, string>> = {
   edge_block: 'Edge block',
   feature_flag: 'Feature flag',
   network_acl: 'Network ACL',
+  ...HOST_MITIGATION_LABELS,
 };
 
 export function mitigationKindLabel(kind: MitigationKind): string {
@@ -511,8 +522,8 @@ export function buildMitigationCreateDraft(
       : selectedRule.audit_expression.text
     : '';
   return {
-    provider: selectedRule?.provider ?? 'cloudflare',
-    mitigation_kind: 'waf_rule',
+    provider: selectedRule?.provider ?? (suggestion.waf_applicable ? 'cloudflare' : 'other'),
+    mitigation_kind: suggestion.waf_applicable ? 'waf_rule' : 'host_firewall',
     rule_mode: mode,
     ttl_days: String(
       Math.min(suggestion.max_ttl_days, Math.max(1, suggestion.recommended_ttl_days))
@@ -532,6 +543,33 @@ export function buildMitigationCreateDraft(
       Math.min(90, Math.max(1, suggestion.recommended_followup.recommended_due_days))
     ),
     followup_tracking_ref: '',
+  };
+}
+
+/** A host or cluster control has no WAF provider, and a provider template does not describe it. */
+export function withMitigationKind(
+  draft: MitigationCreateDraft,
+  kind: MitigationKind,
+  suggestion: Pick<WafSuggestClient, 'rules'>
+): MitigationCreateDraft {
+  const next = { ...draft, mitigation_kind: kind };
+  if (!isHostMitigationKind(kind)) return next;
+  const fromTemplate = suggestion.rules.some((rule) =>
+    [rule.audit_expression.text, rule.enforce_expression.text].includes(draft.rule_expression)
+  );
+  return {
+    ...next,
+    provider: 'other',
+    ...(fromTemplate
+      ? {
+          rule_name: '',
+          target_scope: '',
+          rule_expression: '',
+          rollout_notes: '',
+          coverage_gaps: [],
+          false_positive_risk: 'medium',
+        }
+      : {}),
   };
 }
 
@@ -1184,6 +1222,11 @@ export function WafMitigationSuggestionPanel({
               <ArrowRight size={15} aria-hidden="true" />
             </a>
           )}
+          {canWrite ? (
+            <Button variant="secondary" disabled={recordBusy} onClick={onOpenRecordForm}>
+              Record a temporary control
+            </Button>
+          ) : null}
           <Button
             variant="secondary"
             onClick={() =>
@@ -1555,6 +1598,7 @@ export interface RecordedMitigationsListProps {
   readonly onCopyRule: (labelText: string, value: string) => void;
   readonly onCheckTelemetry: (mitigationId: string, windowHours?: number) => void;
   readonly onUpdateMode: (mitigationId: string, nextMode: MitigationRuleMode) => void;
+  readonly onRequestCheck: (mitigation: MitigationViewClient) => void;
   readonly onRequestRetire: (mitigation: MitigationViewClient) => void;
 }
 
@@ -1571,13 +1615,12 @@ export function RecordedMitigationsList({
   onCopyRule,
   onCheckTelemetry,
   onUpdateMode,
+  onRequestCheck,
   onRequestRetire,
 }: RecordedMitigationsListProps): ReactNode {
   if (items.length === 0) {
     return (
-      <p className="text-xs text-muted">
-        No temporary WAF mitigations recorded for this finding yet.
-      </p>
+      <p className="text-xs text-muted">No temporary mitigations recorded for this finding yet.</p>
     );
   }
 
@@ -1587,6 +1630,7 @@ export function RecordedMitigationsList({
       <ul aria-label="Recorded temporary mitigations" className="space-y-2.5">
         {items.map((item) => {
           const active = isActiveMitigationMode(item.rule_mode);
+          const onHost = isHostMitigationKind(item.mitigation_kind);
           const cleanupNeeded = isMitigationCleanupRequired(item, findingStatus);
           const telemetry = telemetryById[item.id];
           const telemetryLoading = telemetryLoadingId === item.id;
@@ -1604,12 +1648,13 @@ export function RecordedMitigationsList({
                   className="flex flex-wrap items-start gap-2 rounded-[var(--radius-control)] border border-stop/50 bg-page px-3 py-2 text-xs"
                 >
                   <StatusPill tone="stop" dot>
-                    WAF cleanup required
+                    {onHost ? 'Cleanup required' : 'WAF cleanup required'}
                   </StatusPill>
                   <p className="min-w-0 flex-1 text-ink">
-                    This finding or its paired remediation follow-up is fixed while this temporary
-                    WAF rule is still active. Remove the rule from your WAF provider and retire it
-                    below.
+                    This finding or its paired remediation follow-up is fixed while this temporary{' '}
+                    {onHost
+                      ? 'control is still active. Remove it from the host or cluster and retire it below.'
+                      : 'WAF rule is still active. Remove the rule from your WAF provider and retire it below.'}
                   </p>
                 </div>
               ) : null}
@@ -1622,7 +1667,9 @@ export function RecordedMitigationsList({
                   >
                     {mitigationModeLabel(item.rule_mode)}
                   </StatusPill>
-                  <StatusPill tone="neutral">{providerDisplayLabel(item.provider)}</StatusPill>
+                  {onHost ? null : (
+                    <StatusPill tone="neutral">{providerDisplayLabel(item.provider)}</StatusPill>
+                  )}
                   <StatusPill tone="neutral">
                     {mitigationKindLabel(item.mitigation_kind)}
                   </StatusPill>
@@ -1681,6 +1728,29 @@ export function RecordedMitigationsList({
                     <dd className="font-mono text-ink [overflow-wrap:anywhere]">
                       <Text value={item.deployed_reference} />
                     </dd>
+                  </>
+                ) : null}
+                {item.checked_at ? (
+                  <>
+                    <dt className="text-muted">Last check (UTC)</dt>
+                    <dd className="text-ink [overflow-wrap:anywhere]">
+                      <time className="font-mono" dateTime={item.checked_at}>
+                        {formatUtcTimestamp(item.checked_at)}
+                      </time>
+                      {item.checked_by_account_id
+                        ? ` by account ${shortId(item.checked_by_account_id)}`
+                        : null}
+                      {item.check_evidence ? (
+                        <p className="whitespace-pre-wrap">
+                          <Text value={item.check_evidence} />
+                        </p>
+                      ) : null}
+                    </dd>
+                  </>
+                ) : active ? (
+                  <>
+                    <dt className="text-muted">Last check (UTC)</dt>
+                    <dd className="text-muted">Not checked in this mode yet</dd>
                   </>
                 ) : null}
                 {item.paired_followup_id ? (
@@ -1760,16 +1830,28 @@ export function RecordedMitigationsList({
               </details>
 
               <div className={bar + ' border-t border-line pt-2'}>
-                <Button
-                  variant="secondary"
-                  busy={telemetryLoading}
-                  busyLabel="Checking telemetry..."
-                  disabled={modeActionBusy}
-                  onClick={() => onCheckTelemetry(item.id)}
-                >
-                  <ChartBar size={15} aria-hidden="true" />
-                  WAF telemetry
-                </Button>
+                {onHost ? null : (
+                  <Button
+                    variant="secondary"
+                    busy={telemetryLoading}
+                    busyLabel="Checking telemetry..."
+                    disabled={modeActionBusy}
+                    onClick={() => onCheckTelemetry(item.id)}
+                  >
+                    <ChartBar size={15} aria-hidden="true" />
+                    WAF telemetry
+                  </Button>
+                )}
+                {canWrite && active && !item.expired ? (
+                  <Button
+                    variant="secondary"
+                    disabled={modeActionBusy}
+                    onClick={() => onRequestCheck(item)}
+                  >
+                    <ClipboardText size={15} aria-hidden="true" />
+                    Record a check
+                  </Button>
+                ) : null}
 
                 {canWrite && item.rule_mode === 'suggested' ? (
                   <>
@@ -1809,7 +1891,7 @@ export function RecordedMitigationsList({
                       onClick={() => onRequestRetire(item)}
                     >
                       <Prohibit size={15} aria-hidden="true" />
-                      Retire rule
+                      {onHost ? 'Retire control' : 'Retire rule'}
                     </Button>
                   </>
                 ) : null}
@@ -1831,7 +1913,7 @@ export function RecordedMitigationsList({
                       onClick={() => onRequestRetire(item)}
                     >
                       <Prohibit size={15} aria-hidden="true" />
-                      Retire rule
+                      {onHost ? 'Retire control' : 'Retire rule'}
                     </Button>
                   </>
                 ) : null}
@@ -1894,6 +1976,8 @@ function RetireMitigationDialog({
     }
   }, [target]);
 
+  const onHost = target !== null && isHostMitigationKind(target.mitigation_kind);
+
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     if (!target || busy) return;
@@ -1911,7 +1995,7 @@ function RetireMitigationDialog({
   return (
     <Dialog
       open={target !== null}
-      title="Retire temporary WAF mitigation"
+      title={onHost ? 'Retire temporary control' : 'Retire temporary WAF mitigation'}
       onClose={() => {
         if (!busy) onClose();
       }}
@@ -1919,12 +2003,15 @@ function RetireMitigationDialog({
       {target ? (
         <form className={column + ' ph-no-capture text-sm'} onSubmit={handleSubmit}>
           <p className="font-medium text-ink [overflow-wrap:anywhere]">
-            <Text value={target.rule_name} /> ({providerDisplayLabel(target.provider)})
+            <Text value={target.rule_name} /> (
+            {controlLabel(target.provider, target.mitigation_kind)})
           </p>
           <p className={hint}>
-            Confirm that this temporary edge rule has been removed from your WAF provider. Retiring
-            marks this mitigation permanently inactive and clears pending WAF cleanup alerts when no
-            other active mitigations remain. You cannot undo this action.
+            {onHost
+              ? 'Confirm that this temporary control has been removed from the host or cluster. '
+              : 'Confirm that this temporary edge rule has been removed from your WAF provider. '}
+            Retiring marks this mitigation permanently inactive and clears pending cleanup alerts
+            when no other active mitigations remain. You cannot undo this action.
           </p>
           <fieldset className={column} disabled={busy}>
             <Field
@@ -1947,7 +2034,11 @@ function RetireMitigationDialog({
                 }}
                 aria-invalid={problem ? 'true' : undefined}
                 aria-describedby={problem ? reasonErrId : undefined}
-                placeholder="Root-cause fix deployed and verified; temporary edge rule removed from WAF ruleset."
+                placeholder={
+                  onHost
+                    ? 'Root-cause fix deployed and verified; temporary control removed.'
+                    : 'Root-cause fix deployed and verified; temporary edge rule removed from WAF ruleset.'
+                }
               />
             </Field>
             {problem ? (
@@ -1958,7 +2049,7 @@ function RetireMitigationDialog({
             <Field
               label="Updated deployment reference (optional)"
               htmlFor={refId}
-              hint="Optional change ticket or WAF ruleset revision confirming removal."
+              hint="Optional change ticket or ruleset revision confirming removal."
             >
               <input
                 id={refId}
@@ -1976,7 +2067,87 @@ function RetireMitigationDialog({
               Cancel
             </Button>
             <Button type="submit" variant="danger" busy={busy} busyLabel="Retiring...">
-              Retire rule
+              {onHost ? 'Retire control' : 'Retire rule'}
+            </Button>
+          </div>
+        </form>
+      ) : null}
+    </Dialog>
+  );
+}
+
+interface CheckMitigationDialogProps {
+  readonly target: MitigationViewClient | null;
+  readonly busy: boolean;
+  readonly errorNode: ReactNode;
+  readonly onClose: () => void;
+  readonly onConfirm: (target: MitigationViewClient, evidence: string) => void;
+}
+
+function CheckMitigationDialog({
+  target,
+  busy,
+  errorNode,
+  onClose,
+  onConfirm,
+}: CheckMitigationDialogProps): ReactNode {
+  const evidenceId = useId();
+  const [evidence, setEvidence] = useState('');
+  useEffect(() => {
+    if (target !== null) setEvidence('');
+  }, [target]);
+
+  return (
+    <Dialog
+      open={target !== null}
+      title="Record a check"
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
+      {target ? (
+        <form
+          className={column + ' ph-no-capture text-sm'}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!busy && evidence.trim()) onConfirm(target, evidence.trim());
+          }}
+        >
+          <p className="font-medium text-ink [overflow-wrap:anywhere]">
+            <Text value={target.rule_name} /> (
+            {controlLabel(target.provider, target.mitigation_kind)})
+          </p>
+          <p className={hint}>
+            Test the control first. A check shows that it worked at this time. It does not close the
+            finding, and a mode change removes it.
+          </p>
+          <fieldset className={column} disabled={busy}>
+            <Field
+              label="What the test showed"
+              htmlFor={evidenceId}
+              hint="Required (1 to 2,000 characters). Do not paste passwords or keys."
+            >
+              <textarea
+                id={evidenceId}
+                name="evidence"
+                rows={3}
+                maxLength={2000}
+                required
+                autoFocus
+                className={INPUT + ' ph-no-capture py-2'}
+                value={evidence}
+                onChange={(e) => setEvidence(e.target.value)}
+                placeholder="A request from build-01 was refused at 14:05 UTC."
+              />
+            </Field>
+          </fieldset>
+          {errorNode}
+          <div className={bar + ' justify-end'}>
+            <Button variant="secondary" disabled={busy} onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" busy={busy} busyLabel="Recording...">
+              Record check
             </Button>
           </div>
         </form>
@@ -2058,6 +2229,7 @@ export function FindingWafMitigationCard({
 
   const [activeMitigationId, setActiveMitigationId] = useState<string | null>(null);
   const [retireTarget, setRetireTarget] = useState<MitigationViewClient | null>(null);
+  const [checkTarget, setCheckTarget] = useState<MitigationViewClient | null>(null);
   const [modeWarning, setModeWarning] = useState<string | null>(null);
 
   const [telemetryById, setTelemetryById] = useState<Record<string, MitigationTelemetryClient>>({});
@@ -2154,6 +2326,8 @@ export function FindingWafMitigationCard({
     const suggestion = suggestLoad.data;
     setRecordDraft((prev) => {
       if (!prev) return prev;
+      if (suggestion && patch.mitigation_kind !== undefined)
+        return withMitigationKind(prev, patch.mitigation_kind, suggestion);
       const next: MitigationCreateDraft = { ...prev, ...patch };
       if (suggestion && (patch.provider !== undefined || patch.rule_mode !== undefined)) {
         const prevRule = suggestion.rules.find((r) => r.provider === prev.provider);
@@ -2265,7 +2439,23 @@ export function FindingWafMitigationCard({
       invalidateMitigationTelemetry(target.id);
       listLoad.reload();
       onMutated?.();
-      return 'Temporary WAF mitigation retired.';
+      return 'Temporary mitigation retired.';
+    });
+  }
+
+  function handleConfirmCheck(target: MitigationViewClient, evidence: string): void {
+    if (!canWrite || modeAction.busy) return;
+    setModeWarning(null);
+    modeAction.run(async () => {
+      await api.call(
+        'mitigations.record_check',
+        { id: target.id, evidence },
+        mitigationRecordCheckResponseSchema
+      );
+      setCheckTarget(null);
+      listLoad.reload();
+      onMutated?.();
+      return 'Check recorded.';
     });
   }
 
@@ -2380,7 +2570,7 @@ export function FindingWafMitigationCard({
 
       {canWrite && showRecordForm && recordDraft && suggestLoad.data ? (
         <form
-          aria-label="Record temporary WAF mitigation and paired remediation follow-up"
+          aria-label="Record temporary mitigation and paired remediation follow-up"
           className={
             column +
             ' ph-no-capture rounded-[var(--radius-control)] border border-line bg-page p-3.5'
@@ -2402,23 +2592,25 @@ export function FindingWafMitigationCard({
 
           <fieldset className={column} disabled={createAction.busy}>
             <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
-              <Field label="WAF provider" htmlFor={formProviderId}>
-                <select
-                  id={formProviderId}
-                  name="provider"
-                  className={INPUT}
-                  value={recordDraft.provider}
-                  onChange={(e) =>
-                    handleRecordDraftChange({ provider: e.target.value as WafProvider })
-                  }
-                >
-                  {WAF_PROVIDERS.map((provider) => (
-                    <option key={provider} value={provider}>
-                      {providerDisplayLabel(provider)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
+              {isHostMitigationKind(recordDraft.mitigation_kind) ? null : (
+                <Field label="WAF provider" htmlFor={formProviderId}>
+                  <select
+                    id={formProviderId}
+                    name="provider"
+                    className={INPUT}
+                    value={recordDraft.provider}
+                    onChange={(e) =>
+                      handleRecordDraftChange({ provider: e.target.value as WafProvider })
+                    }
+                  >
+                    {WAF_PROVIDERS.map((provider) => (
+                      <option key={provider} value={provider}>
+                        {providerDisplayLabel(provider)}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
               <Field label="Mitigation kind" htmlFor={formKindId}>
                 <select
                   id={formKindId}
@@ -2548,7 +2740,7 @@ export function FindingWafMitigationCard({
               <Field
                 label="Deployed reference (optional)"
                 htmlFor={formRefId}
-                hint="WAF ruleset ID, WebACL ARN, or change ticket."
+                hint="Ruleset ID, WebACL ARN, manifest path or change ticket."
               >
                 <input
                   id={formRefId}
@@ -2733,7 +2925,7 @@ export function FindingWafMitigationCard({
       ) : null}
 
       {!showRecordForm ? createAction.feedback : null}
-      {!retireTarget ? modeAction.feedback : null}
+      {!retireTarget && !checkTarget ? modeAction.feedback : null}
 
       {modeWarning ? (
         <div
@@ -2765,12 +2957,24 @@ export function FindingWafMitigationCard({
           onCopyRule={(labelText, value) => void handleCopyText(labelText, value)}
           onCheckTelemetry={(id, hours) => void handleCheckTelemetry(id, hours)}
           onUpdateMode={handleUpdateMode}
+          onRequestCheck={(mitigation) => {
+            modeAction.reset();
+            setCheckTarget(mitigation);
+          }}
           onRequestRetire={(mitigation) => {
             modeAction.reset();
             setRetireTarget(mitigation);
           }}
         />
       ) : null}
+
+      <CheckMitigationDialog
+        target={checkTarget}
+        busy={modeAction.busy}
+        errorNode={checkTarget ? modeAction.feedback : null}
+        onClose={() => setCheckTarget(null)}
+        onConfirm={handleConfirmCheck}
+      />
 
       <RetireMitigationDialog
         target={retireTarget}

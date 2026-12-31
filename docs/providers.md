@@ -336,6 +336,33 @@ Deployments, registry pushes and new CVEs don't create requests by themselves. I
 Registry are not scanned. Scheduled CVE reviews are described in
 [Review vulnerabilities and write advisories](exploitability.md#scheduled-reviews).
 
+#### Ask from a deployment pipeline
+
+Let the last step of a deployment send the request. The hourly listing still covers whatever a
+pipeline misses.
+
+1. Under **API tokens**, create a token with **Custom permissions**, only **Run** and an expiry date.
+   Such a token works in every workspace and for the other operations with that permission, so keep it
+   in the pipeline's secret store and use it for nothing else.
+2. Send the request from a machine that reaches the desk. Behind an
+   [access gateway](access-gateways.md), that is the private listener for clients.
+
+   ```bash
+   printf 'header = "Authorization: Bearer %s"\n' "$PANOPTES_RUN_TOKEN" |
+     curl --config - --fail --silent --show-error \
+       --header 'Content-Type: application/json' \
+       "$PANOPTES_URL/api/v1/capabilities/inventory.rescan_request" \
+       --data '{"trigger_source":"github_deployment","resource_group":"payments","cloud_project":"northwind-ledger","event_ref":"deploy-1842"}'
+   ```
+
+`trigger_source` is `github_deployment`, `registry_push`, `gcp_api_event`, `cve_drop` or `manual`.
+`event_ref` is your own label for the event, such as the number of the run. Neither one changes what
+is listed. `resource_group` is always required, and picks the project only when `cloud_project` and
+`target_resource_uids` are left out.
+
+The answer says `queued`, also for a project that Panoptes does not know. Whether it was listed shows
+later in `inventory.rescan_list`, which needs a token with **Read**.
+
 ## Direct application events
 
 Send normalized application activity through `events.ingest`. Give each app a stable source

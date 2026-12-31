@@ -293,7 +293,7 @@ test('Smart WAF Mitigation Card on /findings/:id enforces temporary-only framing
   const followupTitle = 'Parameterize Northwind order_id SQL query';
   await openRecordButton.click();
   const recordForm = wafSection.getByRole('form', {
-    name: /Record temporary WAF mitigation/i,
+    name: /Record temporary mitigation/i,
   });
   await expect(recordForm).toBeVisible();
   await recordForm.getByLabel('Follow-up title').fill(followupTitle);
@@ -334,6 +334,45 @@ test('Smart WAF Mitigation Card on /findings/:id enforces temporary-only framing
 
   await fits(page);
   await expectNoAxeViolations(page, 'finding-detail-waf-mitigation-and-followup');
+
+  // Record what a test of the rule showed. The finding stays open.
+  const evidence = 'A request with a test payload appeared in the audit log.';
+  await recordedList.getByRole('button', { name: 'Record a check' }).click();
+  const checkDialog = page.getByRole('dialog', { name: 'Record a check' });
+  await checkDialog.getByLabel('What the test showed').fill(evidence);
+  await fits(page);
+  await expectNoAxeViolations(page, 'finding-detail-mitigation-check');
+  await checkDialog.getByRole('button', { name: 'Record check' }).click();
+  await expect(checkDialog).toBeHidden();
+  await expect(recordedList).toContainText(evidence);
+  await expect(headerStatus).toBeVisible();
+
+  // A finding that no WAF rule fits can still have a temporary control on the host.
+  const [hostFinding] = await desk.owner<{ id: string }[]>`
+    insert into findings (
+      asset_id, fingerprint, source, rule_id, severity, title, status, location, evidence,
+      first_seen_at, last_seen_at
+    )
+    values (
+      ${asset.id}::uuid, 'fp-northwind-exposed-key-001', 'scanner', 'gitleaks:generic-api-key',
+      'high', 'Exposed signing key in the Northwind build image', 'open',
+      ${desk.owner.json({ path: 'config/env.sample' })}::jsonb, '{}'::jsonb, now(), now()
+    )
+    returning id`;
+  await page.goto(desk.origin + '/findings/' + hostFinding!.id);
+  await wafSection.getByRole('button', { name: 'Record a temporary control' }).click();
+  await expect(recordForm.getByLabel('Mitigation kind')).toHaveValue('host_firewall');
+  await expect(recordForm.getByLabel('WAF provider')).toHaveCount(0);
+  await recordForm.getByLabel('Rule name').fill('block-metadata');
+  await recordForm.getByLabel('Target scope').fill('host=build-01.example.com');
+  await recordForm.getByLabel('Rule expression').fill('ip daddr 192.0.2.254 drop');
+  await recordForm.getByRole('button', { name: /Record mitigation and pair follow-up/i }).click();
+  await expect(recordForm).toBeHidden();
+  await expect(recordedList).toContainText('Host firewall');
+  await expect(recordedList).toContainText('Not checked in this mode yet');
+  await expect(recordedList.getByRole('button', { name: 'WAF telemetry' })).toHaveCount(0);
+  await fits(page);
+  await expectNoAxeViolations(page, 'finding-detail-host-control');
 
   // Navigate to My work (/work) -> Follow-ups tab and verify tracked root-cause follow-up.
   await page.goto(desk.origin + '/work');

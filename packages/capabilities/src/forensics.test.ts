@@ -16,6 +16,7 @@ import {
 } from './forensics.js';
 import { invokeWith } from './invoke.js';
 import { ctxFor, expectCode, insertAccount, tokenActor } from './test-support.js';
+import { processWorkflow } from './workflow.js';
 
 const ALL = [...forensicsCapabilities, ...fleetInventoryCapabilities] as const;
 const NOW = new Date('2026-12-28T12:00:00.000Z');
@@ -1034,5 +1035,79 @@ describe('forensic evidence preservation, asset maintenance holds, and ordered c
       expect(all.expiring_soon_count).toBe(2);
       expect((await list({ status: 'preserved' })).expiring_soon_count).toBe(0);
       expect((await list({ expiring_within_hours: 24 })).expiring_soon_count).toBe(1);
+    }));
+
+  it('reminds each open case once about evidence that its source is about to delete', () =>
+    withRuntimeTestDb(async (db) => {
+      const { caseId, member } = await openCase(db);
+      const at = (hours: number) => new Date(NOW.getTime() + hours * HOUR);
+      const track = (ref: string, hours: number, more: object = {}) =>
+        call(db, member, 'cases.preservation_upsert', {
+          case_id: caseId,
+          source_kind: 'cdn_logs',
+          source_ref: ref,
+          retention_expires_at: at(hours).toISOString(),
+          ...more,
+        });
+      const reminders = async () => ({
+        notes: (
+          await db<{ author_kind: string; body: string }[]>`
+            select author_kind, body from case_notes where case_id = ${caseId}::uuid
+            order by created_at, id`
+        ).map(({ author_kind, body }) => [
+          author_kind,
+          ...['edge\n eu', 'edge us', 'kept-elsewhere', 'later'].filter((ref) =>
+            body.includes(ref.replace(/\s+/, ' '))
+          ),
+        ]),
+        notices: (
+          await db<{ total: number }[]>`
+            select count(*)::int as total from inbox_notices
+            where kind = 'workflow' and subject = 'case' and subject_id = ${caseId}::uuid
+              and severity = 'high'`
+        )[0]!.total,
+      });
+
+      await track('edge\n eu', 71);
+      await track('edge us', 10);
+      await track('kept-elsewhere', 10, { status: 'preserved', archive_ref: 'archive/ledger-1' });
+      await track('later', 90);
+      await processWorkflow(db, NOW);
+      const first = [['system', 'edge\n eu', 'edge us']];
+      expect(await reminders()).toEqual({ notes: first, notices: 1 });
+      await processWorkflow(db, at(1));
+      expect(await reminders()).toEqual({ notes: first, notices: 1 });
+
+      // The next item enters the three days. A new deadline needs a new reminder too.
+      await track('edge us', 40);
+      await processWorkflow(db, at(20));
+      const second = [...first, ['system', 'edge us', 'later']];
+      expect(await reminders()).toEqual({ notes: second, notices: 2 });
+
+      // Nothing can be saved after the deadline, and a closed case is finished.
+      await track('edge us', 42);
+      await processWorkflow(db, at(43));
+      await track('edge us', 60);
+      await db`update cases set status = 'closed', closed_at = ${NOW} where id = ${caseId}::uuid`;
+      await processWorkflow(db, at(44));
+      expect(await reminders()).toEqual({ notes: second, notices: 2 });
+    }));
+
+  it('still sends the reminder when the case cannot hold another note', () =>
+    withRuntimeTestDb(async (db) => {
+      const { caseId } = await openCase(db);
+      await db`
+        insert into case_notes (case_id, author_kind, body)
+        select ${caseId}::uuid, 'system', 'Synthetic note' from generate_series(1, 1000)`;
+      await db`
+        insert into case_evidence_preservations
+          (case_id, source_kind, source_ref, retention_expires_at, created_at)
+        select ${caseId}::uuid, 'other', 'item ' || n, ${new Date(NOW.getTime() + HOUR)},
+               ${new Date(NOW.getTime() - HOUR)} from generate_series(1, 30) n`;
+      await processWorkflow(db, NOW);
+      const [sent] = await db`
+        select count(*)::int as notices from inbox_notices
+        where kind = 'workflow' and subject_id = ${caseId}::uuid`;
+      expect(sent).toEqual({ notices: 1 });
     }));
 });

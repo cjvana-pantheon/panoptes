@@ -17,6 +17,8 @@ import {
 } from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
+import { writeAudit } from './audit.js';
+import { CASE_NOTES_LIMIT } from './cases.js';
 import { type Actor, defineCapability, storedTextSchema } from './define.js';
 import { isoTimeSchema } from './events.js';
 import { isLive } from './fleet-shared.js';
@@ -26,6 +28,17 @@ const HOUR_MS = 60 * 60 * 1000;
 const MAX_RETENTION_DAYS = 3650;
 const MAX_HOLD_DAYS = 365;
 const EXPIRING_SOON_HOURS = 72;
+const REMINDED_CASES = 50;
+const REMINDED_ITEMS = 20;
+const SOURCE_LABELS: Record<(typeof EVIDENCE_SOURCE_KINDS)[number], string> = {
+  cdn_logs: 'CDN logs',
+  idp_logs: 'Identity provider logs',
+  cloud_audit_logs: 'Cloud audit logs',
+  host_disk_snapshot: 'Host disk snapshot',
+  database_backup: 'Database backup',
+  application_logs: 'Application logs',
+  other: 'Other evidence',
+};
 
 const trimmedText = (min: number, max: number) =>
   storedTextSchema(min, max).refine((v) => v.trim().length >= min, {
@@ -810,3 +823,63 @@ export const forensicsCapabilities = [
   casesContainmentStepComplete,
   casesContainmentPlanGet,
 ] as const;
+
+/**
+ * Adds a note to every open case with requested evidence that expires within three days, and sends
+ * one workflow notice for it. The console shows no list of these items, so the note names them.
+ */
+export async function remindAboutEvidence(db: TransactionSql, now: Date): Promise<void> {
+  const soon = new Date(now.getTime() + EXPIRING_SOON_HOURS * HOUR_MS);
+  const due = db`p.status = 'requested' and p.retention_expires_at > ${now}
+    and p.retention_expires_at <= ${soon}
+    and p.reminded_for is distinct from p.retention_expires_at`;
+  // Cases first, as in every operation above, so that a person who edits an item cannot deadlock.
+  const cases = await db<{ id: string; severity: string; notes: number }[]>`
+    select c.id, c.severity,
+      (select count(*)::int from case_notes n where n.case_id = c.id) as notes
+    from cases c
+    where c.status = 'open'
+      and exists (select 1 from case_evidence_preservations p where p.case_id = c.id and ${due})
+    order by c.id limit ${REMINDED_CASES}
+    for update of c skip locked`;
+  for (const { id, severity, notes } of cases) {
+    const items = await db<
+      { source_kind: keyof typeof SOURCE_LABELS; source_ref: string; retention_expires_at: Date }[]
+    >`
+      with reminded as (
+        update case_evidence_preservations p set reminded_for = p.retention_expires_at
+        where p.case_id = ${id}::uuid and ${due}
+        returning p.id, p.source_kind, p.source_ref, p.retention_expires_at
+      )
+      select * from reminded order by retention_expires_at, id`;
+    if (items.length === 0) continue;
+    if (notes < CASE_NOTES_LIMIT) {
+      const listed = items
+        .slice(0, REMINDED_ITEMS)
+        .map(
+          (item) =>
+            `- ${item.retention_expires_at.toISOString().slice(0, 16).replace('T', ' ')} UTC: ` +
+            `${SOURCE_LABELS[item.source_kind]}, ${item.source_ref.replace(/\s+/g, ' ').trim()}`
+        );
+      const body = [
+        'This evidence was requested, but nobody has recorded a saved copy. Its source deletes it at the time shown.',
+        ...listed,
+        ...(items.length > listed.length ? [`- And ${items.length - listed.length} more.`] : []),
+        'Save a copy and record it with cases.preservation_upsert.',
+      ].join('\n');
+      await db`
+        insert into case_notes (case_id, author_kind, author_id, body, created_at)
+        values (${id}::uuid, 'system', null, ${body}, ${now})`;
+    }
+    await db`
+      select inbox_notify('workflow', 'case', ${id}::uuid, gen_random_uuid(), ${severity},
+                          ${now}::timestamptz)`;
+    await writeAudit(db, {
+      actor: { kind: 'system' },
+      capability: 'cases.evidence_reminder',
+      args: { case_id: id, items: items.length },
+      outcome: 'ok',
+      errorCode: null,
+    });
+  }
+}
