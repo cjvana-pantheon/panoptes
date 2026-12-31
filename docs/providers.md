@@ -90,11 +90,13 @@ The [local reader](provider-sync.md#storage-and-recovery) has separate limits. T
 - When Stripe or Cloudflare fills four pages, the worker uses the time covered by those pages
   to size a shorter read from the last checkpoint. If necessary it tries one minute. It drops
   the optional overlap on these retries. No partial page set moves the checkpoint.
-- Auth0 has 20 seconds and up to 22 requests, and starts at most two log pages a second. If a 429
-  or the time limit stops the read after at least one full page, the worker stores those pages,
-  moves the checkpoint to just before the last event read and continues on the next poll. If the
-  pages do not pass the old checkpoint, the poll fails and stores nothing. An entry whose
-  `user_name` or `user_agent` is not text is stored without that value.
+- Auth0 has 20 seconds and up to 22 requests, and starts at most two requests a second. Each poll
+  reads entries after the checkpoint first, then the MFA and connection settings, then the ten
+  minutes of overlap, newest first. If a 429, the time limit or the ten-page limit stops the new
+  entries early, the worker stores what it read, moves the checkpoint to just before the last entry
+  and continues on the next poll. A poll that reads nothing new fails. A 429 on the settings or the
+  overlap does not fail the poll and is not shown as an error: the next poll tries them again. An
+  entry whose `user_name` or `user_agent` is not text is stored without that value.
 - While the checkpoint is more than ten minutes behind, a successful feed is eligible again
   in one minute. Compare the checkpoint with the current time across polls. If the gap stays
   level or grows, check the feed volume, retention and provider limits. A full one-minute

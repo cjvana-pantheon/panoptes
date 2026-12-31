@@ -11,8 +11,8 @@ import { digest, type RemoteFeed } from './settings.js';
 const AUTH0_PAGE_SIZE = 100;
 const AUTH0_MAX_LOG_PAGES = 10;
 const AUTH0_TIMEOUT_MS = 20_000;
-// Between the starts of two log pages. 20 pages then need at least 9.5 of the 20 seconds.
-const AUTH0_PAGE_INTERVAL_MS = 500;
+// Between the starts of two requests. All 22 then need at least 10.5 of the 20 seconds.
+const AUTH0_REQUEST_INTERVAL_MS = 500;
 const MAX_USER_AGENT_CHARS = 1_000;
 
 const auth0LogsSchema = z
@@ -150,8 +150,8 @@ export async function collectAuth0(
   if (range.empty) return { events: [], through: range.until };
 
   const headers = { Authorization: 'Bearer ' + feed.credential };
-  // Allow one overlap-free retry when a dense burst fills all 10 pages inside the replay window.
-  const maxRequests = cursor !== null ? AUTH0_MAX_LOG_PAGES * 2 + 2 : AUTH0_MAX_LOG_PAGES + 2;
+  // New entries, two settings checks and the replay.
+  const maxRequests = AUTH0_MAX_LOG_PAGES * 2 + 2;
   const client = createProviderHttpClient({
     allowedOrigins: [origin],
     now,
@@ -161,97 +161,119 @@ export async function collectAuth0(
     ...(signal ? { signal } : {}),
   });
 
-  let nextPageAt = clock.now();
-  const waitForPage = async () => {
-    const wait = nextPageAt - clock.now();
+  let nextRequestAt = clock.now();
+  const request = async <S extends z.ZodType>(path: string, schema: S) => {
+    const wait = nextRequestAt - clock.now();
     if (wait > 0) await clock.sleep(wait);
-    nextPageAt = clock.now() + AUTH0_PAGE_INTERVAL_MS;
+    nextRequestAt = clock.now() + AUTH0_REQUEST_INTERVAL_MS;
+    return client.requestJson(`${origin}/api/v2/${path}`, { method: 'GET', headers }, schema);
   };
 
   type Auth0LogRow = z.infer<typeof auth0LogsSchema>[number];
-  const readWindow = async (
-    from: Date
-  ): Promise<{ rows: Auth0LogRow[]; through: Date; complete: boolean; stopped?: ReadError }> => {
-    const query = `date:[${from.toISOString()} TO ${range.until.toISOString()}]`;
+  const seenLogIds = new Set<string>();
+  // Every page before the last one is full. `stopped` says why the tenant's answer ended early.
+  const readLogs = async (from: Date, to: Date, sort: 'date:1' | 'date:-1') => {
     const rows: Auth0LogRow[] = [];
-    const seenLogIds = new Set<string>();
-    let complete = true;
-    let stopped: ReadError | undefined;
     for (let page = 0; page < AUTH0_MAX_LOG_PAGES; page += 1) {
       const params = new URLSearchParams({
-        q: query,
+        q: `date:[${from.toISOString()} TO ${to.toISOString()}]`,
         per_page: String(AUTH0_PAGE_SIZE),
-        sort: 'date:1',
+        sort,
         ...(page > 0 ? { page: String(page) } : {}),
       });
-      await waitForPage();
       let logs: Auth0LogRow[];
       try {
-        logs = await client.requestJson(
-          `${origin}/api/v2/logs?${params.toString()}`,
-          { method: 'GET', headers },
-          auth0LogsSchema
-        );
+        logs = await request(`logs?${params.toString()}`, auth0LogsSchema);
       } catch (error) {
-        // Every earlier page was full, so keep those rows and resume after them on the next poll.
         if (
-          page === 0 ||
           !(error instanceof ReadError) ||
           (error.kind !== 'rate_limited' && error.kind !== 'unreachable')
         )
           throw error;
-        stopped = error;
-        complete = false;
-        break;
+        return { rows, complete: false, stopped: error };
       }
       for (const row of logs) {
         if (seenLogIds.has(row.log_id)) continue;
         seenLogIds.add(row.log_id);
         rows.push(row);
       }
-      if (logs.length < AUTH0_PAGE_SIZE) break;
-      if (page === AUTH0_MAX_LOG_PAGES - 1) complete = false;
+      if (logs.length < AUTH0_PAGE_SIZE) return { rows, complete: true };
     }
-    if (complete) return { rows, through: range.until, complete: true };
-    let firstMs = Number.POSITIVE_INFINITY;
-    let lastMs = Number.NEGATIVE_INFINITY;
-    for (const row of rows) {
-      const ts = Date.parse(row.date);
-      if (ts < firstMs) firstMs = ts;
-      if (ts > lastMs) lastMs = ts;
-    }
-    // Advance only to lastMs - 1 ms so an incomplete slice of the boundary millisecond is re-read next pass.
-    if (!Number.isFinite(firstMs) || lastMs <= firstMs) {
-      return { rows: [], through: from, complete: false, ...(stopped ? { stopped } : {}) };
-    }
-    const safeThroughMs = lastMs - 1;
-    const boundedRows = rows.filter((row) => Date.parse(row.date) <= safeThroughMs);
-    return {
-      rows: boundedRows,
-      through: new Date(safeThroughMs),
-      complete: false,
-      ...(stopped ? { stopped } : {}),
-    };
+    return { rows, complete: false };
   };
 
-  let batch = await readWindow(range.from);
-  if (
-    !batch.complete &&
-    !batch.stopped &&
-    cursor !== null &&
-    batch.through.getTime() <= cursor.getTime()
-  ) {
-    batch = await readWindow(cursor);
-  }
-  if (
-    !batch.complete &&
-    (batch.rows.length === 0 || (cursor !== null && batch.through.getTime() <= cursor.getTime()))
-  ) {
-    throw batch.stopped ?? new ReadError('window_full');
+  // New entries come first. A slow or limited tenant would otherwise spend each poll on the replay.
+  const fresh = await readLogs(cursor ?? range.from, range.until, 'date:1');
+  if (!fresh.complete) {
+    const times = fresh.rows.map((row) => Date.parse(row.date));
+    const firstMs = Math.min(...times);
+    // Stop 1 ms before the last entry, so the next poll reads all of that millisecond.
+    const throughMs = Math.max(...times) - 1;
+    if (times.length === 0 || throughMs < firstMs || throughMs <= (cursor?.getTime() ?? 0))
+      throw fresh.stopped ?? new ReadError('window_full');
+    return {
+      events: fresh.rows.filter((row) => Date.parse(row.date) <= throughMs).map(toEvent),
+      through: new Date(throughMs),
+    };
   }
 
-  const events: EventInput[] = [];
-  for (const row of batch.rows) {
+  const events = fresh.rows.map(toEvent);
+  const result = { events, through: range.until };
+
+  // 2. Guardian MFA factors check
+  try {
+    const factors = await request('guardian/factors', auth0FactorsSchema);
+    const enabledCount = factors.filter((f) => f.enabled).length;
+    if (factors.length > 0 && enabledCount === 0) {
+      events.push({
+        source: feed.source,
+        event_id: digest(
+          `auth0:mfa-disabled:${feed.resource}:${range.until.toISOString().slice(0, 10)}`
+        ),
+        at: range.until.toISOString(),
+        action: 'idp_mfa_bypassed',
+        outcome: 'failure',
+        actor: { kind: 'system' },
+        target: { kind: 'iam_principal', id: digest(feed.resource) },
+        detail: { check: 'auth0_guardian_mfa_enabled', enabled_factors: 0 },
+      });
+    }
+  } catch (error) {
+    // Keep the entries already read, and leave a tenant alone once it refuses a request.
+    if (error instanceof ReadError && error.kind === 'rate_limited') return result;
+  }
+
+  // 3. Connection settings (detect disabled brute-force protection on db connections)
+  try {
+    const connections = await request('connections?per_page=25', auth0ConnectionsSchema);
+    for (const conn of connections) {
+      if (conn.strategy === 'auth0' && conn.options?.brute_force_protection === false) {
+        events.push({
+          source: feed.source,
+          event_id: digest(`auth0:conn-bfp:${conn.id}:${range.until.toISOString().slice(0, 10)}`),
+          at: range.until.toISOString(),
+          action: 'iam_policy_changed',
+          outcome: 'failure',
+          actor: { kind: 'system' },
+          target: { kind: 'connection', id: digest(conn.id) },
+          detail: { strategy: conn.strategy, brute_force_protection: false },
+        });
+      }
+    }
+  } catch (error) {
+    // Keep the entries already read, and leave a tenant alone once it refuses a request.
+    if (error instanceof ReadError && error.kind === 'rate_limited') return result;
+  }
+
+  // 4. Replay the ten minutes before the checkpoint for entries that arrived late, newest first.
+  // Whatever does not fit in this poll is read again by the next one.
+  if (cursor !== null) {
+    const replay = await readLogs(range.from, cursor, 'date:-1');
+    events.push(...replay.rows.map(toEvent));
+  }
+  return result;
+
+  function toEvent(row: Auth0LogRow): EventInput {
     const classified = classifyAuth0LogType(row.type);
     const userAgent = sanitizeUserAgent(row.user_agent);
     const userName = row.user_name?.trim().toLowerCase() ?? '';
@@ -264,7 +286,7 @@ export async function collectAuth0(
           : userKey
             ? { kind: 'user', id: digest(`${feed.source}:${userKey}`) }
             : undefined;
-    events.push({
+    return {
       source: feed.source,
       event_id: digest(`auth0:log:${row.log_id}`),
       at: row.date,
@@ -282,66 +304,8 @@ export async function collectAuth0(
           ? { client_id: digest(`${feed.source}:${row.client_id}`).slice(0, 16) }
           : {}),
       },
-    });
+    };
   }
-
-  // Skip daily posture probes during partial burst catch-up to preserve request budget.
-  if (!batch.complete) {
-    return { events, through: batch.through };
-  }
-
-  // 2. Guardian MFA factors check
-  try {
-    const factors = await client.requestJson(
-      `${origin}/api/v2/guardian/factors`,
-      { method: 'GET', headers },
-      auth0FactorsSchema
-    );
-    const enabledCount = factors.filter((f) => f.enabled).length;
-    if (factors.length > 0 && enabledCount === 0) {
-      events.push({
-        source: feed.source,
-        event_id: digest(
-          `auth0:mfa-disabled:${feed.resource}:${range.until.toISOString().slice(0, 10)}`
-        ),
-        at: range.until.toISOString(),
-        action: 'idp_mfa_bypassed',
-        outcome: 'failure',
-        actor: { kind: 'system' },
-        target: { kind: 'iam_principal', id: digest(feed.resource) },
-        detail: { check: 'auth0_guardian_mfa_enabled', enabled_factors: 0 },
-      });
-    }
-  } catch (error) {
-    if (error instanceof ReadError && error.kind === 'rate_limited') throw error;
-  }
-
-  // 3. Connection settings (detect disabled brute-force protection on db connections)
-  try {
-    const connections = await client.requestJson(
-      `${origin}/api/v2/connections?per_page=25`,
-      { method: 'GET', headers },
-      auth0ConnectionsSchema
-    );
-    for (const conn of connections) {
-      if (conn.strategy === 'auth0' && conn.options?.brute_force_protection === false) {
-        events.push({
-          source: feed.source,
-          event_id: digest(`auth0:conn-bfp:${conn.id}:${range.until.toISOString().slice(0, 10)}`),
-          at: range.until.toISOString(),
-          action: 'iam_policy_changed',
-          outcome: 'failure',
-          actor: { kind: 'system' },
-          target: { kind: 'connection', id: digest(conn.id) },
-          detail: { strategy: conn.strategy, brute_force_protection: false },
-        });
-      }
-    }
-  } catch (error) {
-    if (error instanceof ReadError && error.kind === 'rate_limited') throw error;
-  }
-
-  return { events, through: range.until };
 }
 
 export async function checkAuth0Health(
