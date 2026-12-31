@@ -34,6 +34,8 @@ Complete these five checks before editing any file in the repository:
 
 For a change spanning several services, start with the [gateway key and retention rules](models-and-ai.md), [license policy evaluation](scanners.md) and [fleet and Jira workflows](providers-and-integrations.md). Verify the corresponding [console journeys](ui-and-brand-engineering.md) against an isolated database.
 
+Before you change a dependency inventory parser (`apps/scanner/src/inventory/parse.ts`), read the inventory rules in [scanners.md](scanners.md): a change that makes a parser return other items for the same file must raise `PARSER_REVISION`.
+
 ## PR documentation update decision table
 
 Before opening a pull request (using [.github/pull_request_template.md](../../.github/pull_request_template.md)), verify every applicable row:

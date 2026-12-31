@@ -45,7 +45,7 @@ import {
   unreadManifests,
 } from './coverage.js';
 import { BLOB_MAX_BYTES, GitFailed, type TreeFile, fetchBranch } from './git.js';
-import { type ParsedItem, parserFor, skippedPath } from './parse.js';
+import { PARSER_REVISION, type ParsedItem, parserFor, skippedPath } from './parse.js';
 import { FileNotRead, fileReader } from './parse-pool.js';
 
 /** How many paths the sync state and the coverage finding list. */
@@ -223,6 +223,8 @@ const branchSyncStateSchema = z.object({
   complete: z.boolean(),
   files_skipped: z.int().min(0),
   items: z.int().min(0).optional(),
+  // Absent from a state an earlier release left: optional, so its commit still counts as read.
+  parser_revision: z.int().optional(),
 });
 
 function priorCompleteBranchSync(
@@ -494,6 +496,7 @@ export function inventorySync(config: SyncConfig): JobHandler {
       const at = now();
       const state = {
         commit: fetched.commit,
+        parser_revision: PARSER_REVISION,
         synced_at: at.toISOString(),
         files,
         items: rows.length,
@@ -530,6 +533,8 @@ export function inventorySync(config: SyncConfig): JobHandler {
         if (
           prior !== null &&
           prior.commit === fetched.commit &&
+          // Rows another revision of the parsers read can hold a name or scope this one corrects.
+          prior.parser_revision === PARSER_REVISION &&
           prior.complete &&
           prior.files_skipped === 0 &&
           skipped === 0

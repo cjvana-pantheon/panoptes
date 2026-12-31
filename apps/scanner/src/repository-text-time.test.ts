@@ -7,7 +7,12 @@ import { readMigrations } from './code/checks/migrations.js';
 import { checkWorkflowText } from './code/checks/workflows.js';
 import { markFor } from './code/marks.js';
 import { extractGoImports, extractPythonImports } from './code/reachability.js';
-import { parseRequirements, parseRustToolchain, parseYarnLock } from './inventory/parse.js';
+import {
+  parseLikelyRequirements,
+  parseRequirements,
+  parseRustToolchain,
+  parseYarnLock,
+} from './inventory/parse.js';
 import { parseLockfile } from './supply/lockfile-diff.js';
 
 const MOST_SECONDS = 5;
@@ -51,6 +56,17 @@ const CASES: [name: string, read: () => unknown, expected: unknown][] = [
     () => parseRequirements(`ledger${many(' #')}${LINE_SEPARATOR}x\nacme==1.0`),
     [{ ecosystem: 'pypi', kind: 'dependency', package: 'acme', version: '1.0' }],
   ],
+  ...(
+    [
+      ['version digits', `ledger==${many('1.')}x`],
+      ['option words', `--${many('a-')}!`],
+      ['package file endings', many('.tar')],
+    ] as const
+  ).map(([what, line]): [string, () => unknown, unknown] => [
+    `a likely requirements file of many ${what}`,
+    () => parseLikelyRequirements(`${line}\nacme==1.0`),
+    [{ ecosystem: 'pypi', kind: 'dependency', package: 'acme', version: '1.0' }],
+  ]),
   [
     'a rust-toolchain file of empty lines',
     () => parseRustToolchain(`1.90.0${many('\n')}`),

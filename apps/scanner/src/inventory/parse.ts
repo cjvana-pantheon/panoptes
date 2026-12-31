@@ -30,6 +30,13 @@ export interface ParseContext {
 
 export type Parser = (text: string, context?: ParseContext) => ParsedItem[];
 
+/**
+ * Raised by one with every change after which a parser reads other items from a file it already
+ * read (a corrected name, version or scope). The sync keeps the rows of a commit it has read, so
+ * without a new revision a corrected parser reaches a branch only at its next commit.
+ */
+export const PARSER_REVISION = 1;
+
 /** How many prod importers an item records. */
 export const IMPORTERS_MAX = 20;
 
@@ -184,13 +191,36 @@ export function splitAt(spec: string): { name: string; version: string } | undef
 }
 
 /**
+ * The npm package an alias installs: `npm:lodash@4.17.20` is `lodash` at `4.17.20` (a version or a
+ * range, as written). An alias that names no version has `*`, never an empty one: a reader that
+ * skips an entry without a version would hide the package. Undefined for anything that is not an
+ * alias, a plain `npm:^1.0.0` range included.
+ */
+export function npmAlias(spec: string): { name: string; version: string } | undefined {
+  const match = /^npm:((?:@[\w.~-]+\/)?[\w.-][\w.~-]*)(?:@(.*))?$/.exec(spec);
+  if (match?.[1] === undefined) return undefined;
+  const version = match[2]?.trim() ?? '';
+  return { name: match[1], version: version === '' ? '*' : version };
+}
+
+/**
+ * A lockfile 5 package key: `/name/version` or `/@scope/name/version`, with the peers it was
+ * resolved against after a `_` (`/react-dom/17.0.2_react@17.0.2`, or a hash of many). No version
+ * holds a `_`, and a later lockfile's `/name@version` has no `/` after its name.
+ */
+export const PNPM_5_KEY = /^\/((?:@[^/@]+\/)?[^/@]+)\/([^/_]+)(_[^/]*)?$/;
+
+/**
  * A pnpm lockfile package key as `name` and `version`: `lodash@4.17.21` (lockfile 9), with a
- * leading `/` and peer suffixes `(react@18.0.0)` (lockfile 6), or `/lodash/4.17.21` (lockfile 5).
+ * leading `/` and peer suffixes `(react@18.0.0)` (lockfile 6), or `/lodash/4.17.21` with a peer
+ * suffix `_react@17.0.2` (lockfile 5).
  */
 export function pnpmKey(key: string): { name: string; version: string } | undefined {
-  let spec = key.startsWith('/') ? key.slice(1) : key;
-  const paren = spec.indexOf('(');
-  if (paren > 0) spec = spec.slice(0, paren);
+  const paren = key.indexOf('(');
+  const whole = paren > 1 ? key.slice(0, paren) : key;
+  const five = PNPM_5_KEY.exec(whole);
+  if (five?.[1] !== undefined && five[2] !== undefined) return { name: five[1], version: five[2] };
+  const spec = whole.startsWith('/') ? whole.slice(1) : whole;
   const split = splitAt(spec);
   if (split !== undefined) return split;
   const slash = spec.lastIndexOf('/');
@@ -343,7 +373,8 @@ function pnpmVersionOf(value: unknown): string | undefined {
  * `optionalDependencies` are prod roots, its `devDependencies` and `packageManagerDependencies`
  * (the package manager itself) dev roots; the graph is `snapshots` (lockfile 9), else `packages`
  * (lockfiles 5 and 6). A workspace link (`link:`) is not followed: the linked folder is an importer
- * of its own.
+ * of its own. Lockfiles 5 and 6 of a repository of one package have no `importers`: the groups are
+ * at the root, which is then the one importer `.`.
  */
 function pnpmScopes(lock: Record<string, unknown>, scopes: ScopeMap[]): void {
   const snapshots = asRecord(lock.snapshots);
@@ -379,7 +410,8 @@ function pnpmScopes(lock: Record<string, unknown>, scopes: ScopeMap[]): void {
       return [...edgesOf(entry.dependencies), ...edgesOf(entry.optionalDependencies)];
     }
   );
-  for (const [importer, raw] of Object.entries(asRecord(lock.importers))) {
+  const importers = lock.importers === undefined ? { '.': lock } : asRecord(lock.importers);
+  for (const [importer, raw] of Object.entries(importers)) {
     const entry = asRecord(raw);
     map.walk(importer, 'prod', [
       ...edgesOf(entry.dependencies),
@@ -505,7 +537,8 @@ function npmLockScope(entry: Record<string, unknown>): DependencyScope {
  * package-lock.json and npm-shrinkwrap.json: lockfile 2 and 3 `packages`, else lockfile 1's nested
  * `dependencies`, each with its scope from npm's own flags. The importer is the lockfile's folder;
  * a package is direct when the root names it and it sits at the top of node_modules, and its path is
- * where it is nested.
+ * where it is nested. An alias is recorded as the package it installs: lockfiles 2 and 3 give that
+ * name in the entry, lockfile 1 in the version (`npm:lodash@4.17.20`).
  */
 export const parsePackageLock: Parser = (text) => {
   const lock = asRecord(JSON.parse(text));
@@ -562,7 +595,8 @@ export const parsePackageLock: Parser = (text) => {
       const entry = asRecord(raw);
       const found = stringOf(entry.version);
       if (found !== undefined) {
-        const item = scoped(name, found, npmLockScope(entry), [...trail, name]);
+        const real = npmAlias(found) ?? { name, version: found };
+        const item = scoped(real.name, real.version, npmLockScope(entry), [...trail, name]);
         if (depth === 0 && !lockOneNamed.has(name)) item.attrs = { ...item.attrs, direct: false };
         items.push(item);
       }
@@ -610,6 +644,15 @@ function descriptorName(descriptor: string): string {
   return at <= 0 ? descriptor : descriptor.slice(0, at);
 }
 
+/**
+ * The package a yarn classic descriptor installs: `lodash-old@npm:lodash@4.17.20` is an alias of
+ * `lodash`, any other descriptor names its own package. (A berry entry has its `resolution`.)
+ */
+export function yarnClassicName(descriptor: string): string {
+  const name = descriptorName(descriptor);
+  return npmAlias(descriptor.slice(name.length + 1))?.name ?? name;
+}
+
 const YARN_NPM_RESOLUTION = /^(@?[^@]+)@(?:npm:|patch:)/;
 
 /** A berry lockfile (YAML): each entry but `__metadata`, with a workspace's folder kept apart. */
@@ -653,7 +696,7 @@ function yarnClassicEntries(text: string): YarnEntry[] {
         workspace: undefined,
         dependencies: [],
       };
-      current.name = descriptorName(current.descriptors[0] ?? '');
+      current.name = yarnClassicName(current.descriptors[0] ?? '');
       entries.push(current);
       inDependencies = false;
       continue;
@@ -1174,23 +1217,47 @@ function withoutComment(line: string): string {
 }
 
 /**
- * requirements*.txt: each requirement, its version the `==` or `===` pin, else the specifier as
- * written (or `*` when there is none) with pinned false. Options (`-r`, `-e`, `--hash`), comments
- * and URLs are skipped; a line continued with a backslash is joined to the next.
+ * One version clause of a requirement (`>=2.31`, `==3.*`, `~=1.4.2rc1`). Its version is written as
+ * PEP 440 has it, so a measure in a sentence (`< 200ms`, `>= 99.9%`) is not one.
  */
-export const parseRequirements: Parser = (text) => {
+const VERSION_CLAUSE =
+  /^(?:===?|~=|!=|<=?|>=?)\s*v?(?:\d+!)?\d[\d.]*(?:\*|[-_]?(?:a|b|c|rc|alpha|beta|pre|preview|post|rev|r|dev)(?![a-z])[\w.+-]*|[+-][\w.-]+)?$/i;
+/** A pip option at the start of a line: `-r base.txt`, `--index-url ...`. */
+const PIP_OPTION = /^(?:-[rcefi]\s+\S|--[a-z]+(?:-[a-z]+)*(?:[\s=]|$))/;
+/** The name of a built package file (`ledger-1.0-py3-none-any.whl`), not of a package. */
+const ARCHIVE = /\.(?:whl|egg|zip|tar|t?[gbx]z2?)$/i;
+
+/**
+ * The requirements of a pip requirements file, one per line: see parseRequirements. With `strict`,
+ * for a file whose name does not say for certain that it is one, a line counts only when the whole
+ * of it is a requirement, and the file only when it holds a `==` pin or a pip option: else its
+ * words are taken for prose. A range is no sign, because a note on what a system needs is written
+ * the same way (`Python >= 3.8`, `Docker`).
+ */
+function requirementItems(text: string, strict: boolean): ParsedItem[] {
   const backslash = String.fromCharCode(92);
   const lines = text
     .replaceAll(`${backslash}\r\n`, ' ')
     .replaceAll(`${backslash}\n`, ' ')
     .split(/\r?\n/);
   const items: ParsedItem[] = [];
+  let evidence = !strict;
   for (const raw of lines) {
     const line = withoutComment(raw).trim();
+    if (PIP_OPTION.test(line)) evidence = true;
     if (line === '' || line.startsWith('-') || line.includes('://')) continue;
     const match = REQUIREMENT.exec(line);
     if (match?.[1] === undefined) continue;
-    const spec = (match[3] ?? '').split(';')[0]?.split(' --')[0]?.trim() ?? '';
+    const written = (match[3] ?? '').split(';')[0]?.split(/\s--/)[0]?.trim() ?? '';
+    // pip also takes the specifier in parentheses: `Django (==3.2.0)`.
+    const inner = /^\(.*\)$/s.test(written) ? written.slice(1, -1).trim() : '';
+    const spec = /^[<>=!~]/.test(inner) ? inner : written;
+    if (strict) {
+      const clauses = spec === '' ? [] : spec.split(',');
+      if (!clauses.every((clause) => VERSION_CLAUSE.test(clause.trim()))) continue;
+      if (!/[A-Za-z0-9]$/.test(match[1]) || ARCHIVE.test(match[1])) continue;
+      if (clauses.some((clause) => clause.trim().startsWith('=='))) evidence = true;
+    }
     const pin = /^===?\s*([^\s,]+)$/.exec(spec);
     items.push(
       pin?.[1] !== undefined
@@ -1204,8 +1271,22 @@ export const parseRequirements: Parser = (text) => {
           }
     );
   }
-  return items;
-};
+  return evidence ? items : [];
+}
+
+/**
+ * requirements*.txt: each requirement, its version the `==` or `===` pin, else the specifier as
+ * written (or `*` when there is none) with pinned false. Options (`-r`, `-e`, `--hash`), comments
+ * and URLs are skipped; a line continued with a backslash is joined to the next.
+ */
+export const parseRequirements: Parser = (text) => requirementItems(text, false);
+
+/**
+ * A text file that is pip requirements by its folder or the end of its name
+ * (`requirements/base.txt`, `dev-requirements.txt`). Such a file can also be a written
+ * specification, so its lines are read strictly: see requirementItems.
+ */
+export const parseLikelyRequirements: Parser = (text) => requirementItems(text, true);
 
 const USES = /^\s*(?:-\s+)?uses:\s*['"]?([^'"\s#]+)['"]?\s*(?:#\s*(\S+))?/;
 const FULL_SHA = /^[0-9a-f]{40}$/;
@@ -1379,6 +1460,23 @@ export function isContainerFileName(base: string): boolean {
   );
 }
 
+/** pip-compile style pins: the same format whether the file ends in .txt or .lock. */
+const REQUIREMENTS_NAME = /^requirements.*\.(?:txt|lock)$/;
+/** `dev-requirements.txt`, or any .txt file directly in a `requirements` folder. */
+const LIKELY_REQUIREMENTS = /(?:[^/][._-]requirements|(?:^|\/)requirements\/[^/]+)\.txt$/;
+
+/**
+ * Whether the inventory reads the file at `filePath` as pip requirements: `requirements*.txt` or
+ * `requirements*.lock`, `<prefix>-requirements.txt` (`.` and `_` also separate the prefix), and a
+ * .txt file directly in a folder named `requirements`. The one place that says which names count.
+ */
+export function isRequirementsFile(filePath: string): boolean {
+  return (
+    !skippedPath(filePath) &&
+    (REQUIREMENTS_NAME.test(path.posix.basename(filePath)) || LIKELY_REQUIREMENTS.test(filePath))
+  );
+}
+
 /**
  * The parser for a file at `filePath` (relative to the repository root), or undefined for a file
  * the inventory does not read, including any under a directory of SKIPPED_DIRECTORIES.
@@ -1397,8 +1495,8 @@ export function parserFor(filePath: string): Parser | undefined {
   if (base === 'Cargo.lock') return parseCargoLock;
   if (base === 'uv.lock') return parseUvLock;
   if (base === 'poetry.lock') return parsePoetryLock;
-  // pip-compile style pins: the same format whether the file ends in .txt or .lock.
-  if (/^requirements.*\.(?:txt|lock)$/.test(base)) return parseRequirements;
+  if (isRequirementsFile(filePath))
+    return REQUIREMENTS_NAME.test(base) ? parseRequirements : parseLikelyRequirements;
   if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(filePath)) return parseWorkflow;
   if (isContainerFileName(base)) return parseDockerfile;
   if (base === '.nvmrc') return parseNvmrc;

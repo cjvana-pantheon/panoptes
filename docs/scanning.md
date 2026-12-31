@@ -123,6 +123,14 @@ The site shows the channel on every receipt and does not show who filed it, so t
 
 **CI reports** lists the scanner's receipts in the same history as uploads, with `scanner` as the channel. The workspace list and a service's workspace row name only the format of the latest receipt. Open the receipt to see its channel.
 
+### Requirements files, aliases and corrected names
+
+Pip requirements are read from files named `requirements*.txt` or `requirements*.lock`, from `.txt` files whose name ends in `requirements` after a separator (`dev-requirements.txt`, `test_requirements.txt`), and from `.txt` files directly inside a folder named `requirements` (`requirements/base.txt`). Files in the last two groups can also hold prose, so there the scanner takes only lines that are one complete requirement. It takes no package from such a file when the file has no `==` pin and no pip option such as `-r`: a file of ranges or bare names only lists nothing, and no coverage gap is reported for it. A `.in` file is not read. The packages of `requirements/base.txt` belong to the workspace `requirements`.
+
+An npm alias is listed under the package it installs: `"lodash-old": "npm:lodash@4.17.20"` is `lodash` 4.17.20.
+
+When an upgrade corrects how a file is read, the next read of each branch replaces its stored packages, even when the branch has no new commit.
+
 ### Limits of the receipts
 
 Report intake accepts a bill of up to 4,000 components and 448 KiB, and refuses a whole bill for one component it cannot take. The scanner therefore leaves things out, and says so in the scan result:

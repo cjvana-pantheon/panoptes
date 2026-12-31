@@ -37,6 +37,8 @@ All analysis runs offline with zero external runtime dependencies, zero executio
 | `pypi`           | `uv.lock` & `poetry.lock`                 | Package name (PEP 503 normalized), version, registry/git/url source, all wheel and sdist `sha256:` hashes                                     | Same-version wheel/sdist hash mutation, non-canonical wheel or index URL, package upgrades and additions                |
 | `github-actions` | `.github/workflows/*.yml`, `*.yaml`       | `uses:` owner, repo, subpath, commit SHA or tag/branch ref, trailing `# vX.Y.Z` version comment, line number                                  | Same-tag SHA repointing, owner transfer/fork hijack, SHA-to-floating-tag downgrade, unpinned mutable refs               |
 
+An npm, pnpm or yarn lockfile can hold several copies of one package version, for example behind an npm alias. Each copy is compared. A copy with a digest that no earlier copy had, or with a new address and no digest, is reported as `integrity_changed_same_version`, even when a clean copy stands beside it. A copy whose digest uses another algorithm cannot be compared and is reported as `added`.
+
 ## Behavioral capability classes
 
 `extractCapabilitiesFromFiles` and `extractCapabilitiesFromDirectory` classify unpacked package manifests and source files into seven deterministic capability classes:
