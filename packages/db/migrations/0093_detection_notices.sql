@@ -16,8 +16,8 @@ alter table public.inbox_notices
     'finding', 'alert', 'case', 'detection', 'job', 'provider', 'response', 'summary'));
 
 -- Whoever already hears about new alerts or cases also hears when nobody picks them up.
-insert into public.inbox_topics (kind, discord)
-  select 'unanswered', coalesce(bool_or(discord), false)
+insert into public.inbox_topics (kind, inbox, discord)
+  select 'unanswered', coalesce(bool_or(inbox), true), coalesce(bool_or(discord), false)
   from public.inbox_topics where kind in ('alert', 'case_opened');
 
 update public.alert_sinks set topics = topics || 'unanswered'::text
