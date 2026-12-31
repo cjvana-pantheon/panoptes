@@ -226,6 +226,7 @@ An administrator can check **Audit log** by actor, capability, time and outcome.
 - For completed and failed historical reviews, use `finished_at` in `hunts.get` for the 90-day retention window. Time spent waiting or processing does not count. The worker removes expired runs and their matches in batches. A failed or limited read cannot rule out matches beyond the events checked. Open a case before expiry to keep cited samples. Held events survive expiry and case closure. Saved filters remain independent. Administrators can check `audit.search` for removal counts under `retention.hunts`.
 - A cleanup warning can affect one local Codex profile while the API stays available. Keep profile contents out of agent context. Report persistent storage errors to the installation operator.
 - Exercise [team delivery](inbox.md) through a synthetic receiver. Test a grouped 429 response, resolve or mute one member, then confirm the retry counts only eligible notices. An unknown acknowledgement ends automatic retries.
+- [Alert sinks](inbox.md#optional-alert-and-ticketing-sinks-6-supported-destinations) retry a failed notice for up to a day. Jira and Linear are not retried after a lost connection, or Linear after an unclear reply, because the ticket may already exist. If `sinks.deliveries` shows `unreachable` or `malformed` for one of them, check the tracker before anyone creates the ticket by hand.
 
 ## Change Panoptes
 
