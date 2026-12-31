@@ -18603,7 +18603,7 @@
     {
       "name": "endpointcreds.policy_upsert",
       "title": "Configure an endpoint credential-file hygiene policy",
-      "description": "Sets report_only, enforce_notify, or disabled mode, due-date days, reminder lead days, remediation summary, and optional HTTPS guide URL for one endpoint credential class. enforce_notify only sets due dates: no notification is sent and reminder_days is stored but not acted on. An open case takes a changed mode at its next created or modified event. Omitted optional fields inherit the saved override or built-in class default; pass guide_url: null to clear a saved link. Signed-in administrators only; never exposed over MCP.",
+      "description": "Sets report_only, enforce_notify, or disabled mode, due-date days, reminder lead days, remediation summary, and optional HTTPS guide URL for one endpoint credential class. enforce_notify only sets due dates: no notification is sent and reminder_days is stored but not acted on. An open case takes a changed mode at its next created or modified event. A disabled class skips those events, so its open cases keep their mode and due date. Omitted optional fields inherit the saved override or built-in class default; pass guide_url: null to clear a saved link. Signed-in administrators only; never exposed over MCP.",
       "scope": "admin",
       "write": true,
       "account_only": true,

@@ -178,6 +178,12 @@ export interface Capability<I, O> {
    * define.test.ts lists every capability that does.
    */
   readonly auditOk?: AuditOk<O>;
+  /**
+   * What the audit rows of a call keep of its input, for a capability whose caller could send
+   * something Panoptes must not store. It gets the input as sent, refused or not. The result is
+   * redacted and bounded like any other. Without it, the rows keep the whole input.
+   */
+  readonly auditInput?: (raw: unknown) => unknown;
   // A method signature on purpose: its parameter is checked bivariantly, so a Capability<I, O>
   // can sit in the registry as a Capability<unknown, unknown>. That is sound because invoke only
   // ever passes a handler the value its own `input` schema parsed.

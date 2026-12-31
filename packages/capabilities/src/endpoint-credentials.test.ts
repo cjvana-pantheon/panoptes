@@ -954,6 +954,109 @@ describe('endpoint plaintext credential-file hygiene capabilities', () => {
       });
     }));
 
+  it('handles a batch as if its events had come one at a time', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, cases } = await desk(db);
+      // The first deletion says that the machine runs linux, so what follows names other files.
+      const typed = { path: '/srv/App/deploy.txt', credential_class: 'cli_token' };
+      await ingest(
+        { event_kind: 'created', path: '/srv/App/.env', at: ago(5) },
+        { ...typed, event_kind: 'created', at: ago(5) }
+      );
+      expect(
+        await ingest(
+          { os_family: 'linux', event_kind: 'deleted', path: typed.path, at: ago(4) },
+          { event_kind: 'deleted', path: '/srv/app/.env', at: ago(3) },
+          { event_kind: 'created', path: '/srv/APP/.env', at: ago(2) }
+        )
+      ).toMatchObject({ inserted: 3, cases_closed_deleted: 1, cases_opened: 1 });
+      const open = await cases({ status: 'open' });
+      expect(open.items.map((item) => item.os_family)).toEqual(['linux', 'linux']);
+
+      // The copy that names linux is a duplicate, so the machine stays unknown.
+      const event = { machine_key: 'laptop-02', event_id: 'write-1', event_kind: 'created' };
+      const write = { ...event, path: '/srv/App/.env', at: ago(5) };
+      expect(await ingest(write, { ...write, os_family: 'linux' })).toMatchObject({
+        inserted: 1,
+        duplicates_skipped: 1,
+      });
+      const { items } = await cases({ machine_key: 'laptop-02' });
+      expect(items.map((item) => item.os_family)).toEqual(['unknown']);
+    }));
+
+  it('keeps nothing a collector sent in the audit log but its source and the event count', () =>
+    withRuntimeTestDb(async (db) => {
+      const contents = 'synthetic file contents that must not be kept';
+      const event = {
+        event_id: 'write-1',
+        event_kind: 'created',
+        machine_key: 'laptop-01',
+        path: '/home/dev/.env',
+        observed_at: ago(1).toISOString(),
+      };
+      const send = (scopes: ('run' | 'read')[], input: unknown) =>
+        invokeWith(
+          endpointCredentialCapabilities,
+          ctxFor(db, tokenActor(randomUUID(), scopes), NOW),
+          'endpointcreds.events_ingest',
+          input
+        );
+      const source = 'edr:northwind';
+      await expectCode(
+        send(['run'], { source, events: [{ ...event, file_contents: contents }] }),
+        'invalid_input'
+      );
+      await expectCode(send(['run'], { source: contents, events: contents }), 'invalid_input');
+      await expectCode(send(['run'], contents), 'invalid_input');
+      await expectCode(send(['read'], { source, events: [event, contents] }), 'forbidden');
+      await send(['run'], { source, events: [event] });
+      const rows = await db<{ outcome: string; args: unknown }[]>`
+        select outcome, args from audit_log
+        where capability = 'endpointcreds.events_ingest' order by at, id`;
+      const kept = (from: string | null, event_count: number) => ({
+        input: { source: from, event_count },
+      });
+      expect(rows.map((row) => [row.outcome, row.args])).toEqual([
+        ['error', kept(source, 1)],
+        ['error', kept(null, 0)],
+        ['error', kept(null, 0)],
+        ['denied', kept(source, 2)],
+        ['ok', kept(source, 1)],
+      ]);
+    }));
+
+  it('refuses a guide link it could not store, and keeps both of two first policy changes', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin', email: 'first@example.test' });
+      const admin: Actor = { kind: 'account', id: adminId, scopes: ['admin', 'run', 'read'] };
+      const save = (input: object) =>
+        invokeWith(
+          endpointCredentialCapabilities,
+          ctxFor(db, admin, NOW),
+          'endpointcreds.policy_upsert',
+          { mode: 'report_only', ...input }
+        );
+      for (const guide_url of ['HTTPS://example.com/guide', 'https:/example.com/guide']) {
+        await expectCode(save({ credential_class: 'dotenv', guide_url }), 'invalid_input');
+      }
+      // Whichever comes first, the change that names no days leaves the 33 of the other in place.
+      const { items } = (await invokeWith(
+        endpointCredentialCapabilities,
+        ctxFor(db, admin, NOW),
+        'endpointcreds.policy_list',
+        {}
+      )) as { items: { credential_class: string }[] };
+      await Promise.all(
+        items.flatMap(({ credential_class }) => [
+          save({ credential_class, due_days: 33 }),
+          save({ credential_class }),
+        ])
+      );
+      const rows = await db<{ due_days: number }[]>`
+        select due_days from endpoint_credential_policies`;
+      expect(rows.map((row) => row.due_days)).toEqual(items.map(() => 33));
+    }));
+
   it('does not close a case when a file with a space around its name is deleted', () =>
     withRuntimeTestDb(async (db) => {
       const { ingest, cases } = await desk(db);

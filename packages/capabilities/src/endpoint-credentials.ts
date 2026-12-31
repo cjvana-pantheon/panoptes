@@ -64,7 +64,8 @@ const cleanGuideUrlSchema = storedTextSchema(12, 400).refine(
     if (hasControlChar(trimmed) || /\s/.test(trimmed)) return false;
     try {
       const parsed = new URL(trimmed);
-      return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '';
+      // The text is stored as sent, and URL also reads HTTPS:// and https:/ as this protocol.
+      return trimmed.startsWith('https://') && parsed.username === '' && parsed.password === '';
     } catch {
       return false;
     }
@@ -230,7 +231,8 @@ export const endpointCredsPolicyUpsert = defineCapability({
     'Sets report_only, enforce_notify, or disabled mode, due-date days, reminder lead days, ' +
     'remediation summary, and optional HTTPS guide URL for one endpoint credential class. ' +
     'enforce_notify only sets due dates: no notification is sent and reminder_days is stored but ' +
-    'not acted on. An open case takes a changed mode at its next created or modified event. Omitted ' +
+    'not acted on. An open case takes a changed mode at its next created or modified event. A ' +
+    'disabled class skips those events, so its open cases keep their mode and due date. Omitted ' +
     'optional fields inherit the saved override or built-in class default; pass guide_url: null ' +
     'to clear a saved link. Signed-in administrators only; never exposed over MCP.',
   scope: 'admin',
@@ -250,6 +252,8 @@ export const endpointCredsPolicyUpsert = defineCapability({
     const adminId = await assertActiveAdmin(ctx.db, ctx.actor);
     const now = ctx.now();
     const def = DEFAULT_ENDPOINT_CREDENTIAL_POLICIES[input.credential_class];
+    // The row lock below holds nothing before a class has its first saved policy.
+    await ctx.db`select pg_advisory_xact_lock(hashtextextended(${'panoptes:endpointcreds-policy:' + input.credential_class}::text, 0))`;
     const [existingRow] = await ctx.db`
       select * from endpoint_credential_policies
       where credential_class = ${input.credential_class}
@@ -293,6 +297,8 @@ export const endpointCredsPolicyUpsert = defineCapability({
   },
 });
 
+const collectorSourceSchema = z.string().regex(/^[a-z0-9][a-z0-9._:-]{1,79}$/);
+
 const ingestEventItemSchema = z.strictObject({
   event_id: singleLineText(1, 160),
   event_kind: z.enum(ENDPOINT_CREDENTIAL_EVENT_KINDS),
@@ -321,8 +327,19 @@ export const endpointCredsEventsIngest = defineCapability({
   write: true,
   mcp: false,
   auditOk: (output) => (output as { inserted: number }).inserted > 0,
+  // A collector that sends file contents by mistake is refused, and must not leave them here.
+  auditInput: (raw) => {
+    const { source, events } = z
+      .object({
+        source: collectorSourceSchema.nullable().catch(null),
+        events: z.array(z.unknown()).catch([]),
+      })
+      .catch({ source: null, events: [] })
+      .parse(raw);
+    return { source, event_count: events.length };
+  },
   input: z.strictObject({
-    source: z.string().regex(/^[a-z0-9][a-z0-9._:-]{1,79}$/),
+    source: collectorSourceSchema,
     events: z.array(ingestEventItemSchema).min(1).max(500),
   }),
   output: z.object({
@@ -400,37 +417,18 @@ export const endpointCredsEventsIngest = defineCapability({
       await ctx.db`select pg_advisory_xact_lock(hashtextextended(${'panoptes:endpointcreds:' + machine}::text, 0))`;
     }
 
-    // On a machine that reports linux, an event whose collector names no family is one of linux too.
-    // Only an event that will be stored counts: not a replay, nor a deletion that may find no case.
-    const replays = new Set(
-      (
-        await ctx.db<{ event_id: string }[]>`
-          select event_id from endpoint_credential_events
-          where source = ${input.source}
-            and event_id = any(${prepared.map((p) => p.event_id)}::text[])`
-      ).map((row) => row.event_id)
-    );
+    // Machines with a stored linux event. On these, an event whose collector names no family is one
+    // of linux too.
     const linuxMachines = new Set(
-      prepared
-        .filter(
-          (p) => p.os_family === 'linux' && p.credential_class !== null && !replays.has(p.event_id)
-        )
-        .map((p) => p.machine_key)
+      (
+        await ctx.db<{ machine_key: string }[]>`
+          select m.machine_key from unnest(${machines}::text[]) as m (machine_key)
+          where exists (
+            select 1 from endpoint_credential_events e
+            where e.machine_key = m.machine_key and e.os_family = 'linux'
+          )`
+      ).map((row) => row.machine_key)
     );
-    for (const row of await ctx.db<{ machine_key: string }[]>`
-      select m.machine_key from unnest(${machines}::text[]) as m (machine_key)
-      where exists (
-        select 1 from endpoint_credential_events e
-        where e.machine_key = m.machine_key and e.os_family = 'linux'
-      )`)
-      linuxMachines.add(row.machine_key);
-    // Open cases from before the family was known now hold one file each, told apart by letter case.
-    if (linuxMachines.size > 0)
-      await ctx.db`
-        update endpoint_credential_cases
-        set os_family = 'linux', path_hash = exact_path_hash, updated_at = ${now}
-        where machine_key = any(${[...linuxMachines]}::text[])
-          and os_family = 'unknown' and status = 'open'`;
 
     let inserted = 0;
     let duplicates = 0;
@@ -475,10 +473,17 @@ export const endpointCredsEventsIngest = defineCapability({
             for update`;
           const credentialClass = ev.credential_class ?? openCase?.credential_class;
           if (credentialClass === undefined) return null;
-          if (openCase?.os_family === 'unknown' && osFamily !== 'unknown') {
+          if (osFamily === 'linux' && !linuxMachines.has(ev.machine_key)) {
+            // The first linux event. Open cases from before the family was known now hold one file
+            // each, told apart by letter case.
             await sp`
               update endpoint_credential_cases
-              set os_family = ${osFamily}, path_hash = ${pathHash}, updated_at = ${now}
+              set os_family = 'linux', path_hash = exact_path_hash, updated_at = ${now}
+              where machine_key = ${ev.machine_key} and os_family = 'unknown' and status = 'open'`;
+          } else if (openCase?.os_family === 'unknown' && osFamily !== 'unknown') {
+            await sp`
+              update endpoint_credential_cases
+              set os_family = ${osFamily}, updated_at = ${now}
               where id = ${openCase.id}::uuid`;
           }
 
@@ -588,6 +593,7 @@ export const endpointCredsEventsIngest = defineCapability({
           continue;
         }
         inserted += 1;
+        if (osFamily === 'linux') linuxMachines.add(ev.machine_key);
         casesOpened += outcome.opened;
         casesClosedDeleted += outcome.closedDeleted;
       } catch (error) {
