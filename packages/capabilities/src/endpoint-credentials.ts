@@ -159,15 +159,16 @@ interface EventFile {
 
 /**
  * The rows of the case or event table about the file of an event. `osFamily` is the family of the
- * machine, which counts as linux once anything on it was reported as linux. Linux compares the
- * exact path, also with rows stored before the family was known.
+ * event, or linux when it names none and the machine has reported linux. Linux compares the exact
+ * path, also with rows stored before the family was known. A row of another family folds case.
  */
 const sameFile = (db: TransactionSql, file: EventFile, osFamily: EndpointOsFamily) => db`
   machine_key = ${file.machine_key}
   and path_hash in (${file.exact_hash}, ${file.folded_hash})
   and ${
     osFamily === 'linux'
-      ? db`exact_path_hash = ${file.exact_hash}`
+      ? db`case when os_family in ('linux', 'unknown') then exact_path_hash else path_hash end
+             = ${file.exact_hash}`
       : db`path_hash = ${file.folded_hash}`
   }`;
 

@@ -787,6 +787,19 @@ describe('endpoint plaintext credential-file hygiene capabilities', () => {
         ).toMatchObject({ cases_opened: 1 });
       }
 
+      // A machine can report two families, such as a laptop that also runs linux containers.
+      for (const family of ['macos', 'windows']) {
+        const both = `host-both-${family}`;
+        await ingest({ ...at(9, both), os_family: family, event_kind: 'created', path: upper });
+        expect(
+          await ingest(
+            { ...linux, ...at(8, both), event_kind: 'modified', path: lower },
+            { ...at(7, both), os_family: family, event_kind: 'modified', path: upper },
+            { ...at(6, both), event_kind: 'created', path: '/srv/other/.env' }
+          )
+        ).toMatchObject({ inserted: 3, cases_opened: 1 });
+      }
+
       // macOS and an unknown family fold case.
       expect(
         await ingest(
