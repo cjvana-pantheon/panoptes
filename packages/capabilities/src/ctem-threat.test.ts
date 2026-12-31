@@ -3,7 +3,7 @@
 // purple-team tabletop generator, and OWASP LLM/MCP guardrail auditor.
 
 import { randomUUID } from 'node:crypto';
-import { type Sql, withRuntimeTestDb } from '@panoptes/db';
+import { type Sql, type TransactionSql, withRuntimeTestDb, withTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import {
   computeCtemScore,
@@ -334,6 +334,80 @@ describe('CTEM, MITRE ATT&CK, Defensive STRIDE & OWASP LLM/MCP (Real Postgres)',
         );
       }
     }));
+
+  describe('with 2,500 open findings', () => {
+    /** Adds the findings and returns a count of the statements that wrote scores for them. */
+    async function manyFindings(owner: Sql) {
+      const [asset] = await owner<{ id: string }[]>`
+        insert into assets (kind, key, name) values ('repo', 'repo:acme/app', 'acme/app')
+        returning id`;
+      await owner`
+        insert into findings
+          (fingerprint, source, rule_id, asset_id, severity, title, first_seen_at, last_seen_at)
+        select encode(sha256(i::text::bytea), 'hex'), 'scanner', 'opengrep:example', ${asset!.id},
+               (array['critical', 'high', 'low'])[1 + i % 3], 'Example finding', ${NOW}, ${NOW}
+        from generate_series(1, 2500) as x(i)`;
+      await owner.unsafe(`
+        create table score_writes (n int);
+        create function log_score_write() returns trigger language plpgsql security definer as
+          $$ begin insert into public.score_writes values (1); return null; end $$;
+        create trigger log_score_write after insert on ctem_risk_scores
+          for each statement execute function log_score_write();
+        create table score_order (n int generated always as identity, finding_id uuid);
+        create function log_score_order() returns trigger language plpgsql security definer as
+          $$ begin insert into public.score_order (finding_id) values (new.finding_id); return new; end $$;
+        create trigger log_score_order before insert on ctem_risk_scores
+          for each row execute function log_score_order();`);
+      return async (db: Sql | TransactionSql) =>
+        (await db<{ n: number }[]>`select count(*)::int as n from score_writes`)[0]!.n;
+    }
+
+    it('writes the scores in batches', () =>
+      withRuntimeTestDb(async (db, owner) => {
+        const { admin } = await setupActors(owner);
+        const writes = await manyFindings(owner);
+        expect(await call(db, admin, 'ctem.recompute', {})).toMatchObject({ scored: 2500 });
+        expect(await writes(owner)).toBeLessThan(20);
+        // Two recomputes at once cannot block each other if both write in the same order.
+        const written = await owner<{ finding_id: string }[]>`
+          select finding_id from score_order order by n`;
+        const ids = written.map((row) => row.finding_id);
+        expect(ids).toEqual([...ids].sort());
+        const stored = await owner`
+          select f.severity, count(*)::int as findings, count(distinct s.composite_score)::int as scores,
+                 count(s.sla_due_at)::int as due
+          from ctem_risk_scores s join findings f on f.id = s.finding_id
+          where s.composite_score > 0 and s.computed_at = ${NOW}
+          group by f.severity order by f.severity`;
+        expect(stored).toEqual([
+          { severity: 'critical', findings: 833, scores: 1, due: 833 },
+          { severity: 'high', findings: 834, scores: 1, due: 834 },
+          { severity: 'low', findings: 833, scores: 1, due: 833 },
+        ]);
+      }));
+
+    it('stops at the next batch once the caller has gone', () =>
+      withTestDb(async (db) => {
+        const writes = await manyFindings(db);
+        await db.begin(async (tx) => {
+          let checks = 0;
+          const recompute = ctemRecompute.handler(
+            {
+              ...ctxFor(db, SYSTEM),
+              db: tx,
+              track: () => {},
+              assertActive: () => {
+                checks += 1;
+                if (checks === 2) throw new Error('the caller has gone');
+              },
+            },
+            { include_resolved: false }
+          );
+          await expect(recompute).rejects.toThrow('the caller has gone');
+          expect(await writes(tx)).toBe(1);
+        });
+      }));
+  });
 
   it('maps all 39 YAML detection rules onto MITRE ATT&CK v16, detects blind spots, and updates coverage when rules activate', () =>
     withRuntimeTestDb(async (app, owner) => {

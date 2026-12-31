@@ -187,6 +187,7 @@ const CAMPAIGN_FIXTURE: BehavioralCampaignViewClient = {
     { untrusted: true, text: 'user:alex@example.test' },
     { untrusted: true, text: 'user:jordan@example.test <img src=x>' },
   ],
+  actor_count: 2,
   insight_count: 3,
   first_seen_at: '2026-12-28T01:00:00.000Z',
   last_seen_at: '2026-12-28T03:00:00.000Z',
@@ -698,6 +699,22 @@ describe('behavioral intelligence rendered views', () => {
     expect(html).not.toContain('<b>urgent</b>');
     expect(html).toContain('&lt;script&gt;xss()&lt;/script&gt;');
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+  });
+
+  it('counts every member of a large campaign, and says that only the first ones are named', () => {
+    const view = (actor_count: number) =>
+      renderInApp(
+        createElement(BehavioralIntelligenceView, {
+          ...basePanelProps,
+          role: 'admin',
+          campaigns: [{ ...CAMPAIGN_FIXTURE, actor_count }],
+        }),
+        'admin'
+      ).replaceAll('<!-- -->', '');
+    expect(view(12_000)).toContain(`Involved actors (${(12_000).toLocaleString()})`);
+    expect(view(12_000)).toContain('Showing the first 2.');
+    expect(view(2)).toContain('Involved actors (2)');
+    expect(view(2)).not.toContain('Showing the first');
   });
 
   it('hides all mutation buttons for view-only (read) users and hides Analyze window for members', () => {

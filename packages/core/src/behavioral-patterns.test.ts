@@ -10,6 +10,7 @@ import {
   analyzeSubjectBehavior,
   assessBehavioralAnomalyDeterministic,
   behavioralCampaignFromRow,
+  behavioralCampaignSteps,
   behavioralInsightFromRow,
   behavioralProfileFromRow,
   behavioralRecords,
@@ -782,6 +783,98 @@ describe('cross-actor behavioral campaign correlator', () => {
     ]);
     expect(campaigns).toHaveLength(2);
     expect(new Set(campaigns.map((c) => c.campaign_key)).size).toBe(2);
+  });
+
+  it('scores each actor by its own links when a cluster is not fully connected', () => {
+    // alice and bob share a network, bob and carol share a browser on one operator, and alice and
+    // carol share nothing, so only bob has two links.
+    const base = {
+      source: 'northwind-app',
+      subject_kind: 'user' as const,
+      anomaly_score: 80,
+      pattern_class: 'credential_stuffing_spray' as const,
+      first_seen_at: new Date(BASE_TS),
+      last_seen_at: new Date(BASE_TS),
+    };
+    const browser = { asns: [64512], user_agents: ['spray-cli/1.0'] };
+    const [camp] = correlateBehavioralCampaigns([
+      { ...base, subject_id: 'alice', networks: ['198.51.100.0/24'] },
+      { ...base, subject_id: 'bob', networks: ['198.51.100.0/24'], ...browser },
+      { ...base, subject_id: 'carol', ...browser },
+    ]);
+    expect(camp?.per_actor_signal).toEqual({
+      'user:alice': 0.5,
+      'user:bob': 0.58,
+      'user:carol': 0.35,
+    });
+    // Mean link 0.425 * 0.65, plus 0.12 for two more actors, plus 0.12 for the peak score.
+    expect(camp?.confidence).toBeCloseTo(0.5163, 3);
+  });
+
+  describe('with accounts used from thousands of browsers and network operators', () => {
+    const sprayed = (subject_id: string, asns: number, browsers: number) => ({
+      source: 'northwind-app',
+      subject_kind: 'user' as const,
+      subject_id,
+      anomaly_score: 90,
+      pattern_class: 'credential_stuffing_spray' as const,
+      first_seen_at: new Date(BASE_TS),
+      last_seen_at: new Date(BASE_TS),
+      asns: Array.from({ length: asns }, (_, i) => 64512 + i),
+      user_agents: Array.from({ length: browsers }, (_, i) => `spray-cli/${i}`),
+    });
+
+    it('names only the browser and operator that two accounts share', () => {
+      const campaigns = correlateBehavioralCampaigns([
+        sprayed('alice', 4200, 4000),
+        sprayed('bob', 1, 1),
+      ]);
+      expect(campaigns).toHaveLength(1);
+      expect(campaigns[0]?.shared_indicators.asn_user_agents).toEqual(['AS64512|spray-cli/0']);
+    });
+
+    it('lists at most 10,000 of the pairs they share', () => {
+      const [camp] = correlateBehavioralCampaigns([
+        sprayed('alice', 50, 1000),
+        sprayed('bob', 50, 1000),
+      ]);
+      expect(camp?.shared_indicators.asn_user_agents).toHaveLength(10_000);
+    });
+  });
+
+  describe('with thousands of actors on one browser and network operator', () => {
+    const actors = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        source: 'northwind-app',
+        subject_kind: 'user' as const,
+        subject_id: `user-${i}`,
+        anomaly_score: i === 0 ? 60 : 10,
+        pattern_class:
+          i === 0 ? ('credential_stuffing_spray' as const) : ('benign_routine' as const),
+        first_seen_at: new Date(BASE_TS),
+        last_seen_at: new Date(BASE_TS),
+        asns: [64512],
+        user_agents: ['Mozilla/5.0 Chrome/140'],
+      }));
+
+    it('returns one campaign for 6,000 actors', () => {
+      const campaigns = correlateBehavioralCampaigns(actors(6000));
+      expect(campaigns).toHaveLength(1);
+      expect(campaigns[0]?.actor_keys).toHaveLength(6000);
+      expect(campaigns[0]?.per_actor_signal['user:user-5999']).toBe(0.6);
+    });
+
+    it('hands control back after each actor and ends with the same campaigns', () => {
+      const steps = behavioralCampaignSteps(actors(200));
+      let handedBack = 0;
+      let step = steps.next();
+      while (step.done !== true) {
+        handedBack += 1;
+        step = steps.next();
+      }
+      expect(handedBack).toBeGreaterThanOrEqual(200);
+      expect(step.value).toEqual(correlateBehavioralCampaigns(actors(200)));
+    });
   });
 });
 

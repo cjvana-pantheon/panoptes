@@ -227,6 +227,9 @@ interface FindingForCtemRow {
   seen_on: Record<string, unknown> | null;
 }
 
+/** One statement for each finding is a round trip each, which can outlast the caller's deadline. */
+const SCORES_PER_STATEMENT = 1_000;
+
 export const ctemRecompute = defineCapability({
   name: 'ctem.recompute',
   title: 'Recompute CTEM blast-radius risk scores',
@@ -509,6 +512,45 @@ export const ctemRecompute = defineCapability({
     let slaBreachedCount = 0;
     let crownJewelExposedCount = 0;
 
+    let scores: {
+      finding_id: string;
+      composite_score: number;
+      blast_radius_nodes: number;
+      reachable_crown_jewels: number;
+      crown_jewel_weight: number;
+      exposure_multiplier: number;
+      sla_due_at: string;
+      sla_breached: boolean;
+      factors: Record<string, unknown>;
+    }[] = [];
+    const saveScores = async (): Promise<void> => {
+      ctx.assertActive?.();
+      await db`
+        insert into ctem_risk_scores
+          (finding_id, composite_score, blast_radius_nodes, reachable_crown_jewels,
+           crown_jewel_weight, exposure_multiplier, sla_due_at, sla_breached, factors, computed_at)
+        select finding_id, composite_score, blast_radius_nodes, reachable_crown_jewels,
+               crown_jewel_weight, exposure_multiplier, sla_due_at, sla_breached, factors,
+               ${now}::timestamptz
+        from jsonb_to_recordset(${db.json(scores)}::jsonb) as r(
+          finding_id uuid, composite_score numeric, blast_radius_nodes integer,
+          reachable_crown_jewels integer, crown_jewel_weight numeric, exposure_multiplier numeric,
+          sla_due_at timestamptz, sla_breached boolean, factors jsonb)
+        on conflict (finding_id) do update set
+          composite_score = excluded.composite_score,
+          blast_radius_nodes = excluded.blast_radius_nodes,
+          reachable_crown_jewels = excluded.reachable_crown_jewels,
+          crown_jewel_weight = excluded.crown_jewel_weight,
+          exposure_multiplier = excluded.exposure_multiplier,
+          sla_due_at = excluded.sla_due_at,
+          sla_breached = excluded.sla_breached,
+          factors = excluded.factors,
+          computed_at = excluded.computed_at`;
+      scores = [];
+    };
+
+    // In id order, so that two recomputes at once lock the stored scores in the same order.
+    findingRows.sort((a, b) => (a.id < b.id ? -1 : 1));
     for (const finding of findingRows) {
       const evidence = asRecord(finding.evidence);
       const location = asRecord(finding.location);
@@ -601,31 +643,25 @@ export const ctemRecompute = defineCapability({
         resolved: isResolved,
       };
 
-      await db`
-        insert into ctem_risk_scores
-          (finding_id, composite_score, blast_radius_nodes, reachable_crown_jewels,
-           crown_jewel_weight, exposure_multiplier, sla_due_at, sla_breached, factors, computed_at)
-        values
-          (${finding.id}, ${finalScore}, ${scored.blast_radius_nodes},
-           ${scored.reachable_crown_jewels}, ${scored.crown_jewel_weight},
-           ${scored.exposure_multiplier}, ${sla.dueAt}, ${slaBreached},
-           ${db.json(factors)}, ${now})
-        on conflict (finding_id) do update set
-          composite_score = excluded.composite_score,
-          blast_radius_nodes = excluded.blast_radius_nodes,
-          reachable_crown_jewels = excluded.reachable_crown_jewels,
-          crown_jewel_weight = excluded.crown_jewel_weight,
-          exposure_multiplier = excluded.exposure_multiplier,
-          sla_due_at = excluded.sla_due_at,
-          sla_breached = excluded.sla_breached,
-          factors = excluded.factors,
-          computed_at = excluded.computed_at`;
+      scores.push({
+        finding_id: finding.id,
+        composite_score: finalScore,
+        blast_radius_nodes: scored.blast_radius_nodes,
+        reachable_crown_jewels: scored.reachable_crown_jewels,
+        crown_jewel_weight: scored.crown_jewel_weight,
+        exposure_multiplier: scored.exposure_multiplier,
+        sla_due_at: sla.dueAt.toISOString(),
+        sla_breached: slaBreached,
+        factors,
+      });
+      if (scores.length === SCORES_PER_STATEMENT) await saveScores();
 
       if (finalScore >= 80) criticalPriority += 1;
       else if (finalScore >= 60) highPriority += 1;
       if (slaBreached) slaBreachedCount += 1;
       if (!isResolved && scored.reachable_crown_jewels > 0) crownJewelExposedCount += 1;
     }
+    if (scores.length > 0) await saveScores();
 
     return {
       computed_at: now,
