@@ -1,0 +1,7 @@
+# Offline training dependencies for Panoptes Behavioral Intelligence ML pipeline.
+# Runtime inference in @panoptes/core uses zero Python or ML library dependencies.
+# For CUDA GPU training on NVIDIA hardware, install the matching PyTorch CUDA wheel
+# (for example: --index-url https://download.pytorch.org/whl/cu128).
+torch>=2.6.0,<3.0.0
+numpy>=2.0.0,<3.0.0
+scikit-learn>=1.6.0,<2.0.0

@@ -1,0 +1,15 @@
+key: automated_target_enumeration
+version: 1
+title: Automated multi-target enumeration review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Inspect request cadence, User-Agent, and distinct targets accessed to distinguish authorized indexing from scraping or reconnaissance.
+      - Check whether any sensitive or cross-tenant targets returned data during the enumeration burst.
+      - Apply rate-limit controls, verify object-level authorization checks, and revoke abusive credentials if unauthorized.
+  - kind: analysis
+  - kind: due
+    days: 2
+  - kind: notify

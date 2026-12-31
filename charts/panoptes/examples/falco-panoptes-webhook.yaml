@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Panoptes Contributors
+#
+# Panoptes Defensive Falco + Falcosidekick Helm Values Example.
+#
+# Security posture:
+#   - Strictly defensive, read-only runtime alert forwarding.
+#   - Uses the modern CO-RE eBPF Falco driver (no kernel module compilation).
+#   - Forwards Falco JSON alerts over HTTPS (with TLS certificate verification
+#     enabled) or cluster-internal Service to Panoptes POST /v1/edr/ingest.
+#   - Supplies the least-privilege Panoptes collector Bearer token exclusively
+#     from a pre-created Kubernetes Secret (never inline credentials in values).
+#
+# Prerequisites:
+#   1. Provision a least-privilege Panoptes collector token with scope "run"
+#      pinned to collector namespace "falco-k8s".
+#   2. Create the Kubernetes Secret in the Falco namespace before installing:
+#        kubectl create secret generic panoptes-edr-token \
+#          --namespace falco \
+#          --from-literal=token='<REPLACE_WITH_EDR_COLLECTOR_TOKEN>'
+#   3. Install or upgrade the Falco Helm chart with this values file:
+#        helm upgrade --install falco falcosecurity/falco \
+#          --namespace falco --create-namespace \
+#          -f charts/panoptes/examples/falco-panoptes-webhook.yaml
+#   4. When Panoptes NetworkPolicy is enabled and Falcosidekick runs in another
+#      namespace, permit ingress from the "falco" namespace using
+#      networkPolicy.mcpClientNamespaceSelector (for separated bearer listeners)
+#      or networkPolicy.ingressFrom (for single-listener deployments).
+
+driver:
+  kind: modern_ebpf
+
+falco:
+  json_output: true
+  json_include_output_property: true
+  json_include_tags_property: true
+  priority: notice
+
+falcosidekick:
+  enabled: true
+  replicaCount: 2
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1234
+    runAsGroup: 1234
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    privileged: false
+    capabilities:
+      drop:
+        - ALL
+  config:
+    webhook:
+      # Forward JSON alerts to Panoptes POST /v1/edr/ingest?producer=falco.
+      # Option A (HTTPS with strict TLS verification, recommended across clusters):
+      address: 'https://panoptes.example.com/v1/edr/ingest?producer=falco&sensor_key=falco-k8s'
+      # Option B (in-cluster Panoptes separated bearer/MCP Service):
+      # address: 'http://panoptes-mcp.panoptes.svc.cluster.local:58081/v1/edr/ingest?producer=falco&sensor_key=falco-k8s'
+      # Option C (in-cluster Panoptes API Service on single-listener clusters):
+      # address: 'http://panoptes.panoptes.svc.cluster.local:80/v1/edr/ingest?producer=falco&sensor_key=falco-k8s'
+      method: 'POST'
+      minimumpriority: 'notice'
+      checkcert: true
+  # Inject the Panoptes EDR collector bearer token exclusively from a Kubernetes Secret.
+  extraEnv:
+    - name: PANOPTES_EDR_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: panoptes-edr-token
+          key: token
+    - name: WEBHOOK_CUSTOMHEADERS
+      value: 'Authorization:Bearer $(PANOPTES_EDR_TOKEN)'

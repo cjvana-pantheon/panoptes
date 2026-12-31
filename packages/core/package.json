@@ -33,7 +33,14 @@
     "./vex-import": "./src/vex-import.ts",
     "./chokepoints": "./src/chokepoints.ts",
     "./ci-gate-policy": "./src/ci-gate-policy.ts",
-    "./arch-diff": "./src/arch-diff.ts"
+    "./arch-diff": "./src/arch-diff.ts",
+    "./behavioral-ml": "./src/behavioral-ml.ts",
+    "./behavioral-patterns": "./src/behavioral-patterns.ts",
+    "./waf-mitigations": "./src/waf-mitigations.ts",
+    "./remediation-followups": "./src/remediation-followups.ts",
+    "./edr": "./src/edr.ts",
+    "./siem": "./src/siem.ts",
+    "./detection-replay": "./src/detection-replay.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

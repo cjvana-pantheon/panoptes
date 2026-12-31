@@ -92,8 +92,8 @@ as_runner node --input-type=module -e 'import {chromium} from "@playwright/test"
 stage images
 docker pull "$NODE_IMAGE"
 docker pull "$POSTGRES_IMAGE"
-docker tag "$POSTGRES_IMAGE" postgres:17
-docker tag "$NODE_IMAGE" node:24-bookworm-slim
+docker tag "$POSTGRES_IMAGE" postgres:19
+docker tag "$NODE_IMAGE" node:26-bookworm-slim
 as_runner docker compose version
 as_runner docker buildx version
 # The warm Docker target contains only manifests and dependencies.

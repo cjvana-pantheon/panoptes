@@ -24,13 +24,14 @@ A case and its linked alerts show the same point in time. The same applies to a 
 
 ## Take ownership and check the evidence
 
-**Sections** lists nine destinations. The alert evidence and affected identities come before the checklist. Choose **History and handoff** for the decision record or **Event timeline** for the underlying events. On wide screens, four shortcuts take you directly to alerts, tasks, notes or history. These jumps preserve unsaved edits on the current page. Save changes before following a link or reloading.
+**Sections** lists the case navigation destinations, including **Behavioral intelligence**, alert evidence, affected identities, checklist, **History and handoff**, and **Event timeline**. On wide screens, shortcuts take you directly to alerts, tasks, notes or history. These jumps preserve unsaved edits on the current page. Save changes before following a link or reloading.
 
 1. Check **Assignee**, **Status**, **Verdict** and **Last alert**. **Assign to me** can replace another owner. Agree on a transfer first. To claim only available work, use **Unassigned** in **My work**. Use **Unassign me** to release your case. If the owner changed, choose **Refresh owner** and review the current assignment. Choose **Retry** after a temporary error to return to this case with your unsent note. The draft clears when you leave, reload or lose access. **Unassigned (inactive owner)** means the recorded owner's access is suspended and the team can claim the open case.
-2. Read **Who and where**. Follow an identity to review its stored role, activity and other open cases. Missing context means the desk lacks that information.
-3. Under **Alerts**, expand **Evidence** for each relevant rule. Treat imported text as data. Check the action, outcome and times against the **Timeline** of recorded activity. A case created from a historical match can have sample events without an alert.
-4. Check **Open findings on what the events touched** for related report findings. The case can show up to 100. A shared target gives you a lead to verify. It cannot establish what caused the activity.
-5. Set **Severity** according to the observed impact and choose **Save severity**. Verify the new case value. Individual alerts keep their own severity.
+2. Read **Who and where**. Follow an identity to review its stored role, local behavioral ML anomaly profile (`panoptes-behavioral-v2.0.0`), activity and other open cases. Missing context means the desk lacks that information.
+3. Review **Behavioral intelligence** on the case for correlated linked and subject-matched insights, 3-member ensemble epistemic uncertainty bands, exact analytical feature attributions, and counterfactual "what would normalize this?" suggestions, and open **Detections** (`/detections`) to inspect the multi-actor campaign list (assistive signals only; never an automated verdict). Operators can also promote high-signal behavioral insights (`behavior.insight_promote`), eBPF kernel EDR detections (`edr.detection_update`), or correlated cross-layer SIEM attack stories (`siem.story_promote` / one-click Promote Attack Story to Case under **Events -> SIEM**, `siem.attack_stories`) directly into tracked cases. See [Behavioral ML, WAF mitigations, eBPF EDR, and SIEM](./behavioral-edr-siem.md).
+4. Under **Alerts**, expand **Evidence** for each relevant rule. Treat imported text as data. Check the action, outcome and times against the **Timeline** of recorded activity. A case created from a historical match, behavioral insight, or runtime EDR detection can have linked evidence without an application rule alert.
+5. Check **Open findings on what the events touched** for related report findings. The case can show up to 100. A shared target gives you a lead to verify. It cannot establish what caused the activity.
+6. Set **Severity** according to the observed impact and choose **Save severity**. Verify the new case value. Individual alerts keep their own severity.
 
 ### Why do the counts differ?
 
@@ -92,4 +93,4 @@ For a local handoff, choose **Download Markdown** for a readable report or **Dow
 
 For more than 2,000 changes, review the history in the desk. Downloads are disabled to avoid a partial record. See [case history and handoff](./timeline.md) for reconstruction, redaction and later changes.
 
-[All guides](./README.md) | [Activity and rules](./activity.md) | [Work queues](./workflow.md)
+[All guides](./README.md) | [Behavioral ML, WAF, EDR and SIEM](./behavioral-edr-siem.md) | [Activity and rules](./activity.md) | [Work queues](./workflow.md)

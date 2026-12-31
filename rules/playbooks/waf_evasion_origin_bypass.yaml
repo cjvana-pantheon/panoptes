@@ -1,0 +1,15 @@
+key: waf_evasion_origin_bypass
+version: 1
+title: WAF evasion and origin bypass review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Inspect WAF block logs and subsequent origin access from the source network to confirm whether traffic bypassed edge controls directly to origin IPs.
+      - Verify origin security groups, mTLS, or authenticated origin pulls restrict direct internet access and check for temporary WAF mitigation drift.
+      - Review accessed records for unauthorized exposure and track permanent root-cause route and origin-locking fixes before retiring temporary edge rules.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

@@ -1,0 +1,77 @@
+key: 'persistence_key_after_role_change'
+title: 'Persistence credential or cron created after role change'
+description: 'One identity changed roles or IAM policies and then created an API key or altered a scheduled cron job within 30 minutes.'
+severity: 'high'
+events:
+  {
+    'actions':
+      ['role_change', 'iam_policy_changed', 'k8s_rbac_changed', 'key_created', 'cron_job_changed'],
+    'where': [{ 'field': 'outcome', 'equals': 'success' }],
+  }
+match:
+  {
+    'sequence':
+      {
+        'by': 'identity',
+        'window': '30m',
+        'steps':
+          [
+            {
+              'name': 'privilege_grant',
+              'actions': ['role_change', 'iam_policy_changed', 'k8s_rbac_changed'],
+            },
+            { 'name': 'persistence_install', 'actions': ['key_created', 'cron_job_changed'] },
+          ],
+      },
+  }
+alert:
+  {
+    'title': 'Persistence credential or cron created after role change ({count} records)',
+    'subject': ['identity'],
+    'severity_for_team_admins': 'critical',
+  }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'iam_policy_changed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-admin' },
+            'target': { 'kind': 'iam_role', 'id': 'northwind-deploy' },
+          },
+          {
+            'at': '6m',
+            'action': 'key_created',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-admin' },
+            'target': { 'kind': 'api_key', 'id': 'service-token-9' },
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'iam_policy_changed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-admin' },
+            'target': { 'kind': 'iam_role', 'id': 'northwind-deploy' },
+          },
+          {
+            'at': '2h',
+            'action': 'key_created',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-admin' },
+            'target': { 'kind': 'api_key', 'id': 'service-token-9' },
+          },
+        ],
+    },
+  ]

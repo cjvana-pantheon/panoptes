@@ -1,0 +1,80 @@
+key: 'api_key_multi_network_abuse'
+title: 'API key used across multiple networks and countries'
+description: 'One API key authenticated or accessed resources from at least three distinct networks and two distinct countries within 15 minutes.'
+severity: 'high'
+events:
+  {
+    'actions': ['key_used', 'read', 'bulk_read', 'export'],
+    'where': [{ 'field': 'actor_kind', 'equals': 'api_key' }],
+  }
+match:
+  {
+    'threshold':
+      {
+        'window': '15m',
+        'group_by': ['identity'],
+        'distinct': [{ 'field': 'network', 'count': 3 }, { 'field': 'country', 'count': 2 }],
+      },
+  }
+alert:
+  {
+    'title': 'API key used across multiple networks and countries ({count} records)',
+    'subject': ['identity'],
+  }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'key_used',
+            'outcome': 'success',
+            'actor': { 'kind': 'api_key', 'id': 'northwind-svc-key' },
+            'ip': '192.0.2.10',
+            'country': 'US',
+          },
+          {
+            'at': '2m',
+            'action': 'read',
+            'outcome': 'success',
+            'actor': { 'kind': 'api_key', 'id': 'northwind-svc-key' },
+            'ip': '198.51.100.20',
+            'country': 'DE',
+          },
+          {
+            'at': '4m',
+            'action': 'export',
+            'outcome': 'success',
+            'actor': { 'kind': 'api_key', 'id': 'northwind-svc-key' },
+            'ip': '203.0.113.30',
+            'country': 'GB',
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'key_used',
+            'outcome': 'success',
+            'actor': { 'kind': 'api_key', 'id': 'northwind-svc-key' },
+            'ip': '192.0.2.10',
+            'country': 'US',
+          },
+          {
+            'at': '2m',
+            'action': 'read',
+            'outcome': 'success',
+            'actor': { 'kind': 'api_key', 'id': 'northwind-svc-key' },
+            'ip': '192.0.2.11',
+            'country': 'US',
+          },
+        ],
+    },
+  ]

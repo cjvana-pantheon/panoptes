@@ -1,4 +1,4 @@
--- 0088_endpoint_credential_hygiene.sql
+-- 0095_endpoint_credential_hygiene.sql
 -- Endpoint plaintext credential-file hygiene policies, per-host remediation cases,
 -- and append-only metadata file events (zero file contents or secret material stored).
 -- Least privilege: zero DELETE/TRUNCATE for panoptes_app; zero grants for panoptes_scanner.

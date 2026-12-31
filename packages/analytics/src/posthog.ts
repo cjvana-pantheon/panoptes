@@ -11,7 +11,13 @@ const perMinute = 240;
 const httpBatchSize = 32;
 const httpBatchMs = 25;
 type Properties = Record<string, string>;
-const jobs = z.enum(['detections.evaluate', 'detections.rerun', 'hunts.run', 'baselines.refresh']);
+const jobs = z.enum([
+  'detections.evaluate',
+  'detections.rerun',
+  'hunts.run',
+  'baselines.refresh',
+  'behavior.analyze',
+]);
 const outcomes = z.enum(['completed', 'failed', 'interrupted']);
 type Environment = Readonly<Record<string, string | undefined>>;
 export type RequestSample = { operation: string; status: number; durationMs: number };

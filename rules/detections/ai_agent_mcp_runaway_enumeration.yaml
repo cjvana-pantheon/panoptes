@@ -1,0 +1,119 @@
+key: 'ai_agent_mcp_runaway_enumeration'
+title: 'AI agent or MCP API key runaway enumeration'
+description: 'One API key identity swept at least ten distinct targets with high target entropy (>= 0.75) within 10 minutes, indicating runaway AI agent or MCP tool enumeration.'
+severity: 'high'
+events:
+  {
+    'actions': ['key_used', 'read', 'bulk_read', 'export'],
+    'where':
+      [{ 'field': 'actor_kind', 'equals': 'api_key' }, { 'field': 'target_id', 'exists': true }],
+  }
+match:
+  {
+    'anomaly':
+      {
+        'window': '10m',
+        'by': 'identity',
+        'min_events': 10,
+        'spray_entropy': { 'field': 'target_id', 'min_distinct': 10, 'min_entropy': 0.75 },
+        'needs_history': false,
+      },
+  }
+alert:
+  {
+    'title': 'AI agent or MCP API key runaway enumeration ({count} records)',
+    'subject': ['identity'],
+  }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-resource-01' },
+          },
+          {
+            'at': '15s',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-resource-02' },
+          },
+          {
+            'at': '30s',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-resource-03' },
+          },
+          {
+            'at': '45s',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-resource-04' },
+          },
+          {
+            'at': '60s',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-resource-05' },
+          },
+          {
+            'at': '75s',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-resource-06' },
+          },
+          {
+            'at': '90s',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-resource-07' },
+          },
+          {
+            'at': '105s',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-resource-08' },
+          },
+          {
+            'at': '120s',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-resource-09' },
+          },
+          {
+            'at': '135s',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-resource-10' },
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-health-01' },
+            'repeat': 6,
+            'every': '15s',
+          },
+          {
+            'at': '2m',
+            'action': 'key_used',
+            'actor': { 'kind': 'api_key', 'id': 'mcp-agent-key-01' },
+            'target': { 'kind': 'mcp_server', 'id': 'mcp-health-02' },
+            'repeat': 6,
+            'every': '15s',
+          },
+        ],
+    },
+  ]

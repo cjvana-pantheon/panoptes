@@ -1,0 +1,82 @@
+key: 'impossible_travel_session_jump'
+title: 'Rapid multi-country session jump'
+description: 'One identity performed successful sign-ins or sensitive actions from at least three distinct countries within 30 minutes.'
+severity: 'high'
+events:
+  {
+    'actions':
+      ['sign_in', 'session_refreshed', 'key_used', 'export', 'role_change', 'admin_action'],
+    'where': [{ 'field': 'outcome', 'equals': 'success' }],
+  }
+match:
+  {
+    'threshold':
+      {
+        'window': '30m',
+        'group_by': ['identity'],
+        'distinct': [{ 'field': 'country', 'count': 3 }],
+      },
+  }
+alert:
+  {
+    'title': 'Rapid multi-country session jump ({count} records)',
+    'subject': ['identity'],
+    'severity_for_team_admins': 'critical',
+  }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'sign_in',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'northwind-ops' },
+            'country': 'US',
+            'ip': '192.0.2.10',
+          },
+          {
+            'at': '8m',
+            'action': 'session_refreshed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'northwind-ops' },
+            'country': 'DE',
+            'ip': '198.51.100.22',
+          },
+          {
+            'at': '16m',
+            'action': 'export',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'northwind-ops' },
+            'country': 'JP',
+            'ip': '203.0.113.33',
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'sign_in',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'northwind-ops' },
+            'country': 'US',
+            'ip': '192.0.2.10',
+          },
+          {
+            'at': '10m',
+            'action': 'session_refreshed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'northwind-ops' },
+            'country': 'CA',
+            'ip': '198.51.100.22',
+          },
+        ],
+    },
+  ]

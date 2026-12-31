@@ -1,4 +1,4 @@
--- 0087_forensic_holds_and_preservation.sql
+-- 0094_forensic_holds_and_preservation.sql
 -- Forensic evidence preservation deadlines, active cloud-resource maintenance holds,
 -- and dependency-ordered credential containment plans tied to incident cases.
 -- Least privilege: zero DELETE/TRUNCATE for panoptes_app; zero grants for panoptes_scanner.
