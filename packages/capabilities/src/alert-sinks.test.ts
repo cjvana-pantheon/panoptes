@@ -53,6 +53,30 @@ describe('alert-sinks capability metadata and MCP boundary', () => {
 });
 
 describe('alert-sinks encrypted CRUD, test queueing, and deliveries pagination', () => {
+  it.each([
+    ['jira', { site_url: 'https://acme-cloud.atlassian.net', project_key: 'SEC' }],
+    ['linear', { team_id: 'team-sec' }],
+  ])('keeps reminders out of %s, where each would open a ticket', (kind, target_config) =>
+    withRuntimeTestDb(async (db) => {
+      const admin: Actor = {
+        kind: 'account',
+        id: await insertAccount(db, { role: 'admin' }),
+        scopes: ['admin', 'read'],
+      };
+      const save = (topics?: string[]) =>
+        invokeWith(alertSinksCapabilities, ctxFor(db, admin), 'sinks.upsert', {
+          kind,
+          name: 'Northwind Ledger',
+          target_config,
+          ...(topics ? { topics } : {}),
+        });
+      expect(await save()).toMatchObject({
+        sink: { topics: ['finding', 'alert', 'case_opened', 'overdue'] },
+      });
+      await expectCode(save(['unanswered']), 'invalid_input');
+    })
+  );
+
   it('enforces admin-only mutations, encrypts secrets via AES-256-GCM, and never leaks plaintext', () =>
     withRuntimeTestDb(async (db) => {
       const adminId = await insertAccount(db, { role: 'admin' });

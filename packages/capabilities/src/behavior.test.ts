@@ -1157,6 +1157,43 @@ describe('behavioral intelligence capabilities', () => {
       expect(byKey.get('user:alice-idp')?.siem_ioc_hit_ratio).toBe(1);
     }));
 
+  it('counts a Kubernetes audit event as an admin action for what it did, not for where it came from', () =>
+    withRuntimeTestDb(async (db) => {
+      const now = new Date('2026-12-20T21:00:00Z');
+      const at = new Date(now.getTime() - 5 * 60_000);
+      const actions = { 'pod-reader': 'get:pods', 'secret-reader': 'get:secrets' };
+      let seq = 0;
+      for (const [actor, action] of Object.entries(actions)) {
+        for (let i = 0; i < 3; i += 1) {
+          seq += 1;
+          await db`
+            insert into events (source, actor_kind, actor_id, at, action, outcome, ip, country, user_agent, ingest_key)
+            values ('northwind-k8s', 'user', ${actor}, ${at}, 'read', 'success',
+                    '192.0.2.61', 'US', 'NorthwindClient/1.0', ${`k8s-actor-${seq}`})`;
+        }
+        await db`
+          insert into public.siem_events (
+            observed_at, source_type, source_name, category, action, outcome, severity, actor, raw_digest
+          )
+          values (${at}, 'k8s_audit', 'gke_audit', 'k8s_audit', ${action}, 'success', 'info',
+                  ${`user:${actor}`}, ${String(seq).padStart(64, 'c')})`;
+      }
+
+      await runBehavioralAnalysis(
+        { db, now: () => now },
+        { window: '24h', source: 'northwind-k8s' }
+      );
+
+      const rows = await db<{ subject_id: string; ratio: number }[]>`
+        select subject_id, (feature_vector->>'siem_k8s_or_cloud_admin_ratio')::float8 as ratio
+        from behavioral_profiles
+        where source = 'northwind-k8s' and window_name = '24h' order by subject_id`;
+      expect([...rows]).toEqual([
+        { subject_id: 'pod-reader', ratio: 0 },
+        { subject_id: 'secret-reader', ratio: 1 },
+      ]);
+    }));
+
   it('computes uncapped peer rates on 30d and 90d windows so identical-volume peers get peer_velocity_ratio 1.0', () =>
     withRuntimeTestDb(async (db) => {
       const now = new Date('2026-12-20T22:00:00Z');

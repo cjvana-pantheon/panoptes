@@ -1453,6 +1453,13 @@ function parseCloudAuditObject(
   // 2. GCP Cloud Audit
   if (isRecord(obj.protoPayload)) {
     const pp = obj.protoPayload;
+    const k8sEvent = gkeAuditAsK8sEvent(obj, pp);
+    if (k8sEvent) {
+      return parseK8sAuditObject(k8sEvent, rawLine, {
+        ...options,
+        defaultSourceName: options.defaultSourceName ?? 'gke_audit',
+      });
+    }
     const observedAt = parseTimestampIso(obj.timestamp) ?? options.defaultTimestamp;
     if (!observedAt) return { ok: false, reason: 'GCP Audit event missing timestamp.' };
     const methodName = cleanText(pp.methodName, 120) ?? 'gcp_audit_event';
@@ -1939,6 +1946,77 @@ function parseWafHttpObject(
   };
 }
 
+const K8S_API_VERSION_PATTERN = /^v[0-9]{1,3}(?:(?:alpha|beta)[0-9]{1,3})?$/;
+/** From the mapping in google/rpc/code.proto. */
+const HTTP_STATUS_BY_RPC_CODE: ReadonlyMap<number, number> = new Map([
+  [0, 200],
+  [1, 499],
+  [3, 400],
+  [4, 504],
+  [5, 404],
+  [6, 409],
+  [7, 403],
+  [8, 429],
+  [9, 400],
+  [10, 409],
+  [11, 400],
+  [12, 501],
+  [14, 503],
+  [16, 401],
+]);
+
+/**
+ * GKE writes each API server event as a Cloud Audit entry with no `verb` or `objectRef`: the method
+ * is `io.k8s.core.v1.pods.exec.create` and the path `core/v1/namespaces/demo/pods/web/exec`.
+ * Returns null when the two disagree, because a wrong name would turn a named read into a list.
+ */
+function gkeAuditAsK8sEvent(
+  obj: Record<string, unknown>,
+  payload: Record<string, unknown>
+): Record<string, unknown> | null {
+  if (payload.serviceName !== 'k8s.io') return null;
+  if (typeof payload.methodName !== 'string' || typeof payload.resourceName !== 'string') {
+    return null;
+  }
+  const method = payload.methodName.split('.');
+  const version = method.findIndex((part) => K8S_API_VERSION_PATTERN.test(part));
+  const resource = method[version + 1];
+  if (version < 0 || !resource || method.length < version + 3) return null;
+  const subresource = method.slice(version + 2, -1).join('/') || undefined;
+
+  let path = payload.resourceName.split('/').slice(2);
+  let namespace: string | undefined;
+  if (resource !== 'namespaces' && path[0] === 'namespaces') {
+    namespace = path[1];
+    path = path.slice(2);
+  }
+  if (path[0] !== resource || (subresource === undefined && path.length > 2)) return null;
+
+  const auth = isRecord(payload.authenticationInfo) ? payload.authenticationInfo : {};
+  const request = isRecord(payload.requestMetadata) ? payload.requestMetadata : {};
+  const labels = isRecord(obj.resource) && isRecord(obj.resource.labels) ? obj.resource.labels : {};
+  const rpcCode =
+    isRecord(payload.status) && typeof payload.status.code === 'number' ? payload.status.code : 0;
+  return {
+    requestReceivedTimestamp: obj.timestamp,
+    auditID: isRecord(obj.operation) ? obj.operation.id : undefined,
+    verb: method.at(-1),
+    host: labels.cluster_name,
+    user: { username: cleanText(auth.principalEmail, 300) ?? auth.principalSubject },
+    impersonatedUser: { username: auth.authoritySelector },
+    sourceIPs: [request.callerIp],
+    userAgent: request.callerSuppliedUserAgent,
+    objectRef: {
+      namespace,
+      resource,
+      subresource,
+      name: path[1],
+    },
+    responseStatus: { code: HTTP_STATUS_BY_RPC_CODE.get(rpcCode) ?? 500 },
+    requestObject: payload.request,
+  };
+}
+
 function parseK8sAuditObject(
   obj: Record<string, unknown>,
   rawLine: string,
@@ -1962,7 +2040,10 @@ function parseK8sAuditObject(
 
   const userObj = isRecord(obj.user) ? obj.user : undefined;
   const impUser = isRecord(obj.impersonatedUser) ? obj.impersonatedUser : undefined;
-  const actor = cleanText(impUser?.username, 300) ?? cleanText(userObj?.username, 300);
+  const username = cleanText(userObj?.username, 300);
+  const impersonated = cleanText(impUser?.username, 300);
+  const actor = impersonated ?? username;
+  const impersonator = impersonated === undefined ? undefined : (username ?? 'unknown');
 
   const sourceIps = Array.isArray(obj.sourceIPs) ? obj.sourceIPs : [];
   const srcIp = normalizeIpAddress(cleanText(sourceIps[0], 64) ?? '') ?? undefined;
@@ -1987,8 +2068,13 @@ function parseK8sAuditObject(
     severity = ns === 'prod' || ns === 'production' || ns === 'kube-system' ? 'high' : 'medium';
     mitre.push('T1609');
   }
-  if (resource === 'secrets' && (verb === 'get' || verb === 'list')) {
+  if (impersonator !== undefined) tags.push('k8s_impersonated');
+  if (resource === 'secrets' && (verb === 'get' || verb === 'list' || verb === 'watch')) {
     tags.push('k8s_secret_read');
+    // Without a namespace, a name filter still returns that secret from every namespace.
+    if (verb !== 'get' && (objName === undefined || ns === undefined)) {
+      tags.push('k8s_secret_list');
+    }
     if (SEVERITY_RANK[severity] < SEVERITY_RANK.medium) severity = 'medium';
     mitre.push('T1552.007');
   }
@@ -2025,6 +2111,7 @@ function parseK8sAuditObject(
   };
   if (ns) attrs.k8s_namespace = ns;
   if (objName) attrs.k8s_object_name = objName;
+  if (impersonator !== undefined) attrs.k8s_impersonator = impersonator;
   if (cleanText(obj.auditID, 128)) attrs.audit_id = cleanText(obj.auditID, 128);
   const sourceName = options.defaultSourceName ?? 'k8s_apiserver';
 
@@ -2046,7 +2133,8 @@ function parseK8sAuditObject(
       http_status: httpStatus,
       user_agent: cleanText(obj.userAgent, 512),
       message: cleanSecretScrubbed(
-        `k8s ${action} ${target ?? ''} by ${actor ?? 'unknown'} (${httpStatus ?? 0})`,
+        `k8s ${action} ${target ?? ''} by ${actor ?? 'unknown'}` +
+          `${impersonator === undefined ? '' : ` impersonated by ${impersonator}`} (${httpStatus ?? 0})`,
         2000
       ),
       tags: uniqueBounded(tags, SIEM_MAX_TAGS, 64),
@@ -2979,7 +3067,9 @@ export function parseSiemLine(
     case 'waf_http':
       return parseWafHttpObject(parsed, trimmed, options);
     case 'k8s_audit':
-      return parseK8sAuditObject(parsed, trimmed, options);
+      return typeof parsed.verb !== 'string' && isRecord(parsed.protoPayload)
+        ? parseCloudAuditObject(parsed, trimmed, options)
+        : parseK8sAuditObject(parsed, trimmed, options);
   }
 }
 
@@ -3269,16 +3359,21 @@ const siemPredicateBlockSchema = z.strictObject({
   any_of: z.array(z.array(siemConditionSchema).min(1).max(12)).max(12).optional(),
 });
 
+/** An event is ignored when every condition in one of these groups matches. */
+const siemExceptSchema = z.array(z.array(siemConditionSchema).min(1).max(12)).max(100).optional();
+
 export const siemRuleDefinitionSchema = z.discriminatedUnion('mode', [
   z.strictObject({
     mode: z.literal('single'),
     where: z.array(siemConditionSchema).min(1).max(24),
     any_of: z.array(z.array(siemConditionSchema).min(1).max(12)).max(12).optional(),
+    except: siemExceptSchema,
   }),
   z.strictObject({
     mode: z.literal('threshold'),
     where: z.array(siemConditionSchema).min(1).max(24),
     any_of: z.array(z.array(siemConditionSchema).min(1).max(12)).max(12).optional(),
+    except: siemExceptSchema,
     group_by: z.array(siemRuleFieldSchema).min(1).max(3),
     window_seconds: z.int().min(1).max(86_400),
     threshold: z.int().min(1).max(100_000),
@@ -3481,18 +3576,20 @@ function compileCondition(cond: SiemRuleCondition): CompiledPredicate {
 
 function compilePredicateBlock(
   where: readonly SiemRuleCondition[],
-  anyOf?: readonly (readonly SiemRuleCondition[])[]
+  anyOf?: readonly (readonly SiemRuleCondition[])[],
+  except?: readonly (readonly SiemRuleCondition[])[]
 ): CompiledPredicate {
   const andPreds = where.map(compileCondition);
-  const orGroups = anyOf?.map((group) => group.map(compileCondition));
+  const orGroups = anyOf?.map((group) => group.map(compileCondition)) ?? [];
+  const exceptGroups = except?.map((group) => group.map(compileCondition)) ?? [];
   return (event) => {
     for (const p of andPreds) {
       if (!p(event)) return false;
     }
-    if (orGroups && orGroups.length > 0) {
-      return orGroups.some((group) => group.every((p) => p(event)));
+    if (orGroups.length > 0 && !orGroups.some((group) => group.every((p) => p(event)))) {
+      return false;
     }
-    return true;
+    return !exceptGroups.some((group) => group.every((p) => p(event)));
   };
 }
 
@@ -3502,7 +3599,11 @@ export function compileSiemRule(input: SiemCorrelationRuleInput): CompiledSiemRu
   if (rule.definition.mode === 'single' || rule.definition.mode === 'threshold') {
     return {
       rule,
-      matchSingle: compilePredicateBlock(rule.definition.where, rule.definition.any_of),
+      matchSingle: compilePredicateBlock(
+        rule.definition.where,
+        rule.definition.any_of,
+        rule.definition.except
+      ),
     };
   }
   return {
@@ -3876,8 +3977,23 @@ export function evaluateSiemRules(
 }
 
 // ---------------------------------------------------------------------------
-// 5. 20 Built-in High-Volume SIEM Correlation Rules
+// 5. Built-in High-Volume SIEM Correlation Rules
 // ---------------------------------------------------------------------------
+
+/**
+ * One `except` group for an expected account. With a program, the same account still matches when
+ * another program uses it. `*` at the end of the account matches a prefix. Letter case counts,
+ * because Kubernetes treats `Reports` and `reports` as two accounts.
+ */
+export function siemAccountExclusion(account: string, program?: string): SiemRuleCondition[] {
+  return [
+    account.endsWith('*')
+      ? { field: 'actor', prefix: account.slice(0, -1), case_insensitive: false }
+      : { field: 'actor', equals: account, case_insensitive: false },
+    ...(program ? [{ field: 'user_agent', prefix: program }] : []),
+    { field: 'tags', equals: 'k8s_impersonated', negate: true },
+  ];
+}
 
 export const BUILTIN_SIEM_RULES: readonly SiemCorrelationRule[] = [
   {
@@ -4008,7 +4124,8 @@ export const BUILTIN_SIEM_RULES: readonly SiemCorrelationRule[] = [
     rule_key: 'siem:k8s_bulk_secret_enumeration',
     title: 'Bulk Kubernetes secret enumeration by single principal',
     description:
-      'Detects a principal reading 5 or more distinct Kubernetes secrets within 5 minutes.',
+      'Detects a principal reading 5 or more distinct Kubernetes secrets within 5 minutes. ' +
+      'Kubelets are left out, because each node reads the secrets of its own pods.',
     severity: 'high',
     enabled: true,
     builtin: true,
@@ -4019,11 +4136,65 @@ export const BUILTIN_SIEM_RULES: readonly SiemCorrelationRule[] = [
         { field: 'source_type', equals: 'k8s_audit' },
         { field: 'tags', equals: 'k8s_secret_read' },
       ],
+      except: [siemAccountExclusion('system:node:*', 'kubelet/')],
       group_by: ['actor'],
       window_seconds: 300,
       threshold: 5,
       distinct_field: 'target',
       distinct_threshold: 5,
+    },
+  },
+  {
+    rule_key: 'siem:k8s_secret_list_read',
+    title: 'Many Kubernetes secrets read in one request',
+    description:
+      'Detects one successful list or watch that covers every secret in a namespace, or more than one namespace. ' +
+      'Control plane programs that do this all the time are left out.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1552.007'],
+    definition: {
+      mode: 'single',
+      where: [
+        { field: 'source_type', equals: 'k8s_audit' },
+        { field: 'tags', equals: 'k8s_secret_list' },
+        { field: 'outcome', equals: 'success' },
+      ],
+      except: [
+        siemAccountExclusion('system:apiserver', 'kube-apiserver/'),
+        siemAccountExclusion('system:addon-manager', 'addon-manager/'),
+        siemAccountExclusion('system:kubestore-collector', 'kubestore_collector/'),
+        ...[
+          'system:kube-controller-manager',
+          'system:serviceaccount:kube-system:bootstrap-signer',
+          'system:serviceaccount:kube-system:generic-garbage-collector',
+          'system:serviceaccount:kube-system:namespace-controller',
+          'system:serviceaccount:kube-system:resourcequota-controller',
+          'system:serviceaccount:kube-system:token-cleaner',
+        ].map((account) => siemAccountExclusion(account, 'kube-controller-manager/')),
+      ],
+    },
+  },
+  {
+    rule_key: 'siem:k8s_secret_list_denied_burst',
+    title: 'Repeated refused attempts to list Kubernetes secrets',
+    description:
+      'Detects one address refused 10 or more times within 5 minutes when listing or watching many secrets.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1552.007'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'source_type', equals: 'k8s_audit' },
+        { field: 'tags', equals: 'k8s_secret_list' },
+        { field: 'outcome', equals: 'denied' },
+      ],
+      group_by: ['src_ip'],
+      window_seconds: 300,
+      threshold: 10,
     },
   },
   {

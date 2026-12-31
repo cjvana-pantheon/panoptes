@@ -9,7 +9,11 @@ describe('DetectionsScreen subject helpers', () => {
     });
     expect(ruleSubjectsOf(doc)).toEqual(['target']);
     expect(formatRuleSubjects(['target'])).toBe('Target (target_kind:target_id)');
+    expect(formatRuleSubjects(['user_agent'])).toBe('User-Agent');
     expect(formatRuleSubjects(['identity', 'network'])).toBe('Identity, Network');
+    expect(ruleSubjectsOf(JSON.stringify({ alert: { subject: ['user_agent'] } }))).toEqual([
+      'user_agent',
+    ]);
   });
 
   it('returns an empty list for malformed JSON or unknown subjects', () => {

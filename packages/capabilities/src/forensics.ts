@@ -101,7 +101,8 @@ export const casesPreservationUpsert = defineCapability({
     'database backups) with its retention expiry deadline, archive reference, and SHA-256 digest ' +
     'for an open incident case. Verifying an item, or changing a verified one, requires a ' +
     'signed-in account; omitting optional fields on update, status included, preserves stored ' +
-    'values while passing null clears them. A new item starts as requested.',
+    'values while passing null clears them. Changing the archive, digest or time window of a ' +
+    'verified item also requires a status. A new item starts as requested.',
   scope: 'triage',
   write: true,
   mcp: false,
@@ -223,6 +224,21 @@ export const casesPreservationUpsert = defineCapability({
       input.sha256_digest !== undefined ? input.sha256_digest : (existing?.sha256_digest ?? null);
     const notes =
       input.notes !== undefined ? (input.notes?.trim() ?? null) : (existing?.notes ?? null);
+
+    // The stored verifier only vouches for the evidence they saw.
+    if (
+      existing?.status === 'verified' &&
+      input.status === undefined &&
+      (archiveRef !== existing.archive_ref ||
+        sha256Digest !== existing.sha256_digest ||
+        windowStart?.getTime() !== existing.window_start?.getTime() ||
+        windowEnd?.getTime() !== existing.window_end?.getTime())
+    ) {
+      throw new PanoptesError(
+        'conflict',
+        'this evidence is verified; send a status to change its archive, digest or time window'
+      );
+    }
 
     if (existing) {
       const [updated] = await ctx.db`
@@ -486,7 +502,8 @@ export const casesAssetHoldsList = defineCapability({
   title: 'List forensic maintenance holds on cloud resources',
   description:
     'Lists forensic asset holds across cases or for a specific resource. Defaults to active ' +
-    'unexpired holds so rollout and maintenance operators can verify hold lists before reboots.',
+    'unexpired holds so rollout and maintenance operators can verify hold lists before reboots. ' +
+    'active_count covers every active hold the filters match, not only the returned page.',
   scope: 'read',
   write: false,
   repeatableRead: true,
@@ -504,26 +521,22 @@ export const casesAssetHoldsList = defineCapability({
   }),
   async handler(ctx, input) {
     const now = ctx.now();
+    const active = ctx.db`released_at is null and (expires_at is null or expires_at > ${now})`;
+    const matches = ctx.db`
+      (${input.case_id ?? null}::uuid is null or case_id = ${input.case_id ?? null}::uuid)
+        and (${input.resource_uid ?? null}::text is null or resource_uid = ${input.resource_uid ?? null})
+        and (${input.hold_kind ?? null}::text is null or hold_kind = ${input.hold_kind ?? null})`;
     const rows = await ctx.db`
       select * from case_asset_holds
-      where (${input.case_id ?? null}::uuid is null or case_id = ${input.case_id ?? null}::uuid)
-        and (${input.resource_uid ?? null}::text is null or resource_uid = ${input.resource_uid ?? null})
-        and (${input.hold_kind ?? null}::text is null or hold_kind = ${input.hold_kind ?? null})
-        and (
-          not ${input.active_only}::boolean
-          or (released_at is null and (expires_at is null or expires_at > ${now}))
-        )
+      where ${matches} and (not ${input.active_only}::boolean or (${active}))
       order by placed_at desc, id asc
       limit ${input.limit}`;
-    const items = rows.map((row) => caseAssetHoldFromRow(row));
-    const activeCount = items.filter(
-      (h) =>
-        h.released_at === null && (h.expires_at === null || h.expires_at.getTime() > now.getTime())
-    ).length;
+    const [held] = await ctx.db<{ count: number }[]>`
+      select count(*)::int as count from case_asset_holds where ${matches} and ${active}`;
     return {
       as_of: now,
-      active_count: activeCount,
-      items,
+      active_count: held?.count ?? 0,
+      items: rows.map((row) => caseAssetHoldFromRow(row)),
     };
   },
 });

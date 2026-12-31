@@ -256,4 +256,14 @@ describe('page directory', () => {
     expect(resolveRoute('/overview/' + id, false).name).toBe('missing');
     expect(resolveRoute('/somewhere-else', true)).toMatchObject({ name: 'missing', area: '' });
   });
+  it('gives the runtime detections their own address', () => {
+    expect(resolveRoute('/cloud-posture/runtime', false)).toMatchObject({
+      name: 'cloud-posture',
+      section: 'cloud-posture',
+      id: null,
+      view: 'runtime',
+    });
+    for (const path of ['/cloud-posture/other', '/cloud-posture/runtime/extra', '/pqc/runtime'])
+      expect(resolveRoute(path, true).name).toBe('missing');
+  });
 });

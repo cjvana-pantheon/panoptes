@@ -8260,7 +8260,7 @@
     },
     "/api/v1/capabilities/cases.asset_holds_list": {
       "post": {
-        "description": "Lists forensic asset holds across cases or for a specific resource. Defaults to active unexpired holds so rollout and maintenance operators can verify hold lists before reboots.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"cases_asset_holds_list\".",
+        "description": "Lists forensic asset holds across cases or for a specific resource. Defaults to active unexpired holds so rollout and maintenance operators can verify hold lists before reboots. active_count covers every active hold the filters match, not only the returned page.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"cases_asset_holds_list\".",
         "operationId": "cases.asset_holds_list",
         "requestBody": {
           "content": {
@@ -10549,7 +10549,7 @@
     },
     "/api/v1/capabilities/cases.preservation_upsert": {
       "post": {
-        "description": "Records an evidence source (CDN logs, IdP logs, cloud audit logs, VM disk snapshots, or database backups) with its retention expiry deadline, archive reference, and SHA-256 digest for an open incident case. Verifying an item, or changing a verified one, requires a signed-in account; omitting optional fields on update, status included, preserves stored values while passing null clears them. A new item starts as requested.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
+        "description": "Records an evidence source (CDN logs, IdP logs, cloud audit logs, VM disk snapshots, or database backups) with its retention expiry deadline, archive reference, and SHA-256 digest for an open incident case. Verifying an item, or changing a verified one, requires a signed-in account; omitting optional fields on update, status included, preserves stored values while passing null clears them. Changing the archive, digest or time window of a verified item also requires a status. A new item starts as requested.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
         "operationId": "cases.preservation_upsert",
         "requestBody": {
           "content": {
@@ -41894,7 +41894,7 @@
     },
     "/api/v1/capabilities/inventory.maintenance_window_simulate": {
       "post": {
-        "description": "Calculates what percentage of services, TL1/TL2 critical groups, and open patchable CVEs can be patched across candidate maintenance window lengths (in minutes). It works only from the rollout profiles an administrator typed in, including their CVE counts. A group fits whole or not at all, a group that needs no window always fits unless held, and dependencies are not modeled. Active forensic asset holds surface in held_resources_count, held_resource_uids, and held_groups, and held groups are withheld from fitting in scenarios and included in unpatched_groups. owner_team never hides a hold on a group it selects. A percentage is null when there is nothing to measure.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"inventory_maintenance_window_simulate\".",
+        "description": "Calculates what percentage of services, TL1/TL2 critical groups, and open patchable CVEs can be patched across candidate maintenance window lengths (in minutes). It works only from the rollout profiles an administrator typed in, including their CVE counts. A group fits whole or not at all, a group that needs no window always fits unless held, and dependencies are not modeled. Active forensic asset holds surface in held_resources_count, held_resource_uids, and held_groups, and held groups are withheld from fitting in scenarios and included in unpatched_groups. Both the group stored on a hold and the current inventory group of its host are held. owner_team never hides a hold on a group it selects. A percentage is null when there is nothing to measure.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"inventory_maintenance_window_simulate\".",
         "operationId": "inventory.maintenance_window_simulate",
         "requestBody": {
           "content": {
@@ -53507,6 +53507,7 @@
                       "proposal",
                       "provider_stale",
                       "response",
+                      "unanswered",
                       "workflow"
                     ],
                     "type": "string"
@@ -53582,6 +53583,7 @@
                                   "proposal",
                                   "provider_stale",
                                   "response",
+                                  "unanswered",
                                   "workflow",
                                   "test"
                                 ],
@@ -53826,6 +53828,7 @@
                                   "proposal",
                                   "provider_stale",
                                   "response",
+                                  "unanswered",
                                   "workflow"
                                 ],
                                 "type": "string"
@@ -53910,6 +53913,7 @@
                       "proposal",
                       "provider_stale",
                       "response",
+                      "unanswered",
                       "workflow"
                     ],
                     "type": "string"
@@ -53994,6 +53998,7 @@
                                   "proposal",
                                   "provider_stale",
                                   "response",
+                                  "unanswered",
                                   "workflow"
                                 ],
                                 "type": "string"
@@ -73325,7 +73330,7 @@
     },
     "/api/v1/capabilities/siem.rule_save": {
       "post": {
-        "description": "Validates, compiles, and saves a declarative zero-regex SIEM correlation rule or updates an existing rule configuration. Admin only.\n\nScope: admin. Write operation (audited on success). Requires a signed-in session or dedicated runner with the required scope. Not exposed as an MCP tool.",
+        "description": "Validates, compiles, and saves a declarative zero-regex SIEM correlation rule or updates an existing rule configuration. Pass expected_rule, the rule as you last read it, to reject the save if someone changed it since. Admin only.\n\nScope: admin. Write operation (audited on success). Requires a signed-in session or dedicated runner with the required scope. Not exposed as an MCP tool.",
         "operationId": "siem.rule_save",
         "requestBody": {
           "content": {
@@ -73396,6 +73401,66 @@
                               "type": "array"
                             },
                             "maxItems": 12,
+                            "type": "array"
+                          },
+                          "except": {
+                            "items": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "case_insensitive": { "type": "boolean" },
+                                  "cidr": {
+                                    "anyOf": [
+                                      { "type": "string" },
+                                      {
+                                        "items": { "type": "string" },
+                                        "maxItems": 32,
+                                        "minItems": 1,
+                                        "type": "array"
+                                      }
+                                    ]
+                                  },
+                                  "contains": {
+                                    "maxLength": 300,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "equals": {
+                                    "anyOf": [
+                                      { "maxLength": 300, "type": "string" },
+                                      { "type": "number" },
+                                      { "type": "boolean" }
+                                    ]
+                                  },
+                                  "exists": { "type": "boolean" },
+                                  "field": { "type": "string" },
+                                  "gt": { "type": "number" },
+                                  "gte": { "type": "number" },
+                                  "in": {
+                                    "items": {
+                                      "anyOf": [
+                                        { "maxLength": 300, "type": "string" },
+                                        { "type": "number" }
+                                      ]
+                                    },
+                                    "maxItems": 100,
+                                    "minItems": 1,
+                                    "type": "array"
+                                  },
+                                  "lt": { "type": "number" },
+                                  "lte": { "type": "number" },
+                                  "negate": { "type": "boolean" },
+                                  "prefix": { "maxLength": 300, "minLength": 1, "type": "string" },
+                                  "suffix": { "maxLength": 300, "minLength": 1, "type": "string" }
+                                },
+                                "required": ["field"],
+                                "type": "object"
+                              },
+                              "maxItems": 12,
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "maxItems": 100,
                             "type": "array"
                           },
                           "mode": { "const": "single", "type": "string" },
@@ -73523,6 +73588,66 @@
                             "maximum": 100000,
                             "minimum": 1,
                             "type": "integer"
+                          },
+                          "except": {
+                            "items": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "case_insensitive": { "type": "boolean" },
+                                  "cidr": {
+                                    "anyOf": [
+                                      { "type": "string" },
+                                      {
+                                        "items": { "type": "string" },
+                                        "maxItems": 32,
+                                        "minItems": 1,
+                                        "type": "array"
+                                      }
+                                    ]
+                                  },
+                                  "contains": {
+                                    "maxLength": 300,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "equals": {
+                                    "anyOf": [
+                                      { "maxLength": 300, "type": "string" },
+                                      { "type": "number" },
+                                      { "type": "boolean" }
+                                    ]
+                                  },
+                                  "exists": { "type": "boolean" },
+                                  "field": { "type": "string" },
+                                  "gt": { "type": "number" },
+                                  "gte": { "type": "number" },
+                                  "in": {
+                                    "items": {
+                                      "anyOf": [
+                                        { "maxLength": 300, "type": "string" },
+                                        { "type": "number" }
+                                      ]
+                                    },
+                                    "maxItems": 100,
+                                    "minItems": 1,
+                                    "type": "array"
+                                  },
+                                  "lt": { "type": "number" },
+                                  "lte": { "type": "number" },
+                                  "negate": { "type": "boolean" },
+                                  "prefix": { "maxLength": 300, "minLength": 1, "type": "string" },
+                                  "suffix": { "maxLength": 300, "minLength": 1, "type": "string" }
+                                },
+                                "required": ["field"],
+                                "type": "object"
+                              },
+                              "maxItems": 12,
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "maxItems": 100,
+                            "type": "array"
                           },
                           "group_by": {
                             "items": { "type": "string" },
@@ -73757,6 +73882,33 @@
                   },
                   "description": { "maxLength": 2000, "minLength": 1, "type": "string" },
                   "enabled": { "default": true, "type": "boolean" },
+                  "expected_rule": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "definition": {
+                        "additionalProperties": {},
+                        "propertyNames": { "type": "string" },
+                        "type": "object"
+                      },
+                      "description": { "type": "string" },
+                      "enabled": { "type": "boolean" },
+                      "mitre_techniques": { "items": { "type": "string" }, "type": "array" },
+                      "severity": {
+                        "enum": ["info", "low", "medium", "high", "critical"],
+                        "type": "string"
+                      },
+                      "title": { "type": "string" }
+                    },
+                    "required": [
+                      "title",
+                      "description",
+                      "severity",
+                      "enabled",
+                      "mitre_techniques",
+                      "definition"
+                    ],
+                    "type": "object"
+                  },
                   "mitre_techniques": {
                     "default": [],
                     "items": { "maxLength": 32, "minLength": 1, "type": "string" },
@@ -75208,7 +75360,7 @@
                     "type": "object"
                   },
                   "topics": {
-                    "default": ["finding", "alert", "case_opened", "overdue"],
+                    "default": ["finding", "alert", "case_opened", "overdue", "unanswered"],
                     "items": {
                       "enum": [
                         "finding",
@@ -75221,11 +75373,12 @@
                         "provider_stale",
                         "job_failed",
                         "digest",
+                        "unanswered",
                         "autoupdate"
                       ],
                       "type": "string"
                     },
-                    "maxItems": 11,
+                    "maxItems": 12,
                     "minItems": 1,
                     "type": "array"
                   }
