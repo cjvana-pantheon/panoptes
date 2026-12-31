@@ -87,6 +87,24 @@ export interface DoctorDeps {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   parsedEnv?: Record<string, string> | null;
+  /** Result of checkRuntime. Probed again when absent. */
+  runtime?: DoctorCheck;
+}
+
+export interface ComposeServiceState {
+  name: string;
+  state: string;
+  health: string;
+  exitCode: number | null;
+}
+
+export interface ComposeServicesOutcome {
+  status: 'pass' | 'warn' | 'fail';
+  reason: 'query-failed' | 'unreadable' | 'empty' | 'no-app-service' | 'judged';
+  problems: string[];
+  commands: string[];
+  services: ComposeServiceState[];
+  listing?: string;
 }
 
 export function redactDoctorText(input: string): string;
@@ -106,6 +124,18 @@ export function checkHealthEndpoint(
   options: DoctorOptions,
   deps?: DoctorDeps
 ): Promise<DoctorCheck[]>;
+export function inspectComposeServices(input: {
+  exec: DoctorExecFn;
+  binary: string;
+  composeArgs: string[];
+  queryArgs?: string[];
+  cwd: string;
+  profiles?: string;
+  composeFiles: string[];
+  configured: boolean;
+}): ComposeServicesOutcome;
+export function summarizeComposeServices(outcome: ComposeServicesOutcome): string;
+export function checkComposeServices(options: DoctorOptions, deps?: DoctorDeps): DoctorCheck;
 export function checkBackupFreshness(
   options: DoctorOptions,
   deps?: DoctorDeps
