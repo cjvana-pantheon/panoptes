@@ -99,11 +99,12 @@ The [local reader](provider-sync.md#storage-and-recovery) has separate limits. T
     moves the checkpoint to just before the last entry and continues on the next poll.
   - If a tenant refuses a request with a 429, the worker also keeps what it read before that. The
     feed shows **Needs attention** until a poll is not refused.
-  - The ten minutes before the checkpoint are for entries that arrived late. If the tenant
-    stops answering before they are read, the checkpoint stays where it is and the next poll tries
-    again, until the checkpoint is 30 minutes old. More than 1,000 entries in those ten minutes are
-    not retried, so slow, limited or very busy tenants can still miss some late entries. Entries
-    that arrive on time are not affected.
+  - The ten minutes before the checkpoint are for entries that arrived late. If all new entries
+    were read but the tenant stops answering before these are, the checkpoint stays where it is and
+    the next poll tries again, until the checkpoint is 30 minutes old. A poll with more than 1,000
+    new entries, or more than 1,000 in those ten minutes, is not tried again. Slow, limited or very
+    busy tenants can therefore still miss some late entries. Entries that arrive on time are not
+    affected.
   - An entry whose `user_name` or `user_agent` is not text is stored without that value.
 - While the checkpoint is more than ten minutes behind, a successful feed is eligible again
   in one minute, unless the provider refused a request. Compare the checkpoint with the current
