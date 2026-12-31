@@ -1,6 +1,6 @@
 # Panoptes Linux eBPF CO-RE Kernel EDR Sensor
 
-Panoptes ships an optional, MIT-licensed, strictly defensive, read-only Linux eBPF CO-RE kernel sensor and zero-dependency Node.js 24 userspace streaming collector.
+Panoptes ships an optional, MIT-licensed, strictly defensive, read-only Linux eBPF CO-RE kernel sensor and zero-dependency Node.js 26 userspace streaming collector.
 
 The sensor is **off by default** in Docker Compose and in the Panoptes Kubernetes Helm chart. It never mutates kernel memory, never injects signals or overrides syscall returns, and never drops into privileged mode.
 
@@ -29,7 +29,7 @@ panoptes-ebpf-loader (libbpf CO-RE NDJSON stream)
   OR Cilium Tetragon JSON / Falco JSON / Linux auditd / /proc snapshot
   |
   v
-sensor/ebpf/agent.ts (Node.js 24, zero runtime npm dependencies)
+sensor/ebpf/agent.ts (Node.js 26, zero runtime npm dependencies)
   |-- Sliding-window burst deduplicator (PANOPTES_EDR_DEDUP_WINDOW_MS, default 2000 ms)
   |-- O(1) bounded ring queue (drop-oldest backpressure + events_deduped/events_dropped labels)
   |-- SSRF-safe HTTPS/loopback endpoint validator (IMDS unconditionally blocked)
