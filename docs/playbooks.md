@@ -25,6 +25,8 @@ The [rule schema](../packages/core/src/rules.ts) defines the allowed actions, fi
 
 Records in a multi-event match share a source. Conditions in `events.where` must all match. Any matching `events.unless` condition excludes a record. A rule uses a single match type. Windows use seconds, minutes, hours or days, such as `10m`, and can span up to 90 days. Summaries support `{count}` and `{minutes}`. A rule has no facility for scripts, arbitrary queries, network calls or approvals.
 
+`alert.subject` names what an alert is about: `identity`, `network`, `target` or `user_agent`. A rule cannot use `target` and `user_agent` together, and a threshold must group by its subject. User agents that differ only in surrounding spaces count as one subject.
+
 For example, [role change followed by export](../rules/detections/role_then_export.yaml) groups two different activity types by identity within one hour. A role change alone is the ordinary example. This pairing prompts a review and does not establish that the activity was improper.
 
 ## Reference lists and identities
