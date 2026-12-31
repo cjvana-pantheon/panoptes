@@ -3,7 +3,7 @@ import { inboxNoticeSchema, inboxRecords, type InboxNotice } from '@panoptes/cor
 import type { Sql, TransactionSql as Tx } from '@panoptes/db';
 import { discordRelay, type Delivery, type Relay } from './inbox-discord.js';
 import { runAlertSinksCycle, type SinkDispatchOptions } from './notifications/dispatch.js';
-import { noticeRank, noticeStillOpen } from './notifications/notices.js';
+import { noticeRank, noticeStillOpen, unansweredWork } from './notifications/notices.js';
 
 const capacity = 20;
 const batch = 250;
@@ -33,6 +33,17 @@ async function collect(tx: Tx, now: Date, last: Date | null) {
         select 1 from inbox_notices n where n.kind='overdue' and n.event_key=w.occurrence)
       order by w.due_at,w.id limit ${batch}
     ) select inbox_publish('overdue',occurrence,kind,id,severity,${now}) from late`;
+  // One reminder covers everything that waits, so an old backlog is a single message. It repeats
+  // every 4 hours while something critical is active, otherwise daily.
+  await tx`with waiting as (${unansweredWork(tx, now)}), summary as (
+      select count(*)::int as total,(count(*) filter(where is_case))::int as cases,
+        case when bool_or(severity='critical') then 'critical' else 'high' end as severity,
+        case when bool_or(severity='critical' and active_at>${now}::timestamptz-interval '24 hours')
+          then interval '4 hours' else interval '24 hours' end as pause
+      from waiting
+    ) select inbox_publish('unanswered',gen_random_uuid(),'summary',null,severity,${now},null,total,cases)
+      from summary where total>0 and not exists(select 1 from inbox_notices n
+        where n.kind='unanswered' and n.created_at>${now}::timestamptz-pause)`;
   const morning = new Date(now);
   morning.setUTCHours(8, 0, 0, 0);
   if (last && last < morning && now >= morning) {

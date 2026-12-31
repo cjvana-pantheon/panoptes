@@ -38182,6 +38182,7 @@
               "proposal",
               "provider_stale",
               "response",
+              "unanswered",
               "workflow"
             ]
           },
@@ -38218,6 +38219,7 @@
                     "proposal",
                     "provider_stale",
                     "response",
+                    "unanswered",
                     "workflow",
                     "test"
                   ]
@@ -38375,6 +38377,7 @@
                     "proposal",
                     "provider_stale",
                     "response",
+                    "unanswered",
                     "workflow"
                   ]
                 },
@@ -38467,6 +38470,7 @@
               "proposal",
               "provider_stale",
               "response",
+              "unanswered",
               "workflow"
             ]
           },
@@ -38500,6 +38504,7 @@
                     "proposal",
                     "provider_stale",
                     "response",
+                    "unanswered",
                     "workflow"
                   ]
                 },
@@ -54545,9 +54550,9 @@
             "enum": ["info", "low", "medium", "high", "critical"]
           },
           "topics": {
-            "default": ["finding", "alert", "case_opened", "overdue"],
+            "default": ["finding", "alert", "case_opened", "overdue", "unanswered"],
             "minItems": 1,
-            "maxItems": 11,
+            "maxItems": 12,
             "type": "array",
             "items": {
               "type": "string",
@@ -54562,6 +54567,7 @@
                 "provider_stale",
                 "job_failed",
                 "digest",
+                "unanswered",
                 "autoupdate"
               ]
             }

@@ -363,6 +363,30 @@ describe('alert sink delivery', () => {
       expect(attempts).toEqual(['https://events.pagerduty.com/v2/enqueue']);
     }));
 
+  it('sends only the newest reminder, under one incident key', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty');
+      await db`update alert_sinks set topics = array['unanswered']`;
+      let code = 503;
+      const { run, bodies } = sender(() => code);
+      const [id] = await openCases(db, 1, 'critical', START);
+      await db`update cases set opened_at = ${at(-90)} where id = ${id!}`;
+      const remind = (now: Date, total: number) => db`
+        select inbox_publish('unanswered', gen_random_uuid(), 'summary', null, 'critical', ${now},
+                             null, ${total}::int, 1)`;
+      await remind(at(1), 4);
+      await run(db, at(2));
+      await remind(at(241), 7);
+      code = 202;
+      for (let i = 242; i < 260; i += 1) await run(db, at(i));
+      expect(bodies.map((body) => JSON.parse(body) as object)).toMatchObject([
+        {
+          dedup_key: 'panoptes:unanswered',
+          payload: { summary: expect.stringContaining('7 high or critical items') as string },
+        },
+      ]);
+    }));
+
   it('retries a lost connection, except where that could open a second ticket', () =>
     withRuntimeTestDb(async (db) => {
       for (const kind of ['jira', 'linear', 'slack'] as const) await addSink(db, kind);

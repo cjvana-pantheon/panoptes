@@ -43,7 +43,7 @@ Every SQL function, trigger function, and especially any `SECURITY DEFINER` rout
 1. Pin `SET search_path = pg_catalog` (or `SET search_path = pg_catalog, public` only when strictly required, while schema-qualifying every table and operator reference such as `public.findings` and `pg_catalog.now()`).
 2. Avoid dynamic `EXECUTE` with unquoted string concatenation; use `pg_catalog.format('%I', ...)` if identifiers are ever dynamic.
 3. Explicitly revoke `EXECUTE` from `PUBLIC` and grant `EXECUTE` only to the exact runtime role(s) that invoke it.
-4. Preserve deterministic trigger pausing semantics used by `scripts/restore.mjs` so backup restores do not duplicate notifications, audit rows, or history entries.
+4. Preserve deterministic trigger pausing semantics used by `scripts/restore.mjs` so backup restores do not duplicate notifications, audit rows, or history entries. Add every table with a user trigger that publishes or records something to its `triggered` list, as `edr_detections` is for `inbox_on_runtime_detection()` (`0093_detection_notices.sql`).
 
 ## Isolated PostgreSQL testing patterns
 

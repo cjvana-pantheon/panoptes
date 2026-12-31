@@ -19,6 +19,7 @@ const triggered = [
   'playbook_runs',
   'playbook_tasks',
   'case_conclusions',
+  'edr_detections',
 ];
 const usage = 'pnpm restore [--compose-dir <dir>] <input-file> <new-database>';
 
@@ -38,7 +39,7 @@ function start({ steps, ledger }) {
     delete from public.desktop_release_feeds;
     delete from public.compliance_sla_rules;
     delete from public.ci_gate_policies;
-    ${triggered.map((t) => `alter table public.${t} disable trigger user;`).join('\n')}
+    ${triggered.map((t) => `alter table if exists public.${t} disable trigger user;`).join('\n')}
     create temporary table recovery_data(kind text not null,payload text not null) on commit drop;
     copy recovery_data from stdin;
 `;
@@ -117,7 +118,7 @@ function finish(version) {
     analyze recovery_data;
     ${activeTables.map(load).join('\n')}
     set constraints all immediate;
-    ${triggered.map((t) => `alter table public.${t} enable trigger user;`).join('\n')}
+    ${triggered.map((t) => `alter table if exists public.${t} enable trigger user;`).join('\n')}
     -- Older events may already be pruned. Never move an event sequence behind
     -- a saved cursor, even on an otherwise empty table.
     ${activeSequences

@@ -85,6 +85,7 @@ Outbound notifications and ticket creation live in `apps/worker/src/inbox*` and 
 - The ledger identifies a delivery by notice (`panoptes:notice:<id>`). `dedupKey` identifies the incident in PagerDuty, Opsgenie and webhook receivers. It stays the same each time a case gets worse, so using it for the ledger drops the second escalation. It includes the notice kind, so a new case (`case_opened`) and its escalations (`case_raised`) are two incidents.
 - Filter by topic, severity and earlier deliveries in SQL, before the limit. Filtering afterwards lets notices that nobody wants push out the ones that matter.
 - `noticeStillOpen` and `noticeRank` (`notices.ts`) are shared with the legacy Discord relay. A new notice subject needs a branch there, or it is never sent.
+- `sinks.upsert` removes the `unanswered` topic from Jira and Linear sinks, because each reminder would open a ticket. Elsewhere it uses the fixed `dedupKey` `panoptes:unanswered`.
 - Never retry Jira or Linear after `unreachable`, or Linear after `malformed` (a `200` that neither confirms nor refuses). The first request may have created the ticket.
 
 ### Jira ticketing sync

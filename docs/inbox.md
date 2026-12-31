@@ -15,7 +15,7 @@ These settings apply to the whole team. Muting a topic leaves existing inbox rec
 | Topic                      | When it appears                                                                                                                  |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | High and critical findings | First qualifying open finding or escalation into the high or critical range. Later imports of the same finding do not repeat it. |
-| New alerts                 | A new active alert. Additional events in the same alert do not create more notices.                                              |
+| New alerts                 | A new active alert, or a high or critical [runtime detection](#serious-detections).                                              |
 | New cases                  | The first time a case opens. Reopening the same case does not duplicate the original notice.                                     |
 | Case escalations           | Once per higher severity reached while a case is open.                                                                           |
 | Approval requests          | A new proposed manual response.                                                                                                  |
@@ -25,9 +25,26 @@ These settings apply to the whole team. Muting a topic leaves existing inbox rec
 | Repeated job failures      | Three consecutive failures of the same job type. A successful run starts a new streak.                                           |
 | Stale provider feeds       | After 30 minutes without a successful refresh of a configured feed in scope. A fresh checkpoint resets the timer.                |
 | Missed deadlines           | An active case or finding passes its due time. A different deadline can create a new notice.                                     |
+| Unanswered work            | High or critical cases and runtime detections that nobody has picked up. See [reminders](#reminders-for-unanswered-work).        |
 | Daily summary              | At the first worker check after 08:00 UTC, counts of open high or critical findings, open cases, and overdue work.               |
 
 The initial worker check establishes a baseline. The inbox skips historical events and deadlines before installation. The summary counts all currently active work, including older overdue items. A late worker check creates at most the current day's summary.
+
+### Serious detections
+
+- **Runtime detections:** A high or critical detection creates a **New alerts** notice when it first appears, when it gets more severe, and when activity returns after someone closed it. The same rule on the same host creates at most one notice an hour per severity, and one more if activity returns after someone closed it. Events that arrive more than a day late create none.
+- **Log rules:** A high or critical log rule match opens a case, and later matches join it. A case note lists what matched. Once someone owns the case, a new host, actor or address opens another one, at most hourly. A more severe match raises the case. If you close the case and the rule matches again, a new case opens. To stop a noisy rule, disable it or lower its severity.
+
+### Reminders for unanswered work
+
+One **Unanswered work** notice counts everything high or critical that has waited an hour:
+
+- open cases without an active assignee
+- `open` runtime detections that no open case covers
+
+It repeats every 4 hours while critical work was active in the last 24 hours, otherwise once a day. It stops when each case has an assignee or is closed, and each detection has another status. An assignee set by a workflow rule counts, so give those rules an owner who watches the queue.
+
+After the upgrade, the topic starts on in the team inbox, unless new alerts and new cases were both turned off there. Existing sinks that already receive new alerts or new cases also receive reminders. Clear the topic to stop them. PagerDuty and Opsgenie keep one incident for all reminders. Jira and Linear sinks can't receive them, because each one would open a ticket.
 
 ## Optional alert and ticketing sinks (6 supported destinations)
 

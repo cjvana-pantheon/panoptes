@@ -243,10 +243,10 @@ function defaultRemediation(check: PostureCheckItem): string {
 
 type View = 'checks' | 'resources' | 'accounts' | 'edr';
 
-export function CloudPostureScreen(): ReactNode {
+export function CloudPostureScreen({ runtime = false }: { runtime?: boolean }): ReactNode {
   const { api, account, analytics } = useApp();
   const isAdmin = account.role === 'admin';
-  const [view, setView] = useState<View>('checks');
+  const [view, setView] = useState<View>(runtime ? 'edr' : 'checks');
 
   // Check filters
   const [checkEngine, setCheckEngine] = useState('');

@@ -30,6 +30,7 @@ import {
   siemIocFromRow,
   siemIocRecordSchema,
   siemRuleDefinitionSchema,
+  sha256LengthPrefixed,
   stripControlChars,
   untrusted,
   untrustedJson,
@@ -48,6 +49,7 @@ import {
   type SiemOutcome,
   type SiemParserFormat,
   type SiemQueryClause,
+  type SiemRuleMatch,
   type SiemSourceType,
   type SiemWafAction,
 } from '@panoptes/core';
@@ -667,6 +669,144 @@ async function loadActiveCompiledRules(db: TransactionSql): Promise<{
   return { compiled, dbRuleKeys };
 }
 
+const RULE_CASE_GROUPS_MAX = 50;
+
+/** A bounded name for a group. A shortened or cleaned one ends in a hash, so it stays distinct. */
+function ruleCaseGroup(key: string): string {
+  const clean = stripControlChars(key, 300);
+  if (clean === key) return clean;
+  return `${stripControlChars(key, 283)}~${sha256LengthPrefixed([key]).slice(0, 16)}`;
+}
+
+/** The case page shows notes, not `evidence`, so the matches go into one. */
+async function noteRuleMatches(
+  db: TransactionSql,
+  caseId: string,
+  matches: readonly SiemRuleMatch[],
+  now: Date
+): Promise<void> {
+  const lines = matches.map(
+    (match) => `- [${match.last_seen_at}] ${stripControlChars(match.summary, 360)}`
+  );
+  const body = ['Matched by this log rule:', ...lines].join('\n').slice(0, 20_000);
+  await db`
+    insert into public.case_notes (case_id, author_kind, body, created_at)
+    values (${caseId}::uuid, 'system', ${body}, ${now})`;
+}
+
+/**
+ * Puts high and critical matches in front of a person. A rule has no owner or status of its own,
+ * so its matches share one open case. Once someone owns that case, a new group (another host,
+ * actor or address) opens the next one, at most hourly. The caller holds the rule's row lock.
+ */
+async function openRuleCase(
+  db: TransactionSql,
+  matches: readonly SiemRuleMatch[],
+  now: Date
+): Promise<void> {
+  const cutoff = now.getTime() - 24 * 60 * 60_000;
+  const latest = new Map<string, { match: SiemRuleMatch; seen: number }>();
+  for (const match of matches) {
+    const seen = Date.parse(match.last_seen_at);
+    if (!(match.severity === 'high' || match.severity === 'critical') || !(seen >= cutoff))
+      continue;
+    const group = ruleCaseGroup(match.group_key);
+    const known = latest.get(group);
+    if (!known || known.seen < seen) latest.set(group, { match, seen });
+  }
+  const first = latest.values().next().value?.match;
+  if (!first) return;
+  const matchesOf = (groups: readonly string[]) =>
+    groups.flatMap((group) => latest.get(group) ?? []);
+  const lastSeen = (groups: readonly string[]) =>
+    new Date(
+      Math.min(now.getTime(), Math.max(...matchesOf(groups).map((entry) => entry.seen)))
+    ).toISOString();
+
+  const open = await db<{ id: string; owned: boolean; young: boolean; groups: string[] }[]>`
+    select c.id, coalesce(e.item->'group_keys', '[]'::jsonb) as groups,
+           c.opened_at > ${now}::timestamptz - interval '1 hour' as young,
+           exists (select 1 from public.accounts a
+             where a.id = c.assignee_account_id and a.disabled_at is null) as owned
+    from public.cases c
+    cross join lateral jsonb_array_elements(c.evidence) as e(item)
+    where c.status = 'open'
+      and e.item->>'kind' = 'siem_rule' and e.item->>'rule_key' = ${first.rule_key}
+    order by c.opened_at desc, c.id
+    for update of c`;
+  const known = new Set(open.flatMap((entry) => entry.groups));
+  const added = [...latest.keys()]
+    .filter((group) => !known.has(group))
+    .slice(0, RULE_CASE_GROUPS_MAX);
+  const home =
+    added.length > 0
+      ? (open.find((entry) => !entry.owned) ?? open.find((entry) => entry.young))
+      : undefined;
+
+  const active = open.flatMap((entry) => {
+    const groups = entry === home ? [...entry.groups, ...added] : entry.groups;
+    return groups.some((group) => latest.has(group))
+      ? [{ id: entry.id, seen: lastSeen(groups) }]
+      : [];
+  });
+  if (active.length > 0) {
+    await db`
+      update public.cases as c
+      set last_alert_at = greatest(c.last_alert_at, a.seen), updated_at = ${now},
+          severity = case
+            when array_position(${[...SEVERITIES]}::text[], c.severity)
+              < array_position(${[...SEVERITIES]}::text[], ${first.severity})
+            then ${first.severity} else c.severity end
+      from unnest(${active.map((entry) => entry.id)}::uuid[],
+                  ${active.map((entry) => entry.seen)}::timestamptz[]) as a(id, seen)
+      where c.id = a.id`;
+  }
+  if (added.length === 0) return;
+  if (home) {
+    const joining = added.slice(0, Math.max(0, RULE_CASE_GROUPS_MAX - home.groups.length));
+    if (joining.length === 0) return;
+    const merged = [...home.groups, ...joining];
+    await db`
+      update public.cases
+      set evidence = (
+        select jsonb_agg(case when item->>'kind' = 'siem_rule'
+          then jsonb_set(item, '{group_keys}', ${db.json(merged)}) else item end order by n)
+        from jsonb_array_elements(evidence) with ordinality as e(item, n))
+      where id = ${home.id}`;
+    await noteRuleMatches(
+      db,
+      home.id,
+      matchesOf(joining).map((entry) => entry.match),
+      now
+    );
+    return;
+  }
+
+  const [opened] = await db<{ id: string }[]>`
+    insert into public.cases
+      (title, severity, written_by_kind, opened_at, updated_at, last_alert_at, evidence)
+    values (
+      ${stripControlChars(`[Log rule] ${first.title}`, 300)}, ${first.severity}, 'system',
+      ${now}, ${now}, ${lastSeen(added)},
+      ${db.json([
+        {
+          kind: 'siem_rule',
+          rule_key: first.rule_key,
+          group_keys: added,
+          mitre_techniques: [...first.mitre_techniques],
+        },
+      ])}
+    )
+    returning id`;
+  if (!opened) throw new Error('Failed to open a case for the log rule.');
+  await noteRuleMatches(
+    db,
+    opened.id,
+    matchesOf(added).map((entry) => entry.match),
+    now
+  );
+}
+
 export async function ingestSiemRecords(
   db: TransactionSql,
   input: SiemIngestInput,
@@ -1090,6 +1230,11 @@ export async function ingestSiemRecords(
                 last_run_at = greatest(coalesce(last_run_at, ${now}), ${now}),
                 updated_at = ${now}
             where rule_key = ${ruleKey}`;
+          await openRuleCase(
+            db,
+            ruleMatches.filter((match) => match.rule_key === ruleKey),
+            now
+          );
         }
       }
     }
