@@ -118,6 +118,17 @@ pnpm start
 
 4. Repeat [the installation checks](#check-the-installation). Confirm a known case and report, worker progress and expected feed state. Check enabled rules after an update. A changed built-in rule can require fresh validation and activation. Resume inputs and optional delivery in stages.
 
+### Upgrade a pinned installation
+
+`PANOPTES_IMAGE_TAG` in `.env` decides which images Compose downloads. After `install.sh --channel vX.Y.Z` it names that one release. Another run of `install.sh` keeps it, even with a new `--channel`. Set it to the new release yourself, then run:
+
+```sh
+docker compose pull
+docker compose up -d --wait
+```
+
+The value `latest` needs no change.
+
 ### Move Compose data to PostgreSQL 19
 
 The Compose files in this release use PostgreSQL 19. An installation created with PostgreSQL 17 needs its data moved once, after the backup in step 2 and before you start the new release in step 3. Until then PostgreSQL 19 refuses to start on that volume, and the installer and [automatic updates](./auto-updates.md) stop before they restart anything. An installation that keeps its existing Compose file stays on PostgreSQL 17, which remains supported. The Helm chart, external databases and native installations are not affected.

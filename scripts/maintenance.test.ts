@@ -347,8 +347,8 @@ it('runs every browser spec file on pull requests and before a nightly image', (
 });
 
 it('locks every Node stage and the database to multi-platform image digests', () => {
-  const stages = [...read('Dockerfile').matchAll(/^FROM (\S+) AS (\S+)$/gm)];
-  const bases = stages.map((m) => m[1]);
+  const stages = [...read('Dockerfile').matchAll(/^FROM (?:--platform=(\S+) )?(\S+) AS (\S+)$/gm)];
+  const bases = stages.map((m) => m[2]);
   expect([...read('Dockerfile').matchAll(/^FROM /gm)]).toHaveLength(5);
   expect(bases[0]).toMatch(/^node:[^@]+@sha256:[0-9a-f]{64}$/);
   expect(bases[1]).toBe('dependencies');
@@ -358,12 +358,14 @@ it('locks every Node stage and the database to multi-platform image digests', ()
   // Compose builds the last stage for the API and worker. The optional scanner and its engine
   // stage must stay named targets before it, so the default image never gains git, opengrep,
   // gitleaks or a package manager step.
-  expect(stages.map((m) => m[2])).toEqual([
-    'dependencies',
-    'build',
-    'engines',
-    'scanner',
-    'runtime',
+  // Only the engine stage, which just downloads files, runs on the build machine's own platform.
+  // Node can crash there under emulation. The other stages must run on the target platform.
+  expect(stages.map((m) => [m[3], m[1]])).toEqual([
+    ['dependencies', undefined],
+    ['build', undefined],
+    ['engines', '$BUILDPLATFORM'],
+    ['scanner', undefined],
+    ['runtime', undefined],
   ]);
   const database = z.object({
     image: z.string(),
