@@ -7,7 +7,7 @@ import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { SiteAnalytics } from '../analytics.js';
-import type { Account, ApiClient } from '../api.js';
+import { type Account, type ApiClient, ApiError } from '../api.js';
 import { PanoptesMark, customInstanceTag, resolveInstanceName } from '../brand-mark.js';
 import { AppContext, PlaceContext } from '../ui.js';
 import { AiPostureScreen } from './ai-posture.js';
@@ -26,6 +26,8 @@ import {
   buildAuditEvidenceBundle,
   controlStatusLabel,
   controlStatusTone,
+  exportEvidenceBundle,
+  frameworkCoverageTone,
   frameworkReadinessPct,
   validateDrillRecordInput,
 } from './framework-coverage.js';
@@ -33,6 +35,8 @@ import { WorkflowScreen, groupTicketsByDuplicate } from './workflow.js';
 import { ModelsScreen, validateProviderKey } from './models.js';
 import {
   LLM_PROVIDER_META,
+  MAX_LISTED_ROWS,
+  complianceScorecardFrameworkSchema,
   isCapabilityNotWired,
   validateLiteLlmEndpoint,
   validateLlamaCppEndpoint,
@@ -53,9 +57,13 @@ import {
   CNSA2_MILESTONES,
   PqcReadinessScreen,
   buildCbomExportJson,
+  buildPqcSummaryMarkdown,
   classifyAssetHndl,
   hndlUrgencyLabel,
   hndlUrgencyTone,
+  loadPqcInventory,
+  loadPqcProbes,
+  pqcPartialNote,
   pqcStatusLabel,
   pqcStatusTone,
   summarizePqcReadiness,
@@ -303,9 +311,170 @@ describe('PQC Readiness screen (/pqc)', () => {
     expect(cbom.tlsProbes).toHaveLength(1);
   });
 
+  const cryptoAsset = (index: number, pqc_status = 'quantum_safe') => ({
+    id: `asset-${index}`,
+    source_path: { untrusted: true, text: `src/ledger/hash-${index}.ts` },
+    asset_type: 'algorithm',
+    algorithm: { untrusted: true, text: pqc_status === 'deprecated_now' ? 'MD5' : 'AES-256-GCM' },
+    primitive: 'hash',
+    pqc_status,
+    observed_at: '2026-12-19T12:00:00Z',
+  });
+  const tlsProbe = (
+    id: string,
+    probed_at: string,
+    hybrid: boolean,
+    hostname = 'api.example.com'
+  ) => ({
+    id,
+    hostname: { untrusted: true, text: hostname },
+    port: 443,
+    pqc_hybrid_negotiated: hybrid,
+    cnsa2_verdict: hybrid ? 'hybrid_ready' : 'classical_only',
+    probed_at,
+  });
+  /** Serves rows as the API does: newest first, at most 200 a page, with a cursor. */
+  function pagedApi(rows: Record<string, unknown[]>, summary?: unknown) {
+    const calls: string[] = [];
+    const api = {
+      call: (
+        name: string,
+        input: { limit?: number; cursor?: string },
+        schema: { parse: (value: unknown) => unknown }
+      ) => {
+        calls.push(name);
+        if (name === 'pqc.summary_get') return Promise.resolve(schema.parse(summary));
+        const from = Number(input.cursor ?? 0);
+        const to = from + Math.min(input.limit ?? 50, 200);
+        const all = rows[name] ?? [];
+        const next_cursor = to < all.length ? String(to) : null;
+        return Promise.resolve(schema.parse({ items: all.slice(from, to), next_cursor }));
+      },
+    } as unknown as ApiClient;
+    return { api, calls };
+  }
+
+  it('counts only the newest probe of an endpoint', async () => {
+    const { api } = pagedApi({
+      'pqc.tls_probes_list': [
+        tlsProbe('new', '2026-12-19T12:00:00Z', true),
+        tlsProbe('old', '2026-12-01T12:00:00Z', false),
+      ],
+    });
+    const { items } = await loadPqcProbes(api);
+    expect(items).toHaveLength(2);
+    // The order of the list must not decide.
+    for (const probes of [items, items.toReversed()]) {
+      expect(summarizePqcReadiness([], probes)).toMatchObject({ tlsTotal: 1, tlsHybridPassing: 1 });
+    }
+    const markdown = buildPqcSummaryMarkdown([], items, '2026-12-19T18:00:00Z');
+    expect(markdown).toContain('1 / 1 hybrid negotiated');
+    expect(markdown).not.toContain('Classical only');
+  });
+
+  it('reads every page, so older deprecated assets still count', async () => {
+    const summary = {
+      total_assets: 250,
+      by_status: { quantum_safe: 200, hybrid_ready: 0, vulnerable_2030: 0, deprecated_now: 50 },
+      tls_endpoints_probed: 0,
+    };
+    const rows = {
+      'pqc.inventory_list': [
+        ...Array.from({ length: 200 }, (_, i) => cryptoAsset(i)),
+        ...Array.from({ length: 50 }, (_, i) => cryptoAsset(200 + i, 'deprecated_now')),
+      ],
+    };
+    const { api, calls } = pagedApi(rows, summary);
+    const { items, totals } = await loadPqcInventory(api);
+    const metrics = summarizePqcReadiness(items, [], totals);
+    expect(metrics).toMatchObject({
+      totalAssets: 250,
+      deprecatedNow: 50,
+      readinessPct: 80,
+      hndlImmediate: 50,
+      hndlReadinessPct: 80,
+    });
+    expect(pqcPartialNote(items, metrics)).toBeNull();
+    expect(calls).toEqual(['pqc.inventory_list', 'pqc.inventory_list', 'pqc.summary_get']);
+    const cbom = JSON.parse(buildCbomExportJson(items, [], totals)) as Record<string, unknown[]>;
+    expect(cbom.cryptoAssets).toHaveLength(250);
+    expect(cbom).not.toHaveProperty('partial');
+
+    // A scan that commits between two pages moves its rows ahead of the cursor, so page 2 lacks them.
+    const moved = { ...summary, total_assets: 350 };
+    moved.by_status = { ...summary.by_status, deprecated_now: 150 };
+    const during = await loadPqcInventory(pagedApi(rows, moved).api);
+    const partial = summarizePqcReadiness(during.items, [], during.totals);
+    expect(partial).toMatchObject({ totalAssets: 350, deprecatedNow: 150, hndlReadinessPct: null });
+    expect(pqcPartialNote(during.items, partial)).toContain('Showing 250 of 350 crypto assets');
+
+    // One page is one consistent read and needs no second request.
+    const small = pagedApi({ 'pqc.inventory_list': [cryptoAsset(1)] });
+    expect((await loadPqcInventory(small.api)).totals).toBeNull();
+    expect(small.calls).toEqual(['pqc.inventory_list']);
+  });
+
+  it('says what is left out when the inventory is longer than the list', async () => {
+    const summary = {
+      total_assets: MAX_LISTED_ROWS + 450,
+      by_status: {
+        quantum_safe: MAX_LISTED_ROWS,
+        hybrid_ready: 0,
+        vulnerable_2030: 50,
+        deprecated_now: 400,
+      },
+      tls_endpoints_probed: 1,
+    };
+    const { api } = pagedApi(
+      {
+        'pqc.inventory_list': [
+          ...Array.from({ length: MAX_LISTED_ROWS }, (_, i) => cryptoAsset(i)),
+          ...Array.from({ length: 450 }, (_, i) =>
+            cryptoAsset(MAX_LISTED_ROWS + i, 'deprecated_now')
+          ),
+        ],
+      },
+      summary
+    );
+    const { items, totals } = await loadPqcInventory(api);
+    expect(items).toHaveLength(MAX_LISTED_ROWS);
+    const metrics = summarizePqcReadiness(items, [], totals);
+    // The listed assets alone would report 100% and nothing deprecated.
+    expect(metrics).toMatchObject({
+      totalAssets: 2450,
+      deprecatedNow: 400,
+      vulnerable2030: 50,
+      readinessPct: 82,
+      hndlReadinessPct: null,
+    });
+    const note = 'Showing 2,000 of 2,450 crypto assets, newest first.';
+    expect(pqcPartialNote(items, metrics)).toContain(note);
+    expect(JSON.parse(buildCbomExportJson(items, [], totals))).toMatchObject({
+      partial: { note, crypto_assets_total: 2450, tls_endpoints_total: 0 },
+    });
+    expect(buildPqcSummaryMarkdown(items, [], '2026-12-19T18:00:00Z', totals)).toContain(note);
+
+    // A long probe history that still covers every endpoint is complete.
+    const history = Array.from({ length: MAX_LISTED_ROWS + 1 }, (_, i) =>
+      tlsProbe(`p-${i}`, new Date(Date.UTC(2026, 11, 19) - i * 60_000).toISOString(), true)
+    );
+    const probes = await loadPqcProbes(pagedApi({ 'pqc.tls_probes_list': history }, summary).api);
+    expect(probes.items).toHaveLength(MAX_LISTED_ROWS);
+    expect(
+      pqcPartialNote([], summarizePqcReadiness([], probes.items, null, probes.totals))
+    ).toBeNull();
+    const missing = await loadPqcProbes(
+      pagedApi({ 'pqc.tls_probes_list': history }, { ...summary, tls_endpoints_probed: 3 }).api
+    );
+    expect(
+      pqcPartialNote([], summarizePqcReadiness([], missing.items, null, missing.totals))
+    ).toContain('Showing 1 of 3 TLS endpoints.');
+  });
+
   it('renders /pqc screen with CNSA 2.0 milestones and honest Not run state', () => {
     const html = makeAppWrapper('admin', 'Posture', createElement(PqcReadinessScreen));
     expect(html).toContain('<h1>PQC readiness</h1>');
+    expect(html).toContain('do not apply <code>.panoptes-hndl.json</code>');
     expect(html).toContain('CNSA 2.0');
     expect(html).toContain('2027-01-01');
     expect(html).toContain('2031-12-31');
@@ -860,6 +1029,32 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     expect(bundle.content).toContain('Not run');
     expect(bundle.digest).toMatch(/^[0-9a-f]{64}$/);
 
+    const warned = complianceScorecardFrameworkSchema.parse({
+      framework: 'soc2',
+      total_controls: 28,
+      pass_controls: 1,
+      fail_controls: 0,
+      warn_controls: 5,
+      not_run_controls: 22,
+      open_findings: 0,
+      controls: [],
+    });
+    const warnedMd = await buildAuditEvidenceBundle('soc2', warned, [], 'markdown');
+    expect(warnedMd.content).toContain('1 pass, 5 warn, 0 fail, 22 not run (28 total)');
+    expect(warnedMd.content).toContain('Not recorded on the server');
+    const warnedJson = await buildAuditEvidenceBundle('soc2', warned, [], 'json');
+    expect(JSON.parse(warnedJson.content)).toMatchObject({
+      recorded_on_server: false,
+      summary: { warn_controls: 5 },
+    });
+    expect(frameworkCoverageTone(warned)).toBe('warn');
+    expect(frameworkCoverageTone({ ...warned, failing_controls: 1 })).toBe('stop');
+    expect(frameworkCoverageTone({ ...warned, warn_controls: 0 })).toBe('go');
+    expect(frameworkCoverageTone({ ...warned, passing_controls: 0, warn_controls: 0 })).toBe(
+      'neutral'
+    );
+    expect(frameworkCoverageTone(null)).toBe('neutral');
+
     const fwHtml = makeAppWrapper('admin', 'Posture', createElement(FrameworkCoveragePanel));
     for (const [, title] of SEVEN_FRAMEWORKS) {
       expect(fwHtml).toContain(title);
@@ -1133,6 +1328,39 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
       'apps/api/pnpm-lock.yaml',
     ]);
     expect(grouped[0]?.totalActive).toBe(2);
+  });
+
+  it('saves an evidence bundle only when the server returns one', async () => {
+    const request = { framework: 'soc2', format: 'markdown' } as const;
+    // compliance.evidence_export also answers not_found for a service that no longer exists.
+    for (const code of ['internal', 'unauthorized', 'not_found'] as const) {
+      const download = vi.fn();
+      const api = {
+        call: () => Promise.reject(new ApiError(code, 500)),
+      } as unknown as ApiClient;
+      await expect(exportEvidenceBundle(api, request, download)).rejects.toMatchObject({ code });
+      expect(download).not.toHaveBeenCalled();
+    }
+
+    const download = vi.fn();
+    const call = vi.fn(
+      (_name: string, _input: object, schema: { parse: (v: unknown) => unknown }) =>
+        Promise.resolve(
+          schema.parse({
+            digest_sha256: 'a'.repeat(64),
+            content: { untrusted: true, text: '# Evidence' },
+          })
+        )
+    );
+    await expect(
+      exportEvidenceBundle({ call } as unknown as ApiClient, request, download)
+    ).resolves.toBe('a'.repeat(64));
+    expect(call.mock.calls[0]?.slice(0, 2)).toEqual(['compliance.evidence_export', request]);
+    expect(download).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/^panoptes-evidence-soc2-\d{4}-\d{2}-\d{2}\.md$/),
+      '# Evidence',
+      'text/markdown'
+    );
   });
 
   it('validates all 7 LLM providers and custom Ollama / llama.cpp / LiteLLM endpoints safely', () => {

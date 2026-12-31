@@ -993,3 +993,414 @@ describe('Compliance v2 scorecard, SLAs, and SHA-256 evidence exports', () => {
       );
     }));
 });
+
+describe('Repeated drills', () => {
+  const later = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+  const drill = (extra: Record<string, unknown>) => ({
+    framework: 'soc2',
+    control_id: 'CC7.4',
+    drill_kind: 'incident_response',
+    title: 'Northwind Ledger incident response exercise',
+    outcome: 'passed',
+    ...extra,
+  });
+
+  async function soc2(app: Sql, actor: Actor, input: Record<string, unknown> = {}) {
+    const scorecard = complianceScorecardGet.output.parse(
+      await call(app, actor, 'compliance.scorecard_get', { framework: 'soc2', ...input }, later(60))
+    ).frameworks[0]!;
+    return {
+      scorecard,
+      control: (id: string) => scorecard.controls.find((c) => c.control_id === id)!,
+    };
+  }
+
+  it('returns a control to pass once an expired drill is renewed, and keeps both in the history', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, readToken, runToken } = await setupActors(owner);
+      await call(
+        app,
+        admin,
+        'controls.drills_record',
+        drill({ title: 'Q3 exercise', performed_date: '2026-08-01', valid_through: '2026-11-01' })
+      );
+      const before = await soc2(app, readToken);
+      expect(before.control('CC7.4')).toMatchObject({ status: 'warn', expired_evidence_count: 1 });
+      expect(before.scorecard.expired_evidence).toBe(1);
+
+      // The renewal has another title. The kind and service decide what it replaces.
+      await call(
+        app,
+        admin,
+        'controls.drills_record',
+        drill({ title: 'Q4 exercise', performed_date: '2026-12-01', valid_through: '2027-03-01' }),
+        later(1)
+      );
+      const after = await soc2(app, readToken);
+      expect(after.control('CC7.4')).toMatchObject({
+        status: 'pass',
+        expired_evidence_count: 0,
+        expiring_soon_count: 0,
+        earliest_expiry_at: new Date('2027-03-02T00:00:00.000Z'),
+        drill_count: 2,
+        latest_drill: { outcome: 'passed', expired: false },
+      });
+      expect(after.scorecard).toMatchObject({
+        pass_controls: 1,
+        warn_controls: 0,
+        expired_evidence: 0,
+        drills_recorded: 2,
+      });
+
+      const bundle = complianceEvidenceExport.output.parse(
+        await call(
+          app,
+          runToken,
+          'compliance.evidence_export',
+          { framework: 'soc2', format: 'json' },
+          later(60)
+        )
+      );
+      expect(JSON.parse(bundle.content.text)).toMatchObject({
+        totals: { pass_controls: 1, warn_controls: 0, expired_evidence: 0, drills_recorded: 2 },
+      });
+    }));
+
+  it('lets the newest result decide, in both directions and for a retest on the same day', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, readToken } = await setupActors(owner);
+      const sequences: [string, [string, string][], 'pass' | 'warn'][] = [
+        [
+          'CC7.4',
+          [
+            ['issues_found', '2026-11-01'],
+            ['passed', '2026-12-01'],
+          ],
+          'pass',
+        ],
+        [
+          'CC8.1',
+          [
+            ['passed', '2026-11-01'],
+            ['issues_found', '2026-12-01'],
+          ],
+          'warn',
+        ],
+      ];
+      // One day, several controls: a random row id must never decide the order.
+      for (const control of ['CC1.1', 'CC1.2', 'CC1.3', 'CC2.1', 'CC2.2', 'CC3.1', 'CC3.3']) {
+        sequences.push([
+          control,
+          [
+            ['issues_found', '2026-12-02'],
+            ['passed', '2026-12-02'],
+          ],
+          'pass',
+        ]);
+      }
+      for (const [control_id, drills] of sequences) {
+        for (const [index, [outcome, performed_date]] of drills.entries()) {
+          await call(
+            app,
+            admin,
+            'controls.drills_record',
+            drill({ control_id, outcome, performed_date }),
+            later(index)
+          );
+        }
+      }
+      const { control } = await soc2(app, readToken);
+      for (const [id, drills, status] of sequences) {
+        expect(control(id).status, id).toBe(status);
+        expect(control(id).drill_count, id).toBe(2);
+        expect(control(id).latest_drill?.outcome, id).toBe(drills[1]![0]);
+      }
+    }));
+
+  it('never lets a drill dated ahead hide the result of today', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, readToken } = await setupActors(owner);
+      const at = (iso: string) => new Date(iso);
+      const record = (now: string, extra: Record<string, unknown>) =>
+        call(app, admin, 'controls.drills_record', drill(extra), at(now));
+      const read = async (now: string) => {
+        const [scorecard] = complianceScorecardGet.output.parse(
+          await call(app, readToken, 'compliance.scorecard_get', { framework: 'soc2' }, at(now))
+        ).frameworks;
+        return (id: string) => scorecard!.controls.find((c) => c.control_id === id)!;
+      };
+
+      // A mistyped year. Drills are append-only, so nobody can remove the row.
+      await record('2026-12-04T18:00:00Z', { control_id: 'CC7.4', performed_date: '2027-06-01' });
+      const ahead = (await read('2026-12-05T07:00:00Z'))('CC7.4');
+      expect(ahead).toMatchObject({ status: 'not_run', evidence_count: 0, drill_count: 1 });
+      expect(ahead.latest_drill).toBeNull();
+      await record('2026-12-05T08:00:00Z', {
+        control_id: 'CC7.4',
+        outcome: 'issues_found',
+        performed_date: '2026-12-05',
+      });
+
+      // A dated drill is stored at 12:00 UTC and an undated one at the time of the request. On one
+      // day the one recorded last decides, whichever way round that puts the stored times.
+      await record('2026-12-05T08:00:00Z', { control_id: 'CC8.1', performed_date: '2026-12-05' });
+      expect((await read('2026-12-05T09:00:00Z'))('CC8.1').status).toBe('pass');
+      await record('2026-12-05T10:00:00Z', { control_id: 'CC8.1', outcome: 'issues_found' });
+      await record('2026-12-05T14:00:00Z', { control_id: 'CC9.1', outcome: 'issues_found' });
+      await record('2026-12-05T15:00:00Z', { control_id: 'CC9.1', performed_date: '2026-12-05' });
+
+      const control = await read('2026-12-08T09:00:00Z');
+      expect(control('CC7.4')).toMatchObject({
+        status: 'warn',
+        evidence_count: 1,
+        drill_count: 2,
+        latest_drill: { outcome: 'issues_found' },
+      });
+      expect(control('CC8.1')).toMatchObject({
+        status: 'warn',
+        latest_drill: { outcome: 'issues_found' },
+      });
+      expect(control('CC9.1')).toMatchObject({
+        status: 'pass',
+        latest_drill: { outcome: 'passed' },
+      });
+
+      // The drill counts from the day it names.
+      expect((await read('2027-06-01T01:00:00Z'))('CC7.4').status).toBe('pass');
+    }));
+
+  it('replaces only a drill of the same control, kind and service, and ignores a scheduled one', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, readToken } = await setupActors(owner);
+      const services = await owner<{ id: string }[]>`
+        insert into services (name, owner_account_id, criticality, sensitivity, created_at, changed_at, changed_by)
+        select name, ${admin.id}, 'high', 'internal', ${NOW}, ${NOW}, ${admin.id}
+        from unnest(array['Ledger API', 'Ledger Web']) as name
+        returning id`;
+      const expired = { performed_date: '2026-08-01', valid_through: '2026-11-01' };
+      const renewed = { performed_date: '2026-12-01', valid_through: '2027-03-01' };
+      const record = (minute: number, extra: Record<string, unknown>) =>
+        call(app, admin, 'controls.drills_record', drill(extra), later(minute));
+
+      // Another control with the same kind.
+      await record(0, { control_id: 'CC7.3', ...expired });
+      await record(1, { control_id: 'CC7.4', ...renewed });
+      // Another kind on one control.
+      await record(2, { control_id: 'CC8.1', drill_kind: 'backup_restore', ...expired });
+      await record(3, { control_id: 'CC8.1', drill_kind: 'failover', ...renewed });
+      // Another service on one control.
+      await record(4, { control_id: 'CC9.1', service_id: services[0]!.id, ...expired });
+      await record(5, { control_id: 'CC9.1', service_id: services[1]!.id, ...renewed });
+      // A plan for the next exercise is no result.
+      await record(6, { control_id: 'CC9.2', outcome: 'issues_found', ...renewed });
+      await record(7, {
+        control_id: 'CC9.2',
+        outcome: 'scheduled',
+        performed_date: '2026-12-04',
+      });
+
+      // Nor is a plan that lapsed: the exercise never ran.
+      await record(8, {
+        control_id: 'A1.2',
+        outcome: 'scheduled',
+        performed_date: '2026-10-01',
+        valid_through: '2026-11-01',
+      });
+
+      const all = await soc2(app, readToken);
+      expect(all.control('A1.2')).toMatchObject({
+        status: 'not_run',
+        evidence_count: 0,
+        expired_evidence_count: 0,
+        drill_count: 1,
+      });
+      expect(all.control('CC7.3')).toMatchObject({ status: 'warn', expired_evidence_count: 1 });
+      expect(all.control('CC7.4')).toMatchObject({ status: 'pass', expired_evidence_count: 0 });
+      expect(all.control('CC8.1')).toMatchObject({ status: 'warn', expired_evidence_count: 1 });
+      expect(all.control('CC9.1')).toMatchObject({ status: 'warn', expired_evidence_count: 1 });
+      expect(all.control('CC9.2')).toMatchObject({
+        status: 'warn',
+        latest_drill: { outcome: 'scheduled' },
+      });
+      expect(all.scorecard.expired_evidence).toBe(3);
+
+      const web = await soc2(app, readToken, { service_id: services[1]!.id });
+      expect(web.control('CC9.1')).toMatchObject({ status: 'pass', expired_evidence_count: 0 });
+    }));
+});
+
+describe('All-framework evidence bundles', () => {
+  it('counts one finding and one expiring reference once, in the bundle and in its receipt', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, readToken, runToken } = await setupActors(owner);
+      const [asset] = await owner<{ id: string }[]>`
+        insert into assets (kind, key, name)
+        values ('repo', 'repo:acme/ledger', 'acme/ledger') returning id`;
+      const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000);
+      // 30 h: past the 24 h SOC 2 and ISO overrides below. 21 h: at risk there. 1 h: neither.
+      for (const hours of [30, 21, 1]) {
+        await owner`
+          insert into findings
+            (source, asset_id, rule_id, fingerprint, title, severity, status, first_seen_at, last_seen_at)
+          values ('scanner', ${asset!.id}, 'gitleaks:generic-api-key', ${`fp-${hours}`},
+                  'Leaked API token', 'critical', 'open', ${hoursAgo(hours)}, ${NOW})`;
+      }
+      for (const framework of ['soc2', 'iso27001']) {
+        await call(app, admin, 'compliance.sla_set', {
+          framework,
+          severity: 'critical',
+          remediate_within_hours: 24,
+        });
+      }
+      const desk = { framework: 'NIST SP 800-53 Rev. 5', control_id: 'CM-8' };
+      await invoke(ctxFor(app, admin, NOW), 'controls.update', {
+        ...desk,
+        revision: 0,
+        action: 'submit',
+        reference: 'CM8-LEDGER-Q4',
+        summary: 'Component baseline',
+        valid_through: '2026-12-20',
+      });
+      await invoke(ctxFor(app, admin, NOW), 'controls.update', {
+        ...desk,
+        revision: 1,
+        action: 'approve',
+        slot: 1,
+        review_note: 'Approved',
+      });
+      await call(app, admin, 'controls.drills_record', {
+        framework: 'soc2',
+        control_id: 'CC7.4',
+        drill_kind: 'incident_response',
+        title: 'Northwind Ledger exercise',
+        outcome: 'passed',
+        performed_date: '2026-12-01',
+        valid_through: '2026-12-31',
+      });
+
+      const bundle = complianceEvidenceExport.output.parse(
+        await call(app, runToken, 'compliance.evidence_export', {
+          framework: 'all',
+          format: 'json',
+        })
+      );
+      const parsed = JSON.parse(bundle.content.text) as {
+        totals: Record<string, number>;
+        sla_rules: { framework: string | null; severity: string; remediate_within_hours: number }[];
+        clock_reconciliation: {
+          by_severity: { severity: string; framework_sla_hours: number }[];
+        };
+        frameworks: {
+          framework: string;
+          open_findings: number;
+          sla_breaches: number;
+          expiring_soon_evidence: number;
+        }[];
+      };
+      // The rows keep each framework's own count, so adding them up overcounts.
+      const sum = (key: 'open_findings' | 'sla_breaches' | 'expiring_soon_evidence') =>
+        parsed.frameworks.reduce((n, fw) => n + fw[key], 0);
+      expect(sum('open_findings')).toBeGreaterThan(3);
+      expect(sum('sla_breaches')).toBe(2);
+      expect(sum('expiring_soon_evidence')).toBeGreaterThan(2);
+      expect(parsed.totals).toMatchObject({
+        open_findings: 3,
+        sla_breaches: 1,
+        sla_at_risk: 1,
+        drills_recorded: 1,
+        expiring_soon_evidence: 2, // one shared desk reference and one drill
+        expired_evidence: 0,
+      });
+      const receipts = complianceEvidenceList.output.parse(
+        await call(app, readToken, 'compliance.evidence_list', {})
+      );
+      expect(JSON.parse(receipts.items[0]!.summary.text)).toMatchObject({
+        open_findings: 3,
+        sla_breaches: 1,
+      });
+
+      // A reader can see which rule produced the breach, and the shared clock still uses 72 h.
+      expect(parsed.sla_rules.filter((rule) => rule.severity === 'critical')).toEqual([
+        expect.objectContaining({ framework: null, remediate_within_hours: 72 }),
+        expect.objectContaining({ framework: 'soc2', remediate_within_hours: 24 }),
+        expect.objectContaining({ framework: 'iso27001', remediate_within_hours: 24 }),
+      ]);
+      expect(parsed.clock_reconciliation.by_severity).toContainEqual(
+        expect.objectContaining({ severity: 'critical', framework_sla_hours: 72 })
+      );
+      const exported = async (format: string) =>
+        complianceEvidenceExport.output.parse(
+          await call(app, runToken, 'compliance.evidence_export', { framework: 'all', format })
+        ).content.text;
+      const md = await exported('markdown');
+      expect(md).toContain('| critical | global | 72 |');
+      expect(md).toContain('| critical | soc2 | 24 |');
+      expect(await exported('csv')).toContain('soc2 critical=24h');
+      const oscal = JSON.parse(await exported('oscal_summary')) as {
+        'assessment-results': { results: { props: { name: string; value: string }[] }[] };
+      };
+      const criticalHours = oscal['assessment-results'].results.map((result) => [
+        result.props.find((prop) => prop.name === 'framework_id')?.value,
+        result.props.find((prop) => prop.name === 'framework_sla_critical_hours')?.value,
+      ]);
+      expect(criticalHours).toContainEqual(['soc2', '24']);
+      expect(criticalHours).toContainEqual(['cis', '72']);
+    }));
+
+  it('writes text that looks like a formula as text in the CSV bundle', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, member } = await setupActors(owner);
+      await owner`
+        update accounts set display_name = '=HYPERLINK("https://example.com/x","open")'
+        where id = ${member.id}`;
+      // The third name would open a quoted cell that swallows the rows below it.
+      const names = ['Ledger,=1+1', 'Ledger,"=1+1",x', 'Ledger, "=1+1', 'Ledger\n=1+1'];
+      const services = await owner<{ id: string }[]>`
+        insert into services (name, owner_account_id, criticality, sensitivity, created_at, changed_at, changed_by)
+        select name, ${admin.id}, 'high', 'internal', ${NOW}, ${NOW}, ${admin.id}
+        from unnest(${names}::text[]) as name
+        returning id`;
+      const exports: string[] = [];
+      for (const { id } of services) {
+        await call(app, admin, 'controls.drills_record', {
+          framework: 'soc2',
+          control_id: 'CC7.4',
+          service_id: id,
+          drill_kind: 'incident_response',
+          title: 'Northwind Ledger exercise',
+          owner_account_id: member.id,
+          outcome: 'passed',
+          performed_date: '2026-12-01',
+        });
+        const { content } = complianceEvidenceExport.output.parse(
+          await call(app, member, 'compliance.evidence_export', {
+            framework: 'soc2',
+            format: 'csv',
+            service_id: id,
+          })
+        );
+        exports.push(content.text);
+      }
+      // Read cells as a lenient spreadsheet does: spaces may come before a quoted cell, and that cell
+      // may hold commas, quotes and newlines.
+      const read = exports.map((csv) =>
+        [...csv.matchAll(/(?:^|[,\n])[^\S\n]*(?:"((?:[^"]|"")*)"|([^,\n]*))/g)].map((match) =>
+          (match[1]?.replaceAll('""', '"') ?? match[2] ?? '').trim()
+        )
+      );
+      expect(read.map((cells) => cells.filter((cell) => /^[=+@-]/.test(cell)))).toEqual(
+        names.map(() => [])
+      );
+      for (const [index, cells] of read.entries()) {
+        expect(cells).toContain(`'=HYPERLINK("https://example.com/x","open")`);
+        // A reader that skips comment lines must reach the header, whatever the name holds.
+        const lines = exports[index]!.split('\n');
+        const header = lines.findIndex((line) => !line.startsWith('# '));
+        expect(lines[header]).toMatch(/^framework,/);
+        expect(lines.slice(0, header).join('\n')).toMatch(/# Scope: .*=1\+1/);
+      }
+      const csv = exports[0]!;
+      const row = csv.split('\n').find((line) => line.startsWith('soc2,CC7.4,'))!;
+      expect(row).toMatch(/^soc2,CC7\.4,[^']*,pass,0,0,0,0,1,/);
+    }));
+});

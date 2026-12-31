@@ -35,6 +35,7 @@ import {
   complianceSlaRuleFromRow,
   complianceSlaRuleSchema,
   controlRuleMappingFromRow,
+  csvCell,
   untrusted,
   untrustedTextSchema,
 } from '@panoptes/core';
@@ -479,6 +480,7 @@ interface ControlDrillSummaryRow {
   id: string;
   framework: ComplianceFramework;
   control_id: string;
+  service_id: string | null;
   drill_kind: ControlDrillKind;
   title: string;
   outcome: ControlDrillOutcome;
@@ -489,12 +491,48 @@ interface ControlDrillSummaryRow {
   expires_at: Date | null;
 }
 
+/** A completed drill dated after the evaluation day is no result yet, so it counts from that day. */
+const drillCounts = (drill: ControlDrillSummaryRow, asOf: Date): boolean =>
+  drill.outcome === 'scheduled' ||
+  drill.performed_at.toISOString().slice(0, 10) <= asOf.toISOString().slice(0, 10);
+
+/**
+ * The drills of one control that decide its status: the newest completed one of each kind and
+ * service. A renewal or retest replaces the result and expiry of an older drill, which stays in the
+ * history. A scheduled drill is a plan, so it replaces nothing. Rows must come newest first.
+ */
+function decidingDrills(newestFirst: readonly ControlDrillSummaryRow[]): ControlDrillSummaryRow[] {
+  const newest = new Map<string, ControlDrillSummaryRow>();
+  for (const drill of newestFirst) {
+    if (drill.outcome === 'scheduled') continue;
+    const key = `${drill.drill_kind}\0${drill.service_id ?? ''}`;
+    if (!newest.has(key)) newest.set(key, drill);
+  }
+  return [...newest.values()];
+}
+
+/** Totals over several frameworks that count each finding, evidence slot and drill once. */
+interface DistinctTotals {
+  open_findings: number;
+  sla_breaches: number;
+  sla_at_risk: number;
+  expiring_soon_evidence: number;
+  expired_evidence: number;
+}
+
+interface ScorecardEvaluation {
+  readonly scorecards: FrameworkScorecard[];
+  readonly totals: DistinctTotals;
+  /** Framework rules that replace a global rule, in framework order and then critical first. */
+  readonly slaOverrides: EffectiveSlaRule[];
+}
+
 async function evaluateScorecards(
   db: TransactionSql,
   asOf: Date,
   targetFrameworks: readonly ComplianceFramework[],
   scope: ResolvedServiceScope
-): Promise<FrameworkScorecard[]> {
+): Promise<ScorecardEvaluation> {
   const isServiceScoped = scope.mode === 'service';
   const serviceRepos = [...scope.repositories];
   const expiringCutoff = new Date(asOf.getTime() + EXPIRING_SOON_MS);
@@ -589,14 +627,15 @@ async function evaluateScorecards(
       from latest
       group by control_id`,
     db<ControlDrillSummaryRow[]>`
-      select d.id, d.framework, d.control_id, d.drill_kind, d.title, d.outcome,
+      select d.id, d.framework, d.control_id, d.service_id, d.drill_kind, d.title, d.outcome,
              left(o.display_name, 120) as owner_name,
              d.performed_at, d.reviewed_at, d.next_due_at, d.expires_at
       from control_drills d
       left join accounts o on o.id = d.owner_account_id and o.disabled_at is null
       where d.framework = any(${[...targetFrameworks]}::text[])
         ${isServiceScoped ? db`and d.service_id = ${scope.serviceId}::uuid` : db``}
-      order by d.performed_at desc, d.id desc`,
+      -- A dated drill is stored at 12:00 UTC, so on one day only the recording time gives the order.
+      order by (d.performed_at at time zone 'UTC')::date desc, d.created_at desc, d.id desc`,
     isServiceScoped
       ? serviceRepos.length === 0
         ? Promise.resolve<
@@ -775,7 +814,18 @@ async function evaluateScorecards(
     })
   );
 
-  return targetFrameworks.map((framework) => {
+  // One finding or desk slot can support several frameworks. Totals over all of them count it once.
+  const matchedOpenBuckets = new Map<string, { open: number; breached: number; late: number }>();
+  const matchedDeskControls = new Set<string>();
+  const totals: DistinctTotals = {
+    open_findings: 0,
+    sla_breaches: 0,
+    sla_at_risk: 0,
+    expiring_soon_evidence: 0,
+    expired_evidence: 0,
+  };
+
+  const scorecards = targetFrameworks.map((framework) => {
     const catalog = loadComplianceCatalog(framework);
     const slaMap = frameworkSlaMaps.get(framework)!;
     const openFindingAggRows = openFindingAggByProfile.get(slaFingerprint(slaMap)) ?? [];
@@ -839,6 +889,8 @@ async function evaluateScorecards(
     const fwMatchedDetectionKeys = new Set<string>();
     const fwMatchedDeskControls = new Set<string>();
     const fwMatchedDrills = new Map<string, ControlDrillSummaryRow>();
+    let fwDrillsExpired = 0;
+    let fwDrillsExpiringSoon = 0;
     let fwCountedTls = false;
     let fwCountedSbomAll = false;
     let fwCountedCbomOnly = false;
@@ -986,7 +1038,8 @@ async function evaluateScorecards(
       }
 
       // Control drill records for (framework, controlId).
-      const controlDrills = drillsByFwControl.get(`${framework}\0${controlId}`) ?? [];
+      const loggedDrills = drillsByFwControl.get(`${framework}\0${controlId}`) ?? [];
+      const controlDrills = loggedDrills.filter((drill) => drillCounts(drill, asOf));
       let passedValidDrills = 0;
       let drillIssues = 0;
       let drillExpired = 0;
@@ -994,8 +1047,18 @@ async function evaluateScorecards(
       let evaluatedDrills = 0;
       let latestDrillReviewedAt: Date | null = null;
       let earliestDrillExpiry: Date | null = null;
+      for (const drill of loggedDrills) fwMatchedDrills.set(drill.id, drill);
       for (const drill of controlDrills) {
-        fwMatchedDrills.set(drill.id, drill);
+        if (drill.outcome !== 'scheduled') evaluatedDrills += 1;
+        if (
+          drill.reviewed_at &&
+          (latestDrillReviewedAt === null ||
+            drill.reviewed_at.getTime() > latestDrillReviewedAt.getTime())
+        ) {
+          latestDrillReviewedAt = drill.reviewed_at;
+        }
+      }
+      for (const drill of decidingDrills(controlDrills)) {
         const isExpired = drill.expires_at !== null && drill.expires_at.getTime() <= asOf.getTime();
         const isExpiringSoon =
           !isExpired &&
@@ -1008,16 +1071,6 @@ async function evaluateScorecards(
         } else if (drill.outcome === 'passed' && !isExpired) {
           passedValidDrills += 1;
         }
-        if (drill.outcome === 'passed' || drill.outcome === 'issues_found' || isExpired) {
-          evaluatedDrills += 1;
-        }
-        if (
-          drill.reviewed_at &&
-          (latestDrillReviewedAt === null ||
-            drill.reviewed_at.getTime() > latestDrillReviewedAt.getTime())
-        ) {
-          latestDrillReviewedAt = drill.reviewed_at;
-        }
         if (
           drill.expires_at &&
           (earliestDrillExpiry === null ||
@@ -1026,6 +1079,8 @@ async function evaluateScorecards(
           earliestDrillExpiry = drill.expires_at;
         }
       }
+      fwDrillsExpired += drillExpired;
+      fwDrillsExpiringSoon += drillExpiringSoon;
       const newestDrill = controlDrills[0] ?? null;
       const latestDrill =
         newestDrill === null
@@ -1126,7 +1181,7 @@ async function evaluateScorecards(
         earliest_expiry_at: earliestExpiryAt,
         expiring_soon_count: expiringSoonCount,
         expired_evidence_count: expiredEvidenceCount,
-        drill_count: controlDrills.length,
+        drill_count: loggedDrills.length,
         latest_drill: latestDrill,
         evidence_count: totalEvidence,
         open_findings: openFindings,
@@ -1153,10 +1208,18 @@ async function evaluateScorecards(
     let fwOpenCount = 0;
     let fwBreachedCount = 0;
     let fwAtRiskCount = 0;
-    for (const bucket of fwMatchedOpenBuckets.values()) {
+    for (const [key, bucket] of fwMatchedOpenBuckets) {
       fwOpenCount += bucket.open_count;
       fwBreachedCount += bucket.breached_count;
       fwAtRiskCount += bucket.at_risk_count;
+      // Both SLA counts are "first seen before a cutoff", so in one bucket the strictest framework's
+      // findings include those of every other framework and the largest count is the distinct one.
+      const seen = matchedOpenBuckets.get(key) ?? { open: 0, breached: 0, late: 0 };
+      matchedOpenBuckets.set(key, {
+        open: Math.max(seen.open, bucket.open_count),
+        breached: Math.max(seen.breached, bucket.breached_count),
+        late: Math.max(seen.late, bucket.breached_count + bucket.at_risk_count),
+      });
     }
 
     let fwUniqueEvidence = fwOpenCount;
@@ -1179,26 +1242,20 @@ async function evaluateScorecards(
     }
     fwUniqueEvidence += fwMatchedDetectionKeys.size;
 
-    let fwExpiringSoon = 0;
-    let fwExpired = 0;
+    let fwExpiringSoon = fwDrillsExpiringSoon;
+    let fwExpired = fwDrillsExpired;
+    totals.expiring_soon_evidence += fwDrillsExpiringSoon;
+    totals.expired_evidence += fwDrillsExpired;
     for (const deskId of fwMatchedDeskControls) {
       const meta = deskMetaByControl.get(deskId);
       if (!meta) continue;
+      matchedDeskControls.add(deskId);
       fwUniqueEvidence += meta.approved + meta.expired;
       fwExpiringSoon += meta.expiring_soon;
       fwExpired += meta.expired;
     }
     for (const drill of fwMatchedDrills.values()) {
-      const isExpired = drill.expires_at !== null && drill.expires_at.getTime() <= asOf.getTime();
-      const isExpiringSoon =
-        !isExpired &&
-        drill.expires_at !== null &&
-        drill.expires_at.getTime() <= expiringCutoff.getTime();
-      if (isExpired) fwExpired += 1;
-      if (isExpiringSoon) fwExpiringSoon += 1;
-      if (drill.outcome === 'passed' || drill.outcome === 'issues_found' || isExpired) {
-        fwUniqueEvidence += 1;
-      }
+      if (drill.outcome !== 'scheduled' && drillCounts(drill, asOf)) fwUniqueEvidence += 1;
     }
 
     const fwHasAccessReviewControls = controls.some((c) =>
@@ -1244,20 +1301,43 @@ async function evaluateScorecards(
       controls,
     });
   });
+
+  for (const bucket of matchedOpenBuckets.values()) {
+    totals.open_findings += bucket.open;
+    totals.sla_breaches += bucket.breached;
+    totals.sla_at_risk += bucket.late - bucket.breached;
+  }
+  for (const deskId of matchedDeskControls) {
+    const meta = deskMetaByControl.get(deskId);
+    totals.expiring_soon_evidence += meta?.expiring_soon ?? 0;
+    totals.expired_evidence += meta?.expired ?? 0;
+  }
+  const slaOverrides = targetFrameworks.flatMap((framework) =>
+    [...SEVERITIES]
+      .reverse()
+      .map((severity) => frameworkSlaOverrides.get(framework)?.get(severity))
+      .filter((rule): rule is EffectiveSlaRule => rule !== undefined)
+  );
+  return { scorecards, totals, slaOverrides };
 }
 
-function csvCell(value: string | number | null): string {
-  const text = value === null ? '' : String(value);
-  if (/[",\r\n]/.test(text)) return `"${text.replaceAll('"', '""')}"`;
-  return text;
-}
+const csvValue = (value: string | number | null): string =>
+  typeof value === 'number' ? String(value) : csvCell(value ?? '');
+
+/**
+ * Readers skip lines that start with `#`, so a comment is not quoted as a whole. A spreadsheet still
+ * splits it at its commas, so no part may start as a formula or open a quoted cell.
+ */
+const csvComment = (text: string): string =>
+  `# ${text.replace(/[\r\n]+/g, ' ').replace(/,(?=\s*["=+\-@])/g, ",'")}\n`;
 
 function renderEvidenceBundle(
   format: ComplianceExportFormat,
   framework: ComplianceExportFramework,
   asOf: Date,
-  scorecards: readonly FrameworkScorecard[],
+  { scorecards, totals: distinct }: ScorecardEvaluation,
   slaRules: readonly EffectiveSlaRule[],
+  slaOverrides: readonly EffectiveSlaRule[],
   coverageScope: ComplianceCoverageScope,
   clockPolicy: ClockPolicy,
   installation: InstallationIdentity
@@ -1278,15 +1358,17 @@ function renderEvidenceBundle(
     fail_controls: scorecards.reduce((n, f) => n + f.fail_controls, 0),
     warn_controls: scorecards.reduce((n, f) => n + f.warn_controls, 0),
     not_run_controls: scorecards.reduce((n, f) => n + f.not_run_controls, 0),
-    open_findings: scorecards.reduce((n, f) => n + f.open_findings, 0),
-    sla_breaches: scorecards.reduce((n, f) => n + f.sla_breaches, 0),
-    sla_at_risk: scorecards.reduce((n, f) => n + f.sla_at_risk, 0),
+    open_findings: distinct.open_findings,
+    sla_breaches: distinct.sla_breaches,
+    sla_at_risk: distinct.sla_at_risk,
     drills_recorded: scorecards.reduce((n, f) => n + f.drills_recorded, 0),
-    expiring_soon_evidence: scorecards.reduce((n, f) => n + f.expiring_soon_evidence, 0),
-    expired_evidence: scorecards.reduce((n, f) => n + f.expired_evidence, 0),
+    expiring_soon_evidence: distinct.expiring_soon_evidence,
+    expired_evidence: distinct.expired_evidence,
   };
 
+  // One rule per severity only. An override here would replace the global rule for every framework.
   const clockReconciliation = buildClockReconciliationSummary(clockPolicy, slaRules);
+  const listedSlaRules = [...slaRules, ...slaOverrides];
 
   if (format === 'json') {
     const payload = {
@@ -1304,7 +1386,7 @@ function renderEvidenceBundle(
       clock_policy: clockPolicy,
       clock_reconciliation: clockReconciliation,
       totals,
-      sla_rules: slaRules,
+      sla_rules: listedSlaRules,
       frameworks: scorecards.map((fw) => ({
         framework: fw.framework,
         name: fw.name,
@@ -1395,7 +1477,7 @@ function renderEvidenceBundle(
           c.desk_control_id,
           c.desk_approved_evidence,
         ]
-          .map(csvCell)
+          .map(csvValue)
           .join(',')
       )
     );
@@ -1403,11 +1485,16 @@ function renderEvidenceBundle(
       content:
         `# ${COMPLIANCE_EVIDENCE_NOTE}\n` +
         `# ${NOT_AUDIT_ATTESTATION_NOTICE}\n` +
-        `# Installation: ${formatInstallationLabel(installation)}\n` +
-        `# Scope: ${coverageScope.summary}\n` +
+        csvComment(`Installation: ${formatInstallationLabel(installation)}`) +
+        csvComment(`Scope: ${coverageScope.summary}`) +
         `# Clock policy: ${clockPolicy.explanation}\n` +
         `# Clock starts: work_queue=${clockReconciliation.work_queue_clock_start}, framework_sla=${clockReconciliation.framework_sla_clock_start}\n` +
         `# Critical windows: workflow=${clockPolicy.work_queue_deadline.critical_hours}h (${clockPolicy.work_queue_deadline.critical_days}d), framework_sla=${clockPolicy.framework_remediation_sla.critical_hours}h, retest=${clockReconciliation.critical_retest_hours}h, escalate_at=${clockReconciliation.escalate_at_pct}% (${clockReconciliation.critical_at_risk_after_hours}h), due_week=${clockReconciliation.work_queue_week_window_days}d\n` +
+        (slaOverrides.length === 0
+          ? ''
+          : `# Framework SLA overrides: ${slaOverrides
+              .map((r) => `${r.framework} ${r.severity}=${r.remediate_within_hours}h`)
+              .join('; ')}\n`) +
         `# Policy divergence warning: ${clockReconciliation.policy_divergence_warning ? (clockReconciliation.policy_divergence_summary ?? 'yes') : 'none'}\n` +
         `# Lifecycle rules: open/triaged active; awaiting_promotion tracks ${clockReconciliation.critical_retest_hours}h critical retest; dismissed (false_positive/accepted_risk/retired) excluded from breaches; reopened keeps first_seen_at; PR-only (pull:<repo>#<n>) included while active.\n` +
         `${header}\n${rows.join('\n')}\n`,
@@ -1508,7 +1595,10 @@ function renderEvidenceBundle(
             },
             {
               name: 'framework_sla_critical_hours',
-              value: String(clockPolicy.framework_remediation_sla.critical_hours),
+              value: String(
+                slaOverrides.find((r) => r.framework === fw.framework && r.severity === 'critical')
+                  ?.remediate_within_hours ?? clockPolicy.framework_remediation_sla.critical_hours
+              ),
             },
           ],
           observations: fw.controls.map((c) => ({
@@ -1591,10 +1681,13 @@ function renderEvidenceBundle(
       ([stateKey, ruleText]) => `- **${stateKey}:** ${ruleText}`
     ),
     '',
+    ...(slaOverrides.length === 0
+      ? []
+      : ['A framework row below replaces the global row of its severity for that framework.', '']),
     '| Severity | Scope | Remediate Within (Hours) | Retest Within (Hours) | Escalate At (%) |',
     '| --- | --- | ---: | ---: | ---: |'
   );
-  for (const rule of slaRules) {
+  for (const rule of listedSlaRules) {
     lines.push(
       `| ${rule.severity} | ${rule.framework ?? 'global'} | ${rule.remediate_within_hours} | ${rule.retest_within_hours} | ${rule.escalate_at_pct}% |`
     );
@@ -1703,7 +1796,7 @@ export const complianceScorecardGet = defineCapability({
     const scope = await resolveServiceScope(ctx.db, input.service_id ?? null);
     const targetFrameworks: readonly ComplianceFramework[] =
       input.framework === undefined ? COMPLIANCE_FRAMEWORKS : [input.framework];
-    const [frameworks, clock_policy] = await Promise.all([
+    const [{ scorecards: frameworks }, clock_policy] = await Promise.all([
       evaluateScorecards(ctx.db, asOf, targetFrameworks, scope),
       loadClockPolicy(ctx.db, input.framework ?? null),
     ]);
@@ -1822,7 +1915,7 @@ export const complianceEvidenceExport = defineCapability({
     const scope = await resolveServiceScope(ctx.db, input.service_id ?? null);
     const targetFrameworks: readonly ComplianceFramework[] =
       input.framework === 'all' ? COMPLIANCE_FRAMEWORKS : [input.framework];
-    const [scorecards, slaMap, clockPolicy] = await Promise.all([
+    const [evaluation, slaMap, clockPolicy] = await Promise.all([
       evaluateScorecards(ctx.db, asOf, targetFrameworks, scope),
       loadEffectiveSlaMap(ctx.db, input.framework === 'all' ? null : input.framework),
       loadClockPolicy(ctx.db, input.framework === 'all' ? null : input.framework),
@@ -1832,6 +1925,7 @@ export const complianceEvidenceExport = defineCapability({
       .map((sev) => slaMap.get(sev))
       .filter((r): r is EffectiveSlaRule => r !== undefined);
 
+    const { scorecards, totals } = evaluation;
     const totalControls = scorecards.reduce((n, f) => n + f.total_controls, 0);
     const notRunControls = scorecards.reduce((n, f) => n + f.not_run_controls, 0);
     const coverageScope = buildCoverageScope(scope, totalControls, notRunControls);
@@ -1840,8 +1934,10 @@ export const complianceEvidenceExport = defineCapability({
       input.format,
       input.framework,
       asOf,
-      scorecards,
+      evaluation,
       slaRules,
+      // One framework's rules already include its overrides.
+      input.framework === 'all' ? evaluation.slaOverrides : [],
       coverageScope,
       clockPolicy,
       installation
@@ -1861,8 +1957,8 @@ export const complianceEvidenceExport = defineCapability({
       warn_controls: scorecards.reduce((n, f) => n + f.warn_controls, 0),
       fail_controls: scorecards.reduce((n, f) => n + f.fail_controls, 0),
       not_run_controls: notRunControls,
-      open_findings: scorecards.reduce((n, f) => n + f.open_findings, 0),
-      sla_breaches: scorecards.reduce((n, f) => n + f.sla_breaches, 0),
+      open_findings: totals.open_findings,
+      sla_breaches: totals.sla_breaches,
       as_of: asOf.toISOString(),
     };
     const createdBy = ctx.actor.kind === 'account' ? ctx.actor.id : null;

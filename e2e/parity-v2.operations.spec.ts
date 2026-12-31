@@ -427,3 +427,76 @@ test('Upgraded Alert Sinks (/providers), Multi-LLM (/models), 7-Framework Scorec
 
   assertCleanBrowser();
 });
+
+test('A failed evidence export, framework warnings and a long crypto inventory are shown as they are', async ({
+  page,
+  desk,
+}) => {
+  await desk.owner`
+    insert into control_drills
+      (framework, control_id, drill_kind, title, outcome, performed_at, recorded_by)
+    values ('soc2', 'CC7.4', 'incident_response', 'Northwind Ledger exercise', 'issues_found',
+            now() - interval '1 day', ${desk.accountId})`;
+
+  // 1. /controls: warnings show on the card and in the totals.
+  await page.goto(desk.origin + '/controls');
+  const card = page
+    .getByRole('group', { name: 'Compliance frameworks' })
+    .getByRole('button', { name: /SOC 2/ });
+  await expect(card).toContainText('0 pass / 1 warn / 0 fail');
+  await expect(card.locator('.parity-pill')).toHaveAttribute('data-tone', 'warn');
+  await card.click();
+  await expect(page.locator('.parity-kpi').filter({ hasText: 'Warning' })).toContainText('1');
+
+  // A failed export saves nothing and shows no checksum. The next attempt works.
+  const downloads: string[] = [];
+  page.on('download', (file) => downloads.push(file.suggestedFilename()));
+  const checksum = page.getByText(/Last automated check coverage bundle SHA-256:/);
+  await page.route(
+    '**/api/v1/capabilities/compliance.evidence_export',
+    (route) => route.fulfill({ status: 503, json: { error: { code: 'internal' } } }),
+    { times: 1 }
+  );
+  await button(page, 'Export bundle (MD)').click();
+  await expect(page.getByRole('alert').filter({ hasText: 'The request failed.' })).toBeVisible();
+  await expect(checksum).toBeHidden();
+  await expectNoAxeViolations(page, 'controls-export-failed');
+  await fits(page);
+  expect(downloads).toEqual([]);
+  await button(page, 'Export bundle (MD)').click();
+  await expect(checksum).toBeVisible();
+  await expect.poll(() => downloads).toEqual([expect.stringMatching(/soc2.*\.md$/)]);
+
+  // 2. /pqc: the totals cover every page of the list, and the table draws the rest on request.
+  const [repo] = await desk.owner<{ id: string }[]>`
+    insert into repos(name, url, branches)
+    values ('demo/api-service', 'https://github.com/demo/api-service.git', array['main'])
+    returning id`;
+  if (!repo) throw new Error('Repo fixture failed');
+  // The one deprecated asset is the oldest, so it is on the second page of the list.
+  await desk.owner`
+    insert into pqc_crypto_assets
+      (repo_id, branch, source_path, line_number, asset_type, algorithm, primitive, pqc_status, observed_at)
+    select ${repo.id}, 'main', 'src/ledger/hash-' || n || '.ts', n, 'algorithm',
+           case n when 1 then 'MD5' else 'SHA-384' end, 'hash',
+           case n when 1 then 'deprecated_now' else 'quantum_safe' end,
+           now() - interval '1 day' + n * interval '1 minute'
+    from generate_series(1, 230) n`;
+  await page.goto(desk.origin + '/pqc');
+  const total = (term: string) =>
+    page
+      .locator('.parity-kpi')
+      .filter({ has: page.getByText(term, { exact: true }) })
+      .locator('dd');
+  await expect(total('CBOM assets')).toHaveText('230');
+  await expect(total('Deprecated now')).toHaveText('1');
+  await expect(total('HNDL immediate')).toHaveText('1');
+  await expect(page.getByText('Action now', { exact: true })).toBeVisible();
+  await expect(page.getByText('Partial list', { exact: true })).toBeHidden();
+  await expect(page.getByText('200 of 230 rows shown.')).toBeVisible();
+  await button(page, 'Show more').click();
+  await expect(page.getByText('src/ledger/hash-1.ts:1', { exact: true })).toBeVisible();
+  await expect(button(page, 'Show more')).toBeHidden();
+  await expectNoAxeViolations(page, 'pqc-long-inventory');
+  await fits(page);
+});
