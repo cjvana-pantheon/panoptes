@@ -111,9 +111,25 @@ return {
    - **Manage access in Authentik groups (`idp_groups`):** Set `PANOPTES_OIDC_TRUST_MODE=idp_groups`, `PANOPTES_OIDC_ALLOWED_GROUPS=panoptes-users`, `PANOPTES_OIDC_ADMIN_GROUPS=panoptes-admins`, and `PANOPTES_OIDC_SCOPES="openid email profile groups"`. Add users to `panoptes-users` or `panoptes-admins` in Authentik with no email-domain allowlist required.
    - **Manage access in Authentik Application Policy Bindings (`issuer`):** Attach group or user policy bindings directly on your Authentik Application for Panoptes, then set `PANOPTES_OIDC_TRUST_MODE=issuer` (with optional `PANOPTES_OIDC_ADMIN_GROUPS=panoptes-admins`). Only users permitted by Authentik's application policy receive an ID token for the Panoptes client.
 
+## Demote an administrator
+
+With `PANOPTES_OIDC_ADMIN_GROUPS` set, a person removed from every administrator group is demoted when they next complete single sign-on. Panoptes changes the role to `member`, revokes their API tokens and unused sign-in links, and clears their runner pairing. Sessions that are still open keep working with member access. **Audit log** records the role change with the number of tokens revoked.
+
+Some removals do not end the tokens and links. In these cases use **Suspend access** or **Revoke sessions and tokens** in **Team access** (`/people`):
+
+- **The person has not signed in since the removal.** Panoptes does not poll the identity provider.
+- **The trust mode is `idp_groups` and the person is in none of the listed groups.** Sign-in is refused with `403` and the account does not change. The administrator role, tokens and links all stay. Use **Suspend access**.
+- **The ID token has no `groups` claim.** In the other trust modes the role changes, but the tokens and links stay, and no later sign-in revokes them. The audit entry has the reason `no_groups_claim`. Request the `groups` scope. Some identity providers leave the claim out when a person is in no group.
+
+The last active administrator keeps the role and credentials. Make another person an administrator first.
+
 ## Troubleshooting
 
+A browser that is refused on `/auth/oidc/start` or `/auth/oidc/callback` gets a page with a link back to sign-in. Other clients get the JSON error. Both keep the status code, and neither names the failed check.
+
 - **Startup fails with `PANOPTES_OIDC_CLIENT_SECRET_FILE must have owner-only permissions (0400)`:** Run `chmod 0400` on the mounted secret file and ensure it is a regular file, not a symlink.
-- **Callback returns `401`:** Inspect `audit_log` for `capability = 'auth.failed'`. Fixed `reason` codes distinguish `state_mismatch`, `cookie_expired`, `claim_nonce`, `signature`, `claim_exp`, and `email_unverified` without recording token payloads.
-- **Callback returns `403`:** Check the active trust mode: in `allowlist` mode confirm the verified email matches `allowed_domains`/`allowed_emails`; in `existing_accounts` mode confirm an active (non-suspended) account exists in **Team access** (`/people`); in `idp_groups` mode confirm the ID token `groups` claim includes an entry from `allowed_groups` or `admin_groups` and `groups` is requested in `scopes`; in all modes confirm the account is not suspended in **Team access**.
+- **Callback returns `401` ("Sign-in did not finish"):** Inspect `audit_log` for `capability = 'auth.failed'`. Fixed `reason` codes distinguish `state_mismatch`, `cookie_expired`, `claim_nonce`, `signature`, `claim_exp`, and `email_unverified` without recording token payloads.
+- **Callback returns `403` ("This account does not have access"):** Check the active trust mode: in `allowlist` mode confirm the verified email matches `allowed_domains`/`allowed_emails`; in `existing_accounts` mode confirm an active (non-suspended) account exists in **Team access** (`/people`); in `idp_groups` mode confirm the ID token `groups` claim includes an entry from `allowed_groups` or `admin_groups` and `groups` is requested in `scopes`; in all modes confirm the account is not suspended in **Team access**.
+- **`429` ("Too many sign-in attempts"):** More than 10 refused attempts came from one address within a minute. Wait the number of seconds in `Retry-After`.
+- **`503` ("Single sign-on is not available"):** Panoptes could not reach the identity provider, read its response or load the client secret. Check the issuer address, DNS and outbound access from the API. Check that the API can read the file in `PANOPTES_OIDC_CLIENT_SECRET_FILE`. For a secret saved in **Settings -> Integrations**, check that `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` still holds the key that encrypted it. If the key changed, save the client secret again.
 - **Interactive local demo mode:** To explore Panoptes locally with synthetic `Northwind Ledger` (`acme.example`) fixtures before wiring SSO, run `PANOPTES_DEMO_SEED=true pnpm demo` against a local development database and open the printed one-time sign-in URL for `demo@northwind.example`.

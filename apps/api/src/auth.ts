@@ -28,7 +28,7 @@ import {
   parseCidrAllowlist,
 } from './trusted-proxy.js';
 import { cookieName, accountFor } from './session.js';
-import { requireJson } from './request.js';
+import { PublicError, RateLimitedError, requireJson } from './request.js';
 
 export interface AccessOptions {
   db: Sql;
@@ -146,7 +146,7 @@ export class Access {
     const now = this.options.now().getTime();
     const bucket = this.#limits.get(tag);
     if (bucket && bucket.end > now && bucket.count > 10) {
-      throw new PanoptesError('rate_limited', 'Please wait.');
+      throw new RateLimitedError(bucket.end, now);
     }
   }
 
@@ -170,7 +170,7 @@ export class Access {
     }
     if (bucket.count > 10) {
       if (bucket.count === 11) await auditAuthenticationLimited(this.options.db, tag);
-      throw new PanoptesError('rate_limited', 'Please wait.');
+      throw new RateLimitedError(bucket.end, now);
     }
     await auditFailedAuthentication(this.options.db, kind, tag, reason);
     throw new PanoptesError(code, 'Sign in to continue.');
@@ -291,12 +291,11 @@ export class Access {
     this.assertNotLimited(c);
     const auth = c.req.header('authorization');
     if (auth === undefined) {
-      if (serviceOnly)
-        throw new PanoptesError('unauthenticated', 'A service identity is required.');
+      if (serviceOnly) throw new PublicError('unauthenticated', 'A service identity is required.');
       return (await this.session(c)).actor;
     }
     if (getCookie(c, cookieName) !== undefined)
-      throw new PanoptesError('invalid_input', 'Use one authentication method.');
+      throw new PublicError('invalid_input', 'Use one authentication method.');
     const value = /^Bearer +([^\s]+)$/i.exec(auth)?.[1];
     if (!value) return this.denied(c, 'token');
     try {

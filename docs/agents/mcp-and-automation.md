@@ -95,15 +95,15 @@ Follow this five-step safe triage protocol on every autonomous workflow:
 
 ## Error handling contract
 
-| HTTP / error code                     | Safe agent action                                                                                                                  |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `400 invalid_input`                   | Re-read `input_schema` from `GET /api/v1/capabilities` or [docs/operations.json](../operations.json); fix arguments (never guess). |
-| `401 unauthenticated`                 | Stop immediately. Ask the credential owner to verify token expiry or revocation privately.                                         |
-| `403 forbidden`                       | Verify token scope, source pinning, or `account_only` restriction. Escalate to an authorized human operator.                       |
-| `404 not_found`                       | Confirm capability name and target UUID; report missing or expired historical records honestly.                                    |
-| `409 conflict`                        | Reload the current record, present the concurrent change to the operator, and ask for a fresh decision.                            |
-| `429 rate_limited`                    | Pause and honor the retry interval; apply bounded retries on idempotent reads only.                                                |
-| `500 internal` / timeout / disconnect | Treat any in-flight write as **unconfirmed**. Read state/receipts/history before taking further action.                            |
+| HTTP / error code                     | Safe agent action                                                                                                                                                                             |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400 invalid_input`                   | Correct the fields named in the message. If it names none, re-read `input_schema` from `GET /api/v1/capabilities` or [docs/operations.json](../operations.json); fix arguments (never guess). |
+| `401 unauthenticated`                 | Stop immediately. Ask the credential owner to verify token expiry or revocation privately.                                                                                                    |
+| `403 forbidden`                       | Verify token scope, source pinning, or `account_only` restriction. Escalate to an authorized human operator.                                                                                  |
+| `404 not_found`                       | Confirm capability name and target UUID; report missing or expired historical records honestly.                                                                                               |
+| `409 conflict`                        | Reload the current record, present the concurrent change to the operator, and ask for a fresh decision.                                                                                       |
+| `429 rate_limited`                    | Pause for the seconds in `Retry-After` if present; apply bounded retries on idempotent reads only.                                                                                            |
+| `500 internal` / timeout / disconnect | Treat any in-flight write as **unconfirmed**. Read state/receipts/history before taking further action.                                                                                       |
 
 ## Modifying MCP, REST, or CLI code
 

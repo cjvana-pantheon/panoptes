@@ -121,7 +121,7 @@ Another administrator manages your row. Before changing another person's access,
 | **Suspend access**                        | Blocks sign-in and preserves the role for possible restoration.                                     |
 | **Restore access**                        | Reactivates the previous role. Issue a new sign-in link.                                            |
 
-Each action in this table ends the person's sessions, invalidates unused sign-in links and revokes their API tokens. It also pauses drafts and clears the desk's runner pairing. Restoring access cannot revive those credentials. Replace affected job tokens and have the person review [their draft connection](investigations.md) separately. Desk access changes do not sign a person out of their external accounts.
+Each action in this table ends the person's sessions, invalidates unused sign-in links and revokes their API tokens. It also pauses drafts and clears the desk's runner pairing. Restoring access cannot revive those credentials. Replace affected job tokens and have the person review [their draft connection](investigations.md) separately. Desk access changes do not sign a person out of their external accounts. Removing someone from a single sign-on administrator group does not always end their tokens and links. Check [when it does](oidc-sso.md#demote-an-administrator).
 
 Suspending access keeps the person's assignments on record. Their active cases and findings appear in [My work](workflow.md) under **Unassigned**. Other team members can claim them. Restoring access reactivates any assignments the person still holds. Work that changed hands stays with its new owner.
 

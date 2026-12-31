@@ -199,15 +199,15 @@ Every evaluation creates a new decision. After an interruption, have a signed-in
 
 REST capability failures use `error.code` and `error.message`. An MCP tool failure can carry the same code in text even when HTTP succeeds. Keep error bodies private. Use the [runbook](operations-runbook.md) for installation problems.
 
-| Status and code                            | Next step                                                                                                      |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| 400 `invalid_input`                        | Check the current input schema, required pairs, content type and limits. Some rules depend on current state.   |
-| 401 `unauthenticated`                      | Stop. Ask the credential owner to verify expiry, revocation and account status privately.                      |
-| 403 `forbidden`                            | Check purpose, scope, exact source and account requirements. Hand the task to the authorized person if needed. |
-| 404 `not_found`                            | Recheck the operation list and approved record ID. Report the missing record if unresolved.                    |
-| 409 `conflict`                             | Reload the record and compare state, capacity and revision. Review any changed effect before proceeding.       |
-| 429 `rate_limited`                         | Pause. Honor any retry delay and use bounded retries for reads.                                                |
-| 500 `internal`, timeout or lost connection | Treat a write as unconfirmed. Check state, receipts or history before any retry. Escalate unresolved outcomes. |
+| Status and code                            | Next step                                                                                                                                                       |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400 `invalid_input`                        | Correct the fields named in the message. If it names none, check the input schema, required pairs, content type and limits. Some rules depend on current state. |
+| 401 `unauthenticated`                      | Stop. Ask the credential owner to verify expiry, revocation and account status privately.                                                                       |
+| 403 `forbidden`                            | Check purpose, scope, exact source and account requirements. Hand the task to the authorized person if needed.                                                  |
+| 404 `not_found`                            | Recheck the operation list and approved record ID. Report the missing record if unresolved.                                                                     |
+| 409 `conflict`                             | Reload the record and compare state, capacity and revision. Review any changed effect before proceeding.                                                        |
+| 429 `rate_limited`                         | Pause. Wait the seconds in `Retry-After` if present, and use bounded retries for reads.                                                                         |
+| 500 `internal`, timeout or lost connection | Treat a write as unconfirmed. Check state, receipts or history before any retry. Escalate unresolved outcomes.                                                  |
 
 An administrator can check **Audit log** by actor, capability, time and outcome. Token calls have a distinct actor. Routine successful reads leave no audit entry. Absence of an entry alone cannot prove the outcome.
 

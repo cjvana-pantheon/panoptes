@@ -37,7 +37,7 @@ Send JSON with `Content-Type: application/json` and bearer authentication. Gzip 
 
 - HTTP 200 with an empty object acknowledges the batch. When only some records are accepted, inspect `partialSuccess.rejectedLogRecords` and correct the rejected records.
 - HTTP 400 means the envelope or all submitted records failed validation. A mismatched service rejects the entire batch with 403. Check the token for 401 and service mapping or purpose for 403.
-- Reduce the batch for 413. Check encoding and content type for 415. For 429 or temporary service errors, use bounded retries with the original UIDs.
+- Reduce the batch for 413. Check encoding and content type for 415. For 429 or temporary service errors, wait the number of seconds in `Retry-After`, then use bounded retries with the original UIDs.
 
 ## High-volume SIEM and eBPF kernel EDR intake
 

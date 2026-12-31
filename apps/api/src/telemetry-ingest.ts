@@ -33,7 +33,7 @@ import {
 } from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
 import type { Access } from './auth.js';
-import { BodyLimit, boundedBody, publicError } from './request.js';
+import { BodyLimit, RateLimitedError, boundedBody, publicError } from './request.js';
 
 export const SIEM_MAX_BYTES = 10 * 1024 * 1024;
 export const EDR_MAX_BYTES = 5 * 1024 * 1024;
@@ -572,7 +572,10 @@ function handleTelemetryError(c: Context, error: unknown, limitMessage: string) 
   }
   if (code === 'forbidden') return c.json({ message }, 403);
   if (code === 'invalid_input') return c.json({ message }, 400);
-  c.header('retry-after', '5');
+  c.header(
+    'retry-after',
+    error instanceof RateLimitedError ? String(error.retryAfterSeconds) : '5'
+  );
   return c.json({ message }, code === 'rate_limited' ? 429 : 503);
 }
 

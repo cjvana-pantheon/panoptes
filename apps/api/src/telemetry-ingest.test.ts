@@ -962,6 +962,43 @@ describe('HTTP telemetry ingest endpoints', () => {
       }
     }));
 
+  it('sends the time left when failed credentials block a peer, and keeps 5 seconds for an outage', () =>
+    withRuntimeTestDb(async (db) => {
+      const start = new Date('2026-12-19T12:00:00Z');
+      const clock = { now: start };
+      const tokens = await seedTokens(db, start);
+      const desk = (database: Sql) =>
+        createApp({
+          db: database,
+          now: () => clock.now,
+          log: () => {},
+          mcp: {
+            publicUrl: new URL('http://127.0.0.1:58080'),
+            allowedOrigins: [],
+            port: () => 58080,
+          },
+        });
+      const app = desk(db);
+      const paths = ['/v1/logs', '/v1/siem/ingest', '/v1/edr/ingest', '/v1/edr/heartbeat'];
+      const send = async (path: string, authorization: string, target = app) => {
+        const response = await target.request('http://127.0.0.1:58080' + path, {
+          method: 'POST',
+          headers: { authorization, 'content-type': 'application/json' },
+          body: '{}',
+        });
+        return [response.status, response.headers.get('retry-after')];
+      };
+      for (let i = 0; i < 10; i++)
+        expect(await send('/v1/logs', 'Bearer unknown')).toEqual([401, null]);
+      expect(await send('/v1/logs', 'Bearer unknown')).toEqual([429, '60']);
+      clock.now = new Date(start.getTime() + 45_000);
+      for (const path of paths) expect(await send(path, tokens.collector)).toEqual([429, '15']);
+
+      const offline = desk((() => Promise.reject(new Error('offline'))) as unknown as Sql);
+      for (const path of paths)
+        expect(await send(path, tokens.collector, offline)).toEqual([503, '5']);
+    }));
+
   it('enforces separated listener guards: allows clientsOnly and blocks public gateway and OIDC browser listeners', () =>
     withRuntimeTestDb(async (db) => {
       const now = new Date('2026-12-20T12:00:00.000Z');

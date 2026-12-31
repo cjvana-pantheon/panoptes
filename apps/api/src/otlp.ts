@@ -17,7 +17,7 @@ import {
 } from '@panoptes/core';
 import type { Sql } from '@panoptes/db';
 import type { Access } from './auth.js';
-import { boundedBody, BodyLimit, publicError } from './request.js';
+import { boundedBody, BodyLimit, publicError, RateLimitedError } from './request.js';
 
 const maxBytes = 1_048_576;
 const unzip = promisify(gunzip);
@@ -173,7 +173,10 @@ export async function receiveLogs(c: Context, access: Access, db: Sql, now: () =
     }
     if (code === 'forbidden') return c.json({ message }, 403);
     if (code === 'invalid_input') return c.json({ message }, 400);
-    c.header('retry-after', '5');
+    c.header(
+      'retry-after',
+      error instanceof RateLimitedError ? String(error.retryAfterSeconds) : '5'
+    );
     return c.json({ message }, code === 'rate_limited' ? 429 : 503);
   }
 }

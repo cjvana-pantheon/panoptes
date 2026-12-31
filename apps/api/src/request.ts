@@ -13,10 +13,30 @@ const messages: Record<ErrorCode, string> = {
   internal: 'The request could not be completed.',
 };
 
+/**
+ * An error whose message was written in this service for the caller to read. publicError returns the
+ * message as it is, so build it only from fixed text or from facts in a capability's own schema.
+ * Never put a submitted value, header, name or validator message in it.
+ */
+export class PublicError extends PanoptesError {
+  constructor(code: ErrorCode, message: string) {
+    super(code, message);
+  }
+}
+
+/** A refusal by a limiter whose fixed window ends at `end`. Both times are in milliseconds. */
+export class RateLimitedError extends PanoptesError {
+  readonly retryAfterSeconds: number;
+  constructor(end: number, now: number) {
+    super('rate_limited', 'Please wait.');
+    this.retryAfterSeconds = Math.max(1, Math.ceil((end - now) / 1000));
+  }
+}
+
 // Use fixed error text for both transports. Validator messages can echo submitted content.
 export function publicError(error: unknown) {
   const code = error instanceof PanoptesError ? error.code : 'internal';
-  return { code, message: messages[code] };
+  return { code, message: error instanceof PublicError ? error.message : messages[code] };
 }
 
 const schemas = new WeakMap<Capability<unknown, unknown>, z.core.JSONSchema.BaseSchema>();
@@ -30,7 +50,7 @@ export function inputJsonSchema(entry: Capability<unknown, unknown>) {
 
 export function requireJson(c: Context) {
   if (c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
-    throw new PanoptesError('invalid_input', 'A JSON body is required.');
+    throw new PublicError('invalid_input', 'A JSON body is required.');
 }
 
 export class BodyLimit extends Error {}
@@ -61,7 +81,7 @@ export async function boundedBody(c: Context, limit: number): Promise<Buffer> {
 
 // Every capability expects an object. A single MCP request cannot contain a batch of operations.
 export async function jsonObject(c: Context, limit = 1_048_576): Promise<Record<string, unknown>> {
-  const fail = () => new PanoptesError('invalid_input', 'Expected a bounded JSON object.');
+  const fail = () => new PublicError('invalid_input', 'Expected a bounded JSON object.');
   try {
     const decoded = new TextDecoder('utf-8', { fatal: true }).decode(await boundedBody(c, limit));
     const parsed: unknown = JSON.parse(decoded);
