@@ -205,7 +205,7 @@ Panoptes includes a native high-volume SIEM ingestion and correlation pipeline b
   3. **RFC 5424 / RFC 3164 Syslog (`syslog`)** -- Structured and traditional syslog lines.
   4. **Cloud Audit (`cloud_audit`)** -- AWS CloudTrail (`{ "Records": [...] }` or individual records), GCP Audit Logs, and Azure Activity logs.
   5. **WAF / HTTP Edge (`waf_http`)** -- Cloudflare, AWS WAFv2, ModSecurity, NGINX, Cloud Armor, Fastly VCL, and Envoy HTTP/WAF logs (directly powering live `mitigations.telemetry` hit verification).
-  6. **Kubernetes Audit (`k8s_audit`)** -- Kubernetes API server `audit.k8s.io/v1` events, and the same events from GKE, which arrive as Google Cloud Audit entries with the service name `k8s.io`. Other Google Cloud entries stay `cloud_audit`.
+  6. **Kubernetes Audit (`k8s_audit`)** -- Kubernetes API server `audit.k8s.io/v1` events, and the same events from GKE, which arrive as Google Cloud Audit entries with the service name `k8s.io`. Other Google Cloud entries stay `cloud_audit`. Earlier releases stored the GKE events as `cloud_audit` too, with actions such as `io.k8s.core.v1.secrets.list`. When you upgrade, change custom rules that match those values to `k8s_audit` and actions such as `list:secrets`.
   7. **DNS Query (`dns_query`)** -- Structured DNS resolver logs with deterministic linear-time Shannon-entropy subdomain tunneling and DGA/NXDOMAIN scoring.
   8. **SCM Audit (`scm_audit`)** -- GitHub and GitLab audit log events (including branch protection removal, direct pushes, workflow changes, and repository permission edits).
 
@@ -219,13 +219,14 @@ Three rules watch for this:
 
 What to know before you use them:
 
-- **Turn on the logs first.** GKE doesn't record secret reads until you turn on [Data Access audit logs](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/audit-logging) for Kubernetes Engine. On other clusters, the audit policy must record `get`, `list` and `watch` on `secrets` at the `Metadata` level. Don't use a higher level: it puts the secret values in the log.
+- **Turn on the logs first.** GKE doesn't record secret reads until you turn on [Data Access audit logs](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/audit-logging) for Kubernetes Engine. On other clusters, the audit policy must record `get`, `list` and `watch` on `secrets` at the `Metadata` level. Don't use a higher level: it puts the secret values in the log. Then send the records to `POST /v1/siem/ingest`: the rules only see what arrives there.
 - **Expect some matches on the first day.** cert-manager, External Secrets, monitoring tools, ingress controllers, Argo CD and `helm list` all read secrets this way. Check each account in the case, then add the ones you expect to the rule's exclusions. Only an administrator can do this.
 - **Give each exclusion a program.** Select **Exclusions** on the rule and enter one per line: the account, a space, then how its user agent starts, such as `system:serviceaccount:cert-manager:* cert-manager/`. With the program on the line, the same account used from another program still matches. Write the account exactly as the event shows it, because letter case counts. If a name contains a space, set the exclusion with `siem.rule_save` instead.
 - **A user agent can be faked.** Someone who copies the program's name isn't caught by that rule. Limit which secrets each account can read as well.
 - **Impersonated requests always match.** The event names both accounts.
-- **Two people can't overwrite each other.** If someone changes the rule while you have it open, your save is refused. API callers get the same check when they pass the rule they read as `expected_rule`.
+- **Exclusions, Pause and Enable don't overwrite someone else's change.** If the rule changed after your page loaded it, the save is refused. API callers get the same check when they pass the rule they read as `expected_rule`. The **Save correlation rule** form has no such check: if you enter the key of an existing rule, it replaces that rule.
 - **A saved rule keeps its version, and so does a built-in rule that has matched.** Later Panoptes releases won't change its conditions.
+- **Remove exclusions before a Helm rollback to a release that doesn't have them.** `helm rollback` keeps the database, and the older release skips every rule with an exclusion without a warning. A custom rule stops running, and a built-in rule goes back to its default settings.
 
 #### Add a canary
 
@@ -234,7 +235,7 @@ A canary is a fake secret that nothing uses, so any read of it is worth a look.
 1. Create a secret with an ordinary name and a made-up value, such as `canary-db-admin` in the `demo` namespace.
 2. Under **Detection -> Events -> SIEM**, open **Correlation rules** and select **Save correlation rule**.
 3. Set **Severity** to **Critical**, **Mode** to **Single event**, **Match field** to `target`, **Operator** to `equals` and **Match value** to `demo/secrets/canary-db-admin`. Set **MITRE ATT&CK techniques** to `T1552.007`, fill in the key, title and description, and save.
-4. Read the secret once, and check that a case opens. The first match opens a case, and later ones join it.
+4. Read the secret once, and check that a case opens. Later reads join that case while it is open. Once someone owns the case, a read by another account can open a new one, at most hourly. A read after the case is closed also opens a new one.
 
 A request that lists every secret, or covers every namespace, doesn't match the canary's full name. The `siem:k8s_secret_list_read` rule covers that. For a canary in another system, match the name its logs use, such as the full resource name in `target` for Google Secret Manager.
 

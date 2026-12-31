@@ -276,6 +276,7 @@ type Batch<Events = Snapshot['events']> = {
   deployment?: Snapshot['deployment'];
   alerts?: DependabotAlert[];
   cloudSnapshot?: CloudAccountSnapshot;
+  retryAfterMs?: number;
 };
 
 async function collect(
@@ -521,7 +522,10 @@ async function poll(
         )
           usable = event.at;
       }
-      const next = now.getTime() - result.through.getTime() > 10 * MINUTE ? MINUTE : POLL;
+      const next = Math.max(
+        now.getTime() - result.through.getTime() > 10 * MINUTE ? MINUTE : POLL,
+        result.retryAfterMs ?? 0
+      );
       await tx`update provider_feeds set lease_id=null,last_error=null,last_ok_at=${checkedAt},
         last_snapshot_at=${lastSnapshotAt},
         next_attempt_at=${after(now, next)}, collected_through=${result.through},
