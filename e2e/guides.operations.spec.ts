@@ -19,9 +19,9 @@ const open = async (page: Page, guide = 'design') => {
   return path;
 };
 const fits = async (page: Page) =>
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
-  ).toBeLessThanOrEqual(0);
+  expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+    .toBeLessThanOrEqual(0);
 for (const guide of ['brand', 'design']) {
   test(
     guide + ' book works offline, fits screen and print, and exposes each chapter',

@@ -7,9 +7,9 @@ import { call, seedCase, demoDraft, pairFixture } from './investigator-fixture.j
 const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true });
 const heading = (p: Page, name: string) => p.getByRole('heading', { name, level: 1, exact: true });
 const fits = async (p: Page) =>
-  expect(
-    await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-  ).toBeLessThanOrEqual(1);
+  expect
+    .poll(() => p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+    .toBeLessThanOrEqual(1);
 const openMenu = (page: Page) => openDirectory(page);
 test('navigate every area and tab, find each page in the directory and return with browser history', async ({
   page,

@@ -51,6 +51,17 @@ test('serve every emitted module, font and stylesheet intact through the real HT
         expect(text).toContain(item);
       expect(text).not.toContain(process.cwd());
     }
-    expect(body.equals(await readFile(join(build, filename))), filename).toBe(true);
+    let emitted = await readFile(join(build, filename));
+    // The server adds one tag to the page: the public address of this installation.
+    if (filename === 'index.html')
+      emitted = Buffer.from(
+        emitted
+          .toString('utf8')
+          .replace(
+            '<head>',
+            '<head><meta name="panoptes-public-origin" content="' + desk.origin + '">'
+          )
+      );
+    expect(body.equals(emitted), filename).toBe(true);
   }
 });

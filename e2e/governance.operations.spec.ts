@@ -55,6 +55,8 @@ test('only signed-in administrators choose review subjects and record expiring a
   desk,
 }) => {
   const { button, modal, invoke, getId, post, checkWidth, decide } = reviewDesk(page, desk.origin);
+  // While no identity is in scope, the warning below the toolbar repeats this button.
+  const editScope = button('Edit scope').first();
   await invoke('identities.upsert', {
     identities: [
       {
@@ -75,11 +77,11 @@ test('only signed-in administrators choose review subjects and record expiring a
   await expect(page).toHaveURL(desk.origin + '/governance');
   await expect(page.getByText(/Choose internal user/)).toBeVisible();
   await expect(button('Export JSON')).toBeDisabled();
-  await button('Edit scope').click();
+  await editScope.click();
   const ids = modal.getByLabel('Identity record IDs');
   await ids.fill(user);
   await button('Cancel').click();
-  await button('Edit scope').click();
+  await editScope.click();
   await expect(ids).toHaveValue('');
   await ids.fill(user + ',' + user);
   await expect(button('Save scope')).toBeDisabled();
@@ -397,10 +399,12 @@ test('concurrent scope edits, empty selection and incomplete inventories remain 
       { kind: 'user', external_id: 'pending', attrs: { last_active_at: 'invalid' } },
     ],
   });
+  // While no identity is in scope, the warning below the toolbar repeats this button.
+  const editScope = button('Edit scope').first();
   const inactive = await getId('on-break');
   const incomplete = await getId('pending');
   await open();
-  await button('Edit scope').click();
+  await editScope.click();
   const ids = modal.getByLabel('Identity record IDs');
   await ids.fill(inactive);
   await invoke('governance.scope_set', {
@@ -415,7 +419,7 @@ test('concurrent scope edits, empty selection and incomplete inventories remain 
   await expect(page.getByText('1 inactive or missing record omitted.')).toBeVisible();
   await expect(page.getByText('1 invalid metadata record omitted.')).toBeVisible();
   await expect(page.getByText(/No active records/)).toBeVisible();
-  await button('Edit scope').click();
+  await editScope.click();
   await expect(ids).toHaveValue(inactive + '\n' + incomplete);
   await ids.fill('');
   await button('Save scope').click();

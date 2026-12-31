@@ -2,7 +2,15 @@
 // after a confirmation that names it.
 
 import type { Scope } from '@panoptes/core';
-import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   type McpOnboardingInfo,
   type Token,
@@ -125,6 +133,14 @@ export function TokensScreen(): ReactNode {
   const [revoking, setRevoking] = useState<Token | null>(null);
   const [revokeNotice, setRevokeNotice] = useState<string | null>(null);
   const createButtonRef = useRef<HTMLButtonElement>(null);
+  const revokedRef = useRef(false);
+  // The dialog gives focus back to the Revoke button, which the reload then removes. Move on once
+  // the dialog is closed: until then the page behind it is inert and cannot take focus.
+  useLayoutEffect(() => {
+    if (revoking !== null || !revokedRef.current) return;
+    revokedRef.current = false;
+    createButtonRef.current?.focus({ preventScroll: true });
+  }, [revoking]);
   const cursor = cursors[cursors.length - 1] ?? null;
   const input = { limit: PAGE_SIZE, ...(cursor === null ? {} : { cursor }) };
   const page = useLoad(
@@ -362,10 +378,8 @@ export function TokensScreen(): ReactNode {
                 `Revoked token ${revokedName}. Create a replacement token and update your secret store if an MCP client still needs access.`
               );
             }
+            revokedRef.current = true;
             page.reload();
-            window.requestAnimationFrame(() => {
-              createButtonRef.current?.focus({ preventScroll: true });
-            });
           }
         }}
       />

@@ -66,21 +66,7 @@ function resolveExpectedPanoptesVersion(): string {
   return '1.0.0';
 }
 
-async function allocateLoopbackPort(preferred?: number): Promise<number> {
-  if (preferred !== undefined) {
-    const probe = createServer();
-    try {
-      await new Promise<void>((resolvePort, rejectPort) => {
-        probe.once('error', rejectPort);
-        probe.listen(preferred, '127.0.0.1', () => resolvePort());
-      });
-      probe.close();
-      await once(probe, 'close');
-      return preferred;
-    } catch {
-      probe.close();
-    }
-  }
+async function allocateLoopbackPort(): Promise<number> {
   const socket = createServer().listen(0, '127.0.0.1');
   await once(socket, 'listening');
   const addr = socket.address();
@@ -459,7 +445,7 @@ test('clean keyboard-only MCP onboarding, live CLI verification, credential fail
   page,
   context,
   runJourney,
-}, testInfo) => {
+}) => {
   test.setTimeout(120_000);
 
   const consoleErrors: string[] = [];
@@ -478,10 +464,8 @@ test('clean keyboard-only MCP onboarding, live CLI verification, credential fail
     });
     const account = { id: admin.account_id };
 
-    const apiPort = await allocateLoopbackPort(testInfo.parallelIndex === 0 ? 58801 : undefined);
-    const mcpClientPort = await allocateLoopbackPort(
-      testInfo.parallelIndex === 0 ? 58802 : undefined
-    );
+    const apiPort = await allocateLoopbackPort();
+    const mcpClientPort = await allocateLoopbackPort();
     const compiled = await startCompiledDualListenerApi({
       appDbUrl,
       apiPort,

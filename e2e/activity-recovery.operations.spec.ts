@@ -52,13 +52,25 @@ test('page through the log, correct a stored address filter and open an actor', 
   const table = area.getByRole('table', { name: 'Events', exact: true });
   const block = field('Address or block');
   await field('Actor kind').selectOption('user');
+  await expect(table).toContainText('reader-0');
+  // A malformed address stays in the form: it is explained and never sent.
+  const sent: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/capabilities/events.')) sent.push(request.postData() ?? '');
+  });
   await block.fill('invalid');
+  await expect(area.getByRole('alert')).toContainText('Enter a valid IPv4 or IPv6 address');
+  await expect(block).toHaveAttribute('aria-invalid', 'true');
+  await expect(button('Search')).toBeDisabled();
   await block.press('Enter');
-  await expect(table).toContainText('invalid value');
-  await expect(button('Retry totals')).toBeVisible();
+  // The totals keep the last search when their request fails, and can be read again.
+  await page.route('**/capabilities/events.volume', (route) => route.abort(), { times: 1 });
   await block.fill('192.0.2.0/24');
   await block.press('Enter');
+  await button('Retry totals').click();
   await expect(area.locator('.volume-totals > strong')).toHaveText('27');
+  expect(sent.some((body) => body.includes('192.0.2.0/24'))).toBe(true);
+  expect(sent.filter((body) => body.includes('invalid'))).toEqual([]);
   await expect(table.getByRole('row')).toHaveCount(26);
   await expect(button('User: reader-0')).toBeVisible();
   await inspectTable(table);
@@ -576,7 +588,7 @@ test('retry each list edit from its retained fields and submit with Enter', asyn
   await reason.press('Enter');
   await expect(text('Entry added.')).toBeVisible();
   await expect(text('Reviewed')).toBeVisible();
-  await button('Remove').click();
+  await button('Remove weekly').click();
   await interrupt(page, 'lists.remove_entries');
   await button('Confirm removal').click();
   await expect(alert).toContainText('The request failed');

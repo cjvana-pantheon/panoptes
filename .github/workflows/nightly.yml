@@ -105,8 +105,13 @@ jobs:
           pnpm build
 
   e2e-and-recovery:
-    name: Playwright E2E, WCAG 2.2 AA and recovery
+    name: Playwright E2E, WCAG 2.2 AA and recovery (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    # Every spec file runs. The four jobs only divide them.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     timeout-minutes: 40
     permissions:
       contents: read
@@ -167,16 +172,11 @@ jobs:
           PANOPTES_SCANNER_DB_PASSWORD: panoptes_nightly_e2e_scanner_password
           PANOPTES_DB_PORT: '55432'
           PANOPTES_DB_NAME: panoptes
-        run: >-
-          pnpm e2e
-          e2e/parity-v2.operations.spec.ts
-          e2e/accessibility.operations.spec.ts
-          e2e/shell.operations.spec.ts
-          e2e/controls.operations.spec.ts
-          e2e/welcome.operations.spec.ts
-          e2e/parity-screens.operations.spec.ts
+        run: pnpm e2e --shard=${{ matrix.shard }}/4
 
+      # The recovery proof does not depend on the browser tests, so one of the four jobs runs it.
       - name: Pull pinned PostgreSQL 17 and 19 images for recovery proof
+        if: matrix.shard == 1
         env:
           POSTGRES_PASSWORD: nightly-recovery-owner-password
           PANOPTES_APP_DB_PASSWORD: nightly-recovery-app-password
@@ -185,6 +185,7 @@ jobs:
           docker pull "$(node --input-type=module -e 'import { SOURCE_IMAGE } from "./scripts/db-upgrade.mjs"; console.log(SOURCE_IMAGE)')"
 
       - name: Run backup, interruption and recovery proof
+        if: matrix.shard == 1
         env:
           PANOPTES_TEST_RECOVERY: '1'
         run: pnpm exec vitest run scripts/recovery.test.ts scripts/db-upgrade.test.ts

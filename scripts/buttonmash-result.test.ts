@@ -140,7 +140,10 @@ describe('patchButtonmashCli', () => {
   );
   const source = /^async function fillField\(.*?^}$/ms.exec(cli)?.[0];
 
-  async function filled(field: { kind: string; placeholder: string }, refused: boolean) {
+  async function filled(
+    field: { kind: string; placeholder: string; required?: boolean },
+    refused: boolean
+  ) {
     const values: string[] = [];
     const canaries: string[] = [];
     const fillField = vm.runInNewContext(`(${source ?? ''})`, {
@@ -164,10 +167,18 @@ describe('patchButtonmashCli', () => {
     });
   });
 
-  it('keeps generated values for a field that was accepted, has no example or is not text', async () => {
+  it('leaves a refused optional field without an example empty, on the last try only', async () => {
+    const emptied = { values: ['Seed 1', 'Seed 1', ''], canaries: 2 };
+    expect(await filled({ kind: 'textarea', placeholder: '' }, true)).toEqual(emptied);
+  });
+
+  it('keeps generated values for a field that was accepted, is required without an example or is not text', async () => {
     const generated = { values: ['Seed 1', 'Seed 1', 'Seed 1'], canaries: 3 };
     expect(await filled({ kind: 'text', placeholder: 'SEC' }, false)).toEqual(generated);
-    expect(await filled({ kind: 'text', placeholder: '' }, true)).toEqual(generated);
+    expect(await filled({ kind: 'textarea', placeholder: '' }, false)).toEqual(generated);
+    expect(await filled({ kind: 'text', placeholder: '', required: true }, true)).toEqual(
+      generated
+    );
     expect(await filled({ kind: 'number', placeholder: '5' }, true)).toEqual(generated);
   });
 });

@@ -470,7 +470,8 @@ test('discard scope and decision drafts, shorten review time and honor the origi
   >`insert into identities(kind,external_id,role,attrs)
     values('user','team','reviewer',${desk.owner.json({ expires_at: until })}) returning id`;
   await page.goto(desk.origin + '/governance');
-  const edit = button(page, 'Edit scope');
+  // While no identity is in scope, the warning below the toolbar repeats this button.
+  const edit = button(page, 'Edit scope').first();
   const dialog = page.getByRole('dialog');
   const ids = dialog.getByLabel('Identity record IDs');
   const interval = dialog.getByLabel('Review interval in days');
@@ -578,7 +579,7 @@ test('cancel data exports directly and by switching views, then read the table a
     async () => {
       await expect(progress).toBeVisible();
       await button(page, 'Access reviews').click();
-      await expect(button(page, 'Edit scope')).toBeVisible();
+      await expect(button(page, 'Edit scope').first()).toBeVisible();
     },
     2
   );

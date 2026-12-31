@@ -315,6 +315,37 @@ it('runs notice and maintenance checks in verify static lane before lint, typech
   expect(jobs.static.steps[install + 1]?.run).toContain('scripts/opengrep-rules.test.ts');
 });
 
+it('runs every browser spec file on pull requests and before a nightly image', () => {
+  const step = z.object({ name: z.string().optional(), run: z.string().optional() });
+  const lane = z.object({
+    strategy: z.object({
+      'fail-fast': z.literal(false),
+      matrix: z.strictObject({ shard: z.array(z.int()) }),
+    }),
+    steps: z.array(step),
+  });
+  for (const [file, job] of [
+    ['verify.yml', 'browser-e2e'],
+    ['nightly.yml', 'e2e-and-recovery'],
+  ] as const) {
+    const { jobs } = z
+      .object({ jobs: z.record(z.string(), z.unknown()) })
+      .parse(parse(read('.github/workflows/' + file)));
+    const { strategy, steps } = lane.parse(jobs[job]);
+    const { shard } = strategy.matrix;
+    expect(shard, file).toEqual(shard.map((_, index) => index + 1));
+    // A list of files or a filter here would leave specs out without a failure.
+    expect(
+      steps.flatMap(({ run }) => (run?.includes('pnpm e2e') ? [run.trim()] : [])),
+      file
+    ).toEqual(['pnpm e2e --shard=${{ matrix.shard }}/' + String(shard.length)]);
+  }
+  const specs = readdirSync('e2e').filter((name) => name.endsWith('.spec.ts'));
+  expect(specs.length).toBeGreaterThan(0);
+  expect(specs.filter((name) => !name.endsWith('.operations.spec.ts'))).toEqual([]);
+  expect(read('e2e/operations.config.ts')).toContain("testMatch: '*.operations.spec.ts'");
+});
+
 it('locks every Node stage and the database to multi-platform image digests', () => {
   const stages = [...read('Dockerfile').matchAll(/^FROM (\S+) AS (\S+)$/gm)];
   const bases = stages.map((m) => m[1]);
