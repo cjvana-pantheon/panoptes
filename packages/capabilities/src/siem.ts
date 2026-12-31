@@ -57,6 +57,7 @@ import {
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import { type Capability, defineCapability, jsonObjectUpTo, storedTextSchema } from './define.js';
+import { shippedWithoutBase } from './siem-shipped-rules.js';
 
 export const SIEM_INGEST_BATCH_MAX = 10_000;
 const SIEM_INSERT_CHUNK_SIZE = 400;
@@ -342,8 +343,51 @@ interface StoredRuleRow {
   last_run_at: Date | null;
   hits_24h: number;
   hit_buckets: Record<string, unknown>;
+  builtin_base: Record<string, unknown> | null;
   created_at: Date;
   updated_at: Date;
+}
+
+/** What makes two versions of a rule different. Pausing a rule doesn't make it a new version. */
+function ruleVersion(rule: SiemCorrelationRule | StoredRuleRow) {
+  return {
+    title: rule.title,
+    description: rule.description,
+    severity: rule.severity,
+    mitre_techniques: [...rule.mitre_techniques],
+    definition: rule.definition,
+  };
+}
+
+/** The rule that runs for a stored row. A built-in rule that nobody changed follows the release. */
+function rowInEffect(row: StoredRuleRow): StoredRuleRow {
+  const builtin = BUILTIN_RULE_MAP.get(row.rule_key);
+  if (!builtin) return row;
+  const stored = ruleVersion(row);
+  const unchanged = row.builtin_base
+    ? isDeepStrictEqual(stored, row.builtin_base)
+    : shippedWithoutBase(row.rule_key, stored);
+  return unchanged ? { ...row, ...ruleVersion(builtin) } : row;
+}
+
+/** Gives a built-in rule a row, to count its matches or to lock it. */
+async function storeBuiltinRule(
+  db: TransactionSql,
+  builtin: SiemCorrelationRule,
+  now: Date
+): Promise<void> {
+  await db`
+    insert into public.siem_correlation_rules (
+      rule_key, title, description, severity, enabled, builtin,
+      definition, mitre_techniques, builtin_base, updated_at
+    )
+    values (
+      ${builtin.rule_key}, ${builtin.title}, ${builtin.description},
+      ${builtin.severity}, ${builtin.enabled}, true,
+      ${db.json(builtin.definition)}, ${[...builtin.mitre_techniques]}::text[],
+      ${db.json(ruleVersion(builtin))}, ${now}
+    )
+    on conflict (rule_key) do nothing`;
 }
 
 function minuteBucketIso(ms: number): string {
@@ -634,7 +678,8 @@ async function loadActiveCompiledRules(db: TransactionSql): Promise<{
 }> {
   const storedRows = await db<StoredRuleRow[]>`
     select id, rule_key, title, description, severity, enabled, builtin, definition,
-           mitre_techniques, last_run_at, hits_24h, hit_buckets, created_at, updated_at
+           mitre_techniques, last_run_at, hits_24h, hit_buckets, builtin_base, created_at,
+           updated_at
     from public.siem_correlation_rules`;
 
   const merged = new Map<string, SiemCorrelationRule>();
@@ -642,7 +687,7 @@ async function loadActiveCompiledRules(db: TransactionSql): Promise<{
     merged.set(builtin.rule_key, builtin);
   }
   const dbRuleKeys = new Set<string>();
-  for (const row of storedRows) {
+  for (const row of storedRows.map(rowInEffect)) {
     dbRuleKeys.add(row.rule_key);
     const parsedDef = siemRuleDefinitionSchema.safeParse(row.definition);
     if (!parsedDef.success) continue;
@@ -1194,18 +1239,7 @@ export async function ingestSiemRecords(
           if (!dbRuleKeys.has(ruleKey)) {
             const builtin = BUILTIN_RULE_MAP.get(ruleKey);
             if (!builtin) continue;
-            await db`
-              insert into public.siem_correlation_rules (
-                rule_key, title, description, severity, enabled, builtin,
-                definition, mitre_techniques, last_run_at, hits_24h, hit_buckets, updated_at
-              )
-              values (
-                ${builtin.rule_key}, ${builtin.title}, ${builtin.description},
-                ${builtin.severity}, ${builtin.enabled}, true,
-                ${db.json(builtin.definition)}, ${[...builtin.mitre_techniques]}::text[],
-                ${now}, 0, ${db.json({})}, ${now}
-              )
-              on conflict (rule_key) do nothing`;
+            await storeBuiltinRule(db, builtin, now);
           }
 
           const [lockedRule] = await db<
@@ -1893,12 +1927,13 @@ export const siemRulesList = defineCapability({
     const now = ctx.now();
     const storedRows = await ctx.db<StoredRuleRow[]>`
       select id, rule_key, title, description, severity, enabled, builtin, definition,
-             mitre_techniques, last_run_at, hits_24h, hit_buckets, created_at, updated_at
+             mitre_techniques, last_run_at, hits_24h, hit_buckets, builtin_base, created_at,
+             updated_at
       from public.siem_correlation_rules
       order by builtin desc, rule_key asc`;
 
     const storedByKey = new Map<string, StoredRuleRow>(
-      storedRows.map((row) => [row.rule_key, row])
+      storedRows.map((row) => [row.rule_key, rowInEffect(row)])
     );
 
     const allItems: SiemRuleView[] = [];
@@ -1971,7 +2006,10 @@ export const siemRulesList = defineCapability({
   },
 });
 
-const siemRuleSaveOutputSchema = siemCorrelationRuleRecordSchema.omit({ hit_buckets: true });
+const siemRuleSaveOutputSchema = siemCorrelationRuleRecordSchema.omit({
+  hit_buckets: true,
+  builtin_base: true,
+});
 
 export const siemRuleSave = defineCapability({
   name: 'siem.rule_save',
@@ -2030,41 +2068,35 @@ export const siemRuleSave = defineCapability({
 
     const now = ctx.now();
     const expected = input.expected_rule;
-    // A built-in rule has no row until someone saves it or it matches. Until then the version in
-    // this release is the current one. Rows are never deleted.
-    const isCurrentBuiltin =
-      expected !== undefined &&
-      builtin !== undefined &&
-      isDeepStrictEqual(expected, {
-        title: builtin.title,
-        description: builtin.description,
-        severity: builtin.severity,
-        enabled: builtin.enabled,
-        mitre_techniques: builtin.mitre_techniques,
-        definition: builtin.definition,
-      });
-    if (expected && !isCurrentBuiltin) {
-      const [stored] = await ctx.db`
-        select 1 from public.siem_correlation_rules where rule_key = ${input.rule_key}`;
-      if (!stored) throw new PanoptesError('conflict', 'this rule changed since it was read');
+    if (expected) {
+      // Two people can save a rule that has no row yet, and only a row can be locked.
+      if (builtin) await storeBuiltinRule(ctx.db, builtin, now);
+      const [stored] = await ctx.db<StoredRuleRow[]>`
+        select id, rule_key, title, description, severity, enabled, builtin, definition,
+               mitre_techniques, last_run_at, hits_24h, hit_buckets, builtin_base, created_at,
+               updated_at
+        from public.siem_correlation_rules
+        where rule_key = ${input.rule_key}
+        for update`;
+      // Every match moves updated_at, so it can't tell whether a person changed the rule.
+      const current = stored && rowInEffect(stored);
+      if (
+        !current ||
+        !isDeepStrictEqual(expected, { ...ruleVersion(current), enabled: current.enabled })
+      ) {
+        throw new PanoptesError('conflict', 'this rule changed since it was read');
+      }
     }
-    // Every match moves updated_at, so it can't tell whether a person changed the rule.
-    const unchanged = expected
-      ? ctx.db`
-        where r.title = ${expected.title} and r.description = ${expected.description}
-          and r.severity = ${expected.severity} and r.enabled = ${expected.enabled}
-          and r.mitre_techniques = ${expected.mitre_techniques}::text[]
-          and r.definition = ${ctx.db.json(expected.definition)}`
-      : ctx.db``;
     const [row] = await ctx.db`
-      insert into public.siem_correlation_rules as r (
+      insert into public.siem_correlation_rules (
         rule_key, title, description, severity, enabled, builtin,
-        definition, mitre_techniques, updated_at
+        definition, mitre_techniques, builtin_base, updated_at
       )
       values (
         ${input.rule_key}, ${input.title.trim()}, ${input.description.trim()},
         ${input.severity}, ${input.enabled}, ${isBuiltin},
-        ${ctx.db.json(input.definition)}, ${input.mitre_techniques}::text[], ${now}
+        ${ctx.db.json(input.definition)}, ${input.mitre_techniques}::text[],
+        ${builtin ? ctx.db.json(ruleVersion(builtin)) : null}, ${now}
       )
       on conflict (rule_key) do update set
         title = excluded.title,
@@ -2073,13 +2105,12 @@ export const siemRuleSave = defineCapability({
         enabled = excluded.enabled,
         definition = excluded.definition,
         mitre_techniques = excluded.mitre_techniques,
+        builtin_base = excluded.builtin_base,
         updated_at = excluded.updated_at
-      ${unchanged}
       returning id, rule_key, title, description, severity, enabled, builtin, definition,
-                mitre_techniques, last_run_at, hits_24h, hit_buckets, created_at, updated_at`;
+                mitre_techniques, last_run_at, hits_24h, hit_buckets, builtin_base, created_at,
+                updated_at`;
 
-    if (!row && expected)
-      throw new PanoptesError('conflict', 'this rule changed since it was read');
     if (!row) throw new Error('Failed to save SIEM correlation rule.');
     const typedRow = row as unknown as StoredRuleRow;
     const record = siemCorrelationRuleFromRow({
@@ -2100,11 +2131,17 @@ export const siemRuleSave = defineCapability({
         now
       ),
       hit_buckets: typedRow.hit_buckets,
+      builtin_base: typedRow.builtin_base,
       created_at: typedRow.created_at,
       updated_at: typedRow.updated_at,
     });
-    const { hit_buckets: _internalHitBuckets, ...publicRecord } = record;
+    const {
+      hit_buckets: _internalHitBuckets,
+      builtin_base: _internalBuiltinBase,
+      ...publicRecord
+    } = record;
     void _internalHitBuckets;
+    void _internalBuiltinBase;
     return publicRecord;
   },
 });

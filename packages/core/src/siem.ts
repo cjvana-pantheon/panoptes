@@ -6952,6 +6952,7 @@ const siemCorrelationRuleRow = z.object({
   last_run_at: time.nullable(),
   hits_24h: integer,
   hit_buckets: jsonObject.default({}),
+  builtin_base: jsonObject.nullable().default(null),
   created_at: time,
   updated_at: time,
 });

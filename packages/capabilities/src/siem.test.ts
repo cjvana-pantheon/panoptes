@@ -306,6 +306,243 @@ describe('SIEM capabilities', () => {
       expect(saved.every((row) => row.enabled === false)).toBe(true);
     }));
 
+  describe('a built-in rule stored by an earlier release', () => {
+    const KEY = 'siem:k8s_bulk_secret_enumeration';
+    interface Version {
+      title: string;
+      description: string;
+      severity: string;
+      mitre_techniques: string[];
+      definition: Record<string, unknown>;
+    }
+    const builtin = BUILTIN_SIEM_RULES.find((rule) => rule.rule_key === KEY)!;
+    const current: Version = {
+      title: builtin.title,
+      description: builtin.description,
+      severity: builtin.severity,
+      mitre_techniques: [...builtin.mitre_techniques],
+      definition: JSON.parse(JSON.stringify(builtin.definition)) as Record<string, unknown>,
+    };
+    // The version in v1.5.0, which also matches kubelets.
+    const earlier: Version = {
+      title: 'Bulk Kubernetes secret enumeration by single principal',
+      description:
+        'Detects a principal reading 5 or more distinct Kubernetes secrets within 5 minutes.',
+      severity: 'high',
+      mitre_techniques: ['T1552.007'],
+      definition: {
+        mode: 'threshold',
+        where: [
+          { field: 'source_type', equals: 'k8s_audit' },
+          { field: 'tags', equals: 'k8s_secret_read' },
+        ],
+        group_by: ['actor'],
+        window_seconds: 300,
+        threshold: 5,
+        distinct_field: 'target',
+        distinct_threshold: 5,
+      },
+    };
+
+    const withStoredRule = (
+      run: (tools: {
+        read: () => Promise<Version & { enabled: boolean }>;
+        save: (change: Record<string, unknown>) => Promise<unknown>;
+        store: (
+          row: Partial<Version & { enabled: boolean }>,
+          base: Version | null
+        ) => Promise<void>;
+        base: () => Promise<unknown>;
+        kubeletHits: () => Promise<number>;
+        personHits: () => Promise<number>;
+      }) => Promise<void>
+    ) =>
+      withRuntimeTestDb(async (db) => {
+        const adminId = await insertAccount(db, { role: 'admin' });
+        const ctx = ctxFor(
+          db,
+          { kind: 'account', id: adminId, scopes: ['read', 'run', 'admin'] },
+          NOW
+        );
+        let batch = 0;
+        const readFiveSecrets = async (username: string, userAgent: string) => {
+          batch += 1;
+          const { rule_hits } = siemIngestOutputSchema.parse(
+            await invokeWith(siemCapabilities, ctx, 'siem.ingest', {
+              format: 'k8s_audit',
+              source_name: 'ledger-demo',
+              records: Array.from({ length: 5 }, (_, i) => ({
+                apiVersion: 'audit.k8s.io/v1',
+                kind: 'Event',
+                auditID: `read-${batch}-${i}`,
+                requestReceivedTimestamp: new Date(
+                  NOW.getTime() - 60_000 + i * 1_000
+                ).toISOString(),
+                verb: 'get',
+                user: { username },
+                sourceIPs: ['192.0.2.50'],
+                userAgent,
+                objectRef: {
+                  resource: 'secrets',
+                  namespace: 'demo',
+                  name: `db-${i}`,
+                  apiVersion: 'v1',
+                },
+                responseStatus: { code: 200 },
+              })),
+            })
+          );
+          return rule_hits;
+        };
+
+        // The first match gives the rule its row.
+        expect(await readFiveSecrets('ops@northwind.example', 'kubectl/v1.36.0')).toBe(1);
+        const base = async () => {
+          const [row] = await db`
+            select builtin_base from siem_correlation_rules where rule_key = ${KEY}`;
+          return row!.builtin_base as unknown;
+        };
+        expect(await base()).toEqual(current);
+
+        await run({
+          read: async () => {
+            const { items } = z
+              .object({ items: z.array(siemRuleViewSchema) })
+              .parse(await invokeWith(siemCapabilities, ctx, 'siem.rules_list', {}));
+            const rule = items.find((item) => item.rule_key === KEY)!;
+            return {
+              title: rule.title.text,
+              description: rule.description.text,
+              severity: rule.severity,
+              enabled: rule.enabled,
+              mitre_techniques: rule.mitre_techniques,
+              definition: JSON.parse(rule.definition.text) as Record<string, unknown>,
+            };
+          },
+          save: (change) =>
+            invokeWith(siemCapabilities, ctx, 'siem.rule_save', { rule_key: KEY, ...change }),
+          store: async (stored, storedBase) => {
+            const next = { ...current, enabled: true, ...stored };
+            await db`
+              update siem_correlation_rules
+              set title = ${next.title}, description = ${next.description},
+                  severity = ${next.severity}, enabled = ${next.enabled},
+                  mitre_techniques = ${next.mitre_techniques}::text[],
+                  definition = ${db.json(next.definition)},
+                  builtin_base = ${storedBase && db.json(storedBase)}
+              where rule_key = ${KEY}`;
+          },
+          base,
+          personHits: () => readFiveSecrets(`person-${batch}@northwind.example`, 'kubectl/v1.36.0'),
+          kubeletHits: () => {
+            const node = `system:node:pool-1-${batch}`;
+            return readFiveSecrets(node, 'kubelet/v1.36.0 (linux/amd64) kubernetes/0000000');
+          },
+        });
+      });
+
+    it('follows this release when nobody changed it', () =>
+      withStoredRule(async ({ read, store, kubeletHits, personHits }) => {
+        // v1.5.0 stores no base. A later release does.
+        for (const base of [null, earlier]) {
+          await store(earlier, base);
+          for (let i = 0; i < 3; i += 1) {
+            expect(await read()).toEqual({ ...current, enabled: true });
+            expect(await kubeletHits()).toBe(0);
+            expect(await personHits()).toBe(1);
+          }
+        }
+      }));
+
+    it('stays paused, and has the version in this release when it is turned on again', () =>
+      withStoredRule(async ({ read, save, store, base, kubeletHits, personHits }) => {
+        for (const storedBase of [null, earlier]) {
+          await store({ ...earlier, enabled: false }, storedBase);
+          const shown = await read();
+          expect(shown).toEqual({ ...current, enabled: false });
+          expect(await personHits()).toBe(0);
+          await save({ ...shown, enabled: true, expected_rule: shown });
+          expect(await read()).toEqual({ ...current, enabled: true });
+          expect(await base()).toEqual(current);
+          expect(await kubeletHits()).toBe(0);
+          expect(await personHits()).toBe(1);
+        }
+      }));
+
+    it('keeps what an administrator changed', () =>
+      withStoredRule(async ({ read, store, kubeletHits }) => {
+        for (const change of [
+          { title: 'Secret reads' },
+          { description: 'Reads of many secrets.' },
+          { severity: 'low' },
+          { mitre_techniques: ['T1552'] },
+          { definition: { ...earlier.definition, threshold: 4 } },
+        ]) {
+          for (const base of [earlier, null]) {
+            await store({ ...earlier, ...change }, base);
+            expect(await read()).toEqual({ ...earlier, ...change, enabled: true });
+          }
+        }
+        expect(await kubeletHits()).toBe(1);
+      }));
+
+    it('keeps an earlier version that an administrator saves on purpose', () =>
+      withStoredRule(async ({ read, save, store, kubeletHits }) => {
+        for (const base of [null, earlier]) {
+          await store(earlier, base);
+          await save({ ...earlier, enabled: true });
+          expect(await read()).toEqual({ ...earlier, enabled: true });
+          expect(await kubeletHits()).toBe(1);
+        }
+      }));
+
+    it('keeps both a match and a save that happen at the same time', () =>
+      withStoredRule(async ({ read, save, store, personHits }) => {
+        for (const severity of ['low', 'medium', 'critical']) {
+          await store(earlier, null);
+          const shown = await read();
+          const [hits] = await Promise.all([
+            personHits(),
+            save({ ...shown, severity, expected_rule: shown }),
+          ]);
+          expect(hits).toBe(1);
+          expect(await read()).toEqual({ ...current, severity, enabled: true });
+        }
+      }));
+  });
+
+  it('lets one of two people win when both save a rule at the same time', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const ctx = ctxFor(db, { kind: 'account', id: adminId, scopes: ['read', 'admin'] }, NOW);
+      for (const { rule_key, builtin: _builtin, ...rule } of BUILTIN_SIEM_RULES) {
+        void _builtin;
+        let shown = JSON.parse(JSON.stringify(rule)) as Record<string, unknown>;
+        // The rule has no row the first time.
+        for (const title of ['Renamed', 'Renamed again']) {
+          const changes = [{ enabled: !shown.enabled }, { title }];
+          const results = await Promise.allSettled(
+            changes.map((change) =>
+              invokeWith(siemCapabilities, ctx, 'siem.rule_save', {
+                rule_key,
+                ...shown,
+                ...change,
+                expected_rule: shown,
+              })
+            )
+          );
+          const refused = results.filter((result) => result.status === 'rejected');
+          expect(refused).toMatchObject([{ reason: { code: 'conflict' } }]);
+          const saved = changes[results.findIndex((result) => result.status === 'fulfilled')];
+          const [row] = await db`
+            select title, description, severity, enabled, mitre_techniques, definition
+            from siem_correlation_rules where rule_key = ${rule_key}`;
+          expect(row).toEqual({ ...shown, ...saved });
+          shown = { ...row };
+        }
+      }
+    }));
+
   it('pauses a rule whose definition is longer than 100,000 characters', () =>
     withRuntimeTestDb(async (db) => {
       const adminId = await insertAccount(db, { role: 'admin' });

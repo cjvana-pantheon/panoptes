@@ -225,7 +225,7 @@ What to know before you use them:
 - **A user agent can be faked.** Someone who copies the program's name isn't caught by that rule. Limit which secrets each account can read as well.
 - **Impersonated requests always match.** The event names both accounts.
 - **Exclusions, Pause and Enable don't overwrite someone else's change.** If the rule changed after your page loaded it, the save is refused. API callers get the same check when they pass the rule they read as `expected_rule`. The **Save correlation rule** form has no such check: if you enter the key of an existing rule, it replaces that rule.
-- **A saved rule keeps its version, and so does a built-in rule that has matched.** Later Panoptes releases won't change its conditions.
+- **A built-in rule that nobody changed follows each release,** even if it has matched or been paused. If you change anything else about it, such as its severity or its exclusions, it keeps your version and later releases don't update it.
 - **Remove exclusions before a Helm rollback to a release that doesn't have them.** `helm rollback` keeps the database, and the older release skips every rule with an exclusion without a warning. A custom rule stops running, and a built-in rule goes back to its default settings.
 
 #### Add a canary
