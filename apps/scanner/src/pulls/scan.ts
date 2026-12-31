@@ -2,7 +2,8 @@
 // each head not yet scanned, what that pull request changes.
 //
 // 1. The open pull requests, read with the scanner's token (or anonymously), are recorded; one no
-//    longer open is marked closed and its findings are closed with it.
+//    longer open is marked closed and its findings are closed with it. When the list was cut short,
+//    one older than the oldest listed is left as it was. A reopened one is scanned again.
 // 2. For each new head (at most maxPulls a run, newest first): the changed files GitHub lists are
 //    read as blobs (GET only) into a fresh scratch directory, the same skip list and size cap as a
 //    branch scan, at most maxFiles and maxBytes, and the branch scan's own engines and file-local
@@ -13,7 +14,8 @@
 // 3. The changed lockfiles are compared with the base branch's inventory; optional advisory and
 //    supply hooks inspect added or bumped versions when those engines are wired and enabled.
 // 4. Findings go on the pull request's own asset `pull:<repo>#<number>` (parented to
-//    `repo:<repo>`). One a new head no longer has is closed.
+//    `repo:<repo>`). One a new head no longer has is closed, unless it is about a file or a
+//    dependency this scan did not read.
 // 5. When the reviewer's login is set (PANOPTES_SCANNER_PR_REVIEWER_LOGIN), that reviewer's comments
 //    are read for each pull request that changed since they were last read, as outside text.
 //
@@ -161,6 +163,8 @@ export const PULL_FILES_READ_MAX = 300;
 export const PULL_BYTES_MAX = 50 * 1024 * 1024;
 /** The most findings one pull request's scan files; past it the scan closes nothing. */
 export const PULL_FINDINGS_MAX = 500;
+/** The most added or bumped dependencies checked for one pull request. */
+const DEPENDENCIES_MAX = 2_000;
 const FIELD_TEXT_MAX = 10_000;
 const JSON_FIELD_TEXT_MAX = 4_000;
 const JSON_KEY_TEXT_MAX = 300;
@@ -320,7 +324,8 @@ export function pullsScan(config: PullsConfig): JobHandler {
     const listed = await listOpenPulls(config.github, slug, ctx.signal);
     if (!listed.ok) return { [`not_run_${listed.class}`]: 1 };
     counts.pulls_open = listed.pulls.length;
-    const stored = await recordPulls(ctx.db, repo, listed.pulls, at, counts);
+    counts.pulls_list_truncated = listed.truncated ? 1 : 0;
+    const stored = await recordPulls(ctx.db, repo, listed, at, counts);
     await ctx.heartbeat();
 
     // 2-4. New heads.
@@ -374,11 +379,14 @@ export function pullsScan(config: PullsConfig): JobHandler {
   };
 }
 
-/** Records the open pull requests; marks the others closed and closes their findings. */
+/**
+ * Records the open pull requests; marks the others closed and closes their findings. One that was
+ * closed and is open again loses its scanned head, so its findings are looked for again.
+ */
 async function recordPulls(
   db: Sql,
   repo: { id: string; name: string },
-  pulls: readonly PullSummary[],
+  { pulls, truncated }: { pulls: readonly PullSummary[]; truncated: boolean },
   at: Date,
   counts: Record<string, number>
 ): Promise<Map<number, z.infer<typeof storedPullSchema>>> {
@@ -395,12 +403,16 @@ async function recordPulls(
           base_ref = excluded.base_ref, head_ref = excluded.head_ref, head_sha = excluded.head_sha,
           from_fork = excluded.from_fork, draft = excluded.draft, state = 'open',
           opened_at = excluded.opened_at, updated_at = excluded.updated_at,
-          seen_at = excluded.seen_at, closed_at = null`;
+          seen_at = excluded.seen_at, closed_at = null,
+          scanned_sha = case when pull_requests.state = 'closed' then null
+            else pull_requests.scanned_sha end`;
     }
     const open = new Set(pulls.map((pull) => pull.number));
     const gone = await tx<{ id: string; number: number }[]>`
       select id, number from pull_requests where repo_id = ${repo.id} and state = 'open'`;
-    for (const row of gone.filter((row) => !open.has(row.number))) {
+    // The list is newest first: a cut one shows which of the newer ones are gone, and no more.
+    const oldest = truncated ? Math.min(...open) : 0;
+    for (const row of gone.filter((row) => !open.has(row.number) && row.number > oldest)) {
       await tx`update pull_requests set state = 'closed', closed_at = ${at} where id = ${row.id}`;
       counts.pulls_closed = (counts.pulls_closed ?? 0) + 1;
       const findings = await tx<{ id: string }[]>`
@@ -517,6 +529,7 @@ async function scanPull(
       bytes += blob.bytes.byteLength;
       if (isStaticAnalysisRuleBuffer(file.path, blob.bytes)) {
         counts.files_skipped += 1;
+        if (isLockfile) intentDriftIncomplete = true;
         continue;
       }
       texts.set(file.path, blob.bytes.toString('utf8'));
@@ -529,6 +542,20 @@ async function scanPull(
         written.push(file.path);
       }
     }
+    // The changed files the engines do not see: too large, rule content, or no blob named. Reading
+    // the same head again would not change that, so the scan can still be complete, but it closes
+    // no finding in one of them.
+    const inTree = new Set(written);
+    const leftOut = listed.files.filter(
+      (file) =>
+        file.status !== 'removed' &&
+        !inTree.has(file.path) &&
+        skipReason({ path: file.path, size: 0, oid: '' }) === undefined
+    );
+    // A finding filed before a rename names the old path, so a renamed file counts under both.
+    const underBothNames = (files: Iterable<string>): ReadonlySet<string> =>
+      new Set([...files].flatMap((file) => [file, previousPaths.get(file) ?? file]));
+    const unscanned = underBothNames(leftOut.map((file) => file.path));
     await writeFile(
       path.join(tree, OPENGREP_IGNORE_FILE),
       `${OPENGREP_IGNORE_LINES.join('\n')}\n`,
@@ -600,15 +627,20 @@ async function scanPull(
 
     // 3. Added and bumped dependencies.
     const baseWatched = repo.branches.includes(pull.baseRef);
-    const { changed: dependencies, baseInventory } = await changedDependencies(
-      ctx.db,
-      repo,
-      pull,
-      texts,
-      previousPaths
-    );
+    const {
+      changed: dependencies,
+      baseInventory,
+      unparsed,
+      capped: dependenciesCapped,
+    } = await changedDependencies(ctx.db, repo, pull, texts, previousPaths);
+    // Judged for the pull request as a whole: a finding names only the last lockfile it was in.
+    const dependenciesIncomplete =
+      dependenciesCapped ||
+      unparsed.size > 0 ||
+      leftOut.some((file) => !texts.has(file.path) && parserFor(file.path) !== undefined);
     const deps = {
       dependencies_changed: dependencies.length,
+      dependencies_incomplete: dependenciesIncomplete ? 1 : 0,
       base_watched: baseWatched ? 1 : 0,
     };
     let advisoryCount = 0;
@@ -836,29 +868,35 @@ async function scanPull(
       }
       let closed = 0;
       if (complete) {
+        const unparsedFiles = underBothNames(unparsed);
+        const opengrepErrorFiles = underBothNames(scanned.opengrepErrorPaths);
         const canClose = (
           source: string,
           ruleId: string,
           location: Record<string, unknown> | null
         ): boolean => {
+          const filePath = location?.path;
+          const isIn = (files: ReadonlySet<string>): boolean =>
+            typeof filePath === 'string' && files.has(filePath);
           if (source === 'scanner') {
+            if (/^(?:opengrep|gitleaks|panoptes):/.test(ruleId) && isIn(unscanned)) return false;
             if (ruleId.startsWith('opengrep:')) {
-              if (scanned.outcomes.opengrep !== 'ok') return false;
-              const filePath = location?.path;
-              if (typeof filePath === 'string' && scanned.opengrepErrorPaths.has(filePath)) {
-                return false;
-              }
-              return true;
+              return scanned.outcomes.opengrep === 'ok' && !isIn(opengrepErrorFiles);
             }
             if (ruleId.startsWith('gitleaks:')) return scanned.outcomes.gitleaks === 'ok';
+            if (ruleId.startsWith('panoptes:licence-')) return !isIn(unparsedFiles);
             if (ruleId.startsWith('panoptes:')) return true;
             if (ruleId.startsWith('supply:intent-drift-')) {
               return config.intentDrift !== false && !intentDriftIncomplete;
             }
-            if (ruleId.startsWith('supply:')) return config.checkSupply !== undefined;
+            if (ruleId.startsWith('supply:')) {
+              return config.checkSupply !== undefined && !dependenciesIncomplete;
+            }
             return false;
           }
-          if (source === 'intel') return config.matchVersions !== undefined;
+          if (source === 'intel') {
+            return config.matchVersions !== undefined && !dependenciesIncomplete;
+          }
           return false;
         };
         const open = await tx<
@@ -930,6 +968,8 @@ async function scanPull(
 /**
  * The dependencies and action pins a pull request's changed lockfiles and workflows add or bump,
  * against the base branch's inventory of the same file (all of them when the base is not watched).
+ * `unparsed` holds the files that do not parse, and `capped` says that more than
+ * DEPENDENCIES_MAX changed: the rest is missing from `changed`.
  */
 async function changedDependencies(
   db: Sql,
@@ -937,7 +977,13 @@ async function changedDependencies(
   pull: PullSummary,
   texts: ReadonlyMap<string, string>,
   previousPaths?: ReadonlyMap<string, string>
-): Promise<{ changed: ChangedDependency[]; baseInventory: PullBaseInventoryItem[] }> {
+): Promise<{
+  changed: ChangedDependency[];
+  baseInventory: PullBaseInventoryItem[];
+  unparsed: ReadonlySet<string>;
+  capped: boolean;
+}> {
+  const unparsed = new Set<string>();
   const changed: ChangedDependency[] = [];
   const baseInventory: PullBaseInventoryItem[] = [];
   for (const [file, text] of texts) {
@@ -947,6 +993,7 @@ async function changedDependencies(
     try {
       items = parser(text);
     } catch {
+      unparsed.add(file);
       continue;
     }
     const lookupPath = previousPaths?.get(file) ?? file;
@@ -984,5 +1031,10 @@ async function changedDependencies(
       });
     }
   }
-  return { changed: changed.slice(0, 2_000), baseInventory };
+  return {
+    changed: changed.slice(0, DEPENDENCIES_MAX),
+    baseInventory,
+    unparsed,
+    capped: changed.length > DEPENDENCIES_MAX,
+  };
 }

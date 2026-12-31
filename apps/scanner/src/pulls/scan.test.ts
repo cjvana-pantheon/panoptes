@@ -21,6 +21,9 @@ const REPO = '00000000-0000-4000-8000-0000000000f1';
 const HEAD_1 = 'a'.repeat(40);
 const HEAD_1B = 'b'.repeat(40);
 const HEAD_2 = 'c'.repeat(40);
+/** The two GitHub lists the stand-in answers for every pull request scan. */
+const LIST = '/gh/repos/o/r/pulls?state=open&sort=created&direction=desc&per_page=100';
+const FILES_1 = '/gh/repos/o/r/pulls/1/files?per_page=100';
 
 /** A stand-in gitleaks: every client_secret = "..." is a generic-api-key leak, secret in full. */
 const GITLEAKS_STAND_IN = [
@@ -49,16 +52,45 @@ const GITLEAKS_STAND_IN = [
   'writeFileSync(report, JSON.stringify(leaks));',
 ].join(NL);
 
+/**
+ * A stand-in opengrep: a file with a merge conflict marker is an error (it could not be parsed),
+ * and in any other file the first `eval(` is a hit.
+ */
+const OPENGREP_STAND_IN = [
+  '#!/usr/bin/env node',
+  "import { readFileSync, readdirSync, writeFileSync } from 'node:fs';",
+  "import path from 'node:path';",
+  "const output = process.argv[process.argv.indexOf('--output') + 1];",
+  'const results = [];',
+  'const errors = [];',
+  'const walk = (dir) => {',
+  '  for (const entry of readdirSync(dir, { withFileTypes: true })) {',
+  '    const full = path.join(dir, entry.name);',
+  '    if (entry.isDirectory()) { walk(full); continue; }',
+  "    const text = readFileSync(full, 'utf8');",
+  "    const at = text.indexOf('eval(');",
+  "    if (text.includes('<<<<<<<')) errors.push({ path: full, message: 'Syntax error' });",
+  "    else if (at >= 0) results.push({ check_id: 'panoptes-ts-eval', path: full,",
+  '      start: { line: 1, col: at + 1, offset: at }, end: { line: 1, col: at + 5, offset: at + 4 },',
+  "      extra: { message: 'Text is run as code.', severity: 'ERROR' } });",
+  '  }',
+  '};',
+  "walk('.');",
+  "writeFileSync(output, JSON.stringify({ version: '2.2.0', results, errors }));",
+].join(NL);
+
 const OLD_SECRET = 'oldoldoldoldoldoldold1';
 const NEW_SECRET = 'newnewnewnewnewnewnew2';
 const MOVED_SECRET = 'movedmovedmovedmoved3';
 
-const lockfile = (version: string) =>
+const lockfile = (version: string, others: Record<string, unknown> = {}, description = '') =>
   JSON.stringify({
     name: 'app',
     lockfileVersion: 3,
+    description,
     packages: {
       '': { name: 'app', dependencies: { lodash: `^${version}` } },
+      ...others,
       'node_modules/lodash': { version, license: 'MIT' },
     },
   });
@@ -78,7 +110,7 @@ const blob = (text: string) => ({
 
 function roundOne(): void {
   answers = new Map();
-  answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+  answers.set(LIST, {
     status: 200,
     body: [
       {
@@ -104,7 +136,7 @@ function roundOne(): void {
       },
     ],
   });
-  answers.set('/gh/repos/o/r/pulls/1/files?per_page=100', {
+  answers.set(FILES_1, {
     status: 200,
     body: [
       {
@@ -186,9 +218,9 @@ function roundOne(): void {
 }
 
 function roundTwo(): void {
-  const listed = answers.get('/gh/repos/o/r/pulls?state=open&per_page=100');
+  const listed = answers.get(LIST);
   const first = z.array(z.record(z.string(), z.unknown())).parse(listed?.body)[0] ?? {};
-  answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+  answers.set(LIST, {
     status: 200,
     body: [
       {
@@ -198,7 +230,7 @@ function roundTwo(): void {
       },
     ],
   });
-  answers.set('/gh/repos/o/r/pulls/1/files?per_page=100', {
+  answers.set(FILES_1, {
     status: 200,
     body: [
       {
@@ -216,6 +248,40 @@ function roundTwo(): void {
   );
   answers.set(`/gh/repos/o/r/git/blobs/${'7'.repeat(40)}`, blob(lockfile('4.17.21')));
 }
+
+const rowsAt = (url: string) =>
+  z.array(z.record(z.string(), z.unknown())).parse(answers.get(url)?.body);
+
+let blobs = 0;
+
+/** Moves pull request 1 to `headSha`, whose `filename` is a new blob, listed with `change`. */
+function changeOnNewHead(
+  filename: string,
+  answer: ReturnType<typeof blob>,
+  change: Record<string, unknown> = {},
+  headSha = HEAD_1B
+): void {
+  blobs += 1;
+  const sha = String(blobs).padStart(40, 'd');
+  const head = { ref: 'feature/client', sha: headSha, repo: { full_name: 'outsider/r' } };
+  answers.set(LIST, {
+    status: 200,
+    body: rowsAt(LIST).map((pull) => (pull.number === 1 ? { ...pull, head } : pull)),
+  });
+  answers.set(FILES_1, {
+    status: 200,
+    body: rowsAt(FILES_1).map((file) =>
+      file.filename === filename ? { ...file, sha, patch: null, ...change } : file
+    ),
+  });
+  answers.set(`/gh/repos/o/r/git/blobs/${sha}`, answer);
+}
+
+/** A blob GitHub reports as `megabytes` long. */
+const oversized = (megabytes: number): ReturnType<typeof blob> => ({
+  status: 200,
+  body: { content: '', encoding: 'base64', size: megabytes * 1024 * 1024 },
+});
 
 beforeAll(async () => {
   server = createServer((request, response) => {
@@ -281,6 +347,8 @@ describe('pulls.scan', () => {
     await mkdir(path.join(work, 'engines'));
     await writeFile(path.join(work, 'engines', 'gitleaks'), GITLEAKS_STAND_IN);
     await chmod(path.join(work, 'engines', 'gitleaks'), 0o755);
+    await writeFile(path.join(work, 'engines', 'opengrep'), OPENGREP_STAND_IN);
+    await chmod(path.join(work, 'engines', 'opengrep'), 0o755);
     await mkdir(path.join(work, 'scratch'));
     config = {
       scratchDir: path.join(work, 'scratch'),
@@ -475,7 +543,7 @@ describe('pulls.scan', () => {
       ].join(NL);
 
       answers = new Map();
-      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+      answers.set(LIST, {
         status: 200,
         body: [
           {
@@ -534,7 +602,7 @@ describe('pulls.scan', () => {
       ]);
 
       // Fix the PR head: replace typosquat + non-canonical tarball + floating action -> auto-closed!
-      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+      answers.set(LIST, {
         status: 200,
         body: [
           {
@@ -609,7 +677,7 @@ describe('pulls.scan', () => {
       });
 
       answers = new Map();
-      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+      answers.set(LIST, {
         status: 200,
         body: [
           {
@@ -662,7 +730,7 @@ describe('pulls.scan', () => {
       expect(opened).toHaveLength(2);
 
       // Next commit: oversized >16 MB lockfile fails too_large -> MUST NOT auto-close open findings!
-      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+      answers.set(LIST, {
         status: 200,
         body: [
           {
@@ -751,7 +819,7 @@ describe('pulls.scan', () => {
       ].join(NL);
 
       answers = new Map();
-      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+      answers.set(LIST, {
         status: 200,
         body: [
           {
@@ -940,10 +1008,9 @@ describe('pulls.scan', () => {
       expect(judged).toContain('mpl-lib deny');
 
       // A new head that still brings the package in under a waived licence doesn't fix it.
-      const list = '/gh/repos/o/r/pulls?state=open&per_page=100';
-      const [, docs] = z.array(z.record(z.string(), z.unknown())).parse(answers.get(list)?.body);
+      const [, docs] = z.array(z.record(z.string(), z.unknown())).parse(answers.get(LIST)?.body);
       const head = { ref: 'docs', sha: 'e'.repeat(40), repo: { full_name: 'o/r' } };
-      answers.set(list, {
+      answers.set(LIST, {
         status: 200,
         body: [{ ...docs, updated_at: '2026-12-11T11:30:00Z', head }],
       });
@@ -954,10 +1021,296 @@ describe('pulls.scan', () => {
       expect(await findingsOf(db, 2)).toEqual([
         'panoptes:licence-copyleft accepted_risk package-lock.json',
       ]);
-      answers.set(list, { status: 200, body: [] });
+      answers.set(LIST, { status: 200, body: [] });
       await runJob(db, config);
       expect(await findingsOf(db, 2)).toEqual([
         'panoptes:licence-copyleft fixed package-lock.json',
       ]);
     }));
+
+  describe('with only part of the evidence', () => {
+    const AGPL = { 'node_modules/agpl-lib': { version: '1.0.0', license: 'AGPL-3.0-only' } };
+    const OPEN = [
+      'GHSA-test-lodash open lodash',
+      'gitleaks:generic-api-key open config/app.py',
+      'gitleaks:generic-api-key open deploy/move.py',
+      'panoptes:licence-copyleft open package-lock.json',
+      'supply:deprecated open lodash',
+    ];
+    /** The job's configuration `hours` after the first scan, with a registry check of lodash. */
+    const laterBy = (hours: number): PullsConfig => ({
+      ...config,
+      checkSupply: (deps) =>
+        Promise.resolve({
+          signals: deps
+            .filter((dep) => dep.package === 'lodash' && dep.version === '4.17.20')
+            .map((dep) => ({
+              dep,
+              signal: {
+                rule: 'supply:deprecated',
+                title: 'lodash 4.17.20 is deprecated',
+                severity: 'low',
+                evidence: { package: dep.package, version: dep.version },
+                description: 'The registry marks this version as deprecated.',
+                remediation: 'Move to a supported version.',
+              },
+            })),
+          reads: deps.length,
+          notRun: 0,
+          capped: false,
+        }),
+      now: () => new Date(NOW.getTime() + hours * 3_600_000),
+    });
+
+    /** Scans pull request 1 once, with a secret, a licence, an advisory and a supply finding open. */
+    async function firstHead(db: Sql): Promise<void> {
+      osvDown = false;
+      roundOne();
+      answers.set(`/gh/repos/o/r/git/blobs/${'4'.repeat(40)}`, blob(lockfile('4.17.20', AGPL)));
+      await db`
+        insert into repos (id, name, url, branches, enabled)
+        values (${REPO}, 'hosted', 'https://github.com/o/r.git', array['main'], true)`;
+      await runJob(db, laterBy(0));
+      expect(await findingsOf(db, 1)).toEqual(OPEN);
+    }
+
+    const many = Object.fromEntries(
+      Array.from({ length: 2_000 }, (_, n) => [
+        `node_modules/a${String(n)}`,
+        { version: '1.0.0', license: 'MIT' },
+      ])
+    );
+
+    it('scans a reopened pull request again at the same head and reopens its findings', () =>
+      withRuntimeTestDb(async (db) => {
+        await firstHead(db);
+        const open = answers.get(LIST);
+        answers.set(LIST, { status: 200, body: [] });
+        expect(await runJob(db, laterBy(1))).toMatchObject({ pulls_closed: 2, findings_closed: 5 });
+        expect(await findingsOf(db, 1)).toEqual(
+          OPEN.map((row) => row.replace(' open ', ' fixed '))
+        );
+
+        if (open !== undefined) answers.set(LIST, open);
+        expect(await runJob(db, laterBy(2))).toMatchObject({ pulls_open: 2, pulls_scanned: 2 });
+        expect(await findingsOf(db, 1)).toEqual(OPEN);
+        // Scanned again once, not every hour.
+        expect(await runJob(db, laterBy(3))).toMatchObject({ pulls_open: 2, pulls_scanned: 0 });
+      }));
+
+    it.each([
+      {
+        part: 'a lockfile with a merge conflict marker',
+        filename: 'package-lock.json',
+        answer: () => blob(`<<<<<<< HEAD${NL}${lockfile('4.17.20', AGPL)}`),
+        incomplete: 1,
+      },
+      {
+        part: 'a renamed lockfile with a merge conflict marker',
+        filename: 'package-lock.json',
+        answer: () => blob(`<<<<<<< HEAD${NL}${lockfile('4.17.20', AGPL)}`),
+        change: {
+          filename: 'web/package-lock.json',
+          previous_filename: 'package-lock.json',
+          status: 'renamed',
+        },
+        incomplete: 1,
+      },
+      {
+        part: 'more than 2,000 changed dependencies ahead of the affected one',
+        filename: 'package-lock.json',
+        answer: () => blob(lockfile('4.17.20', { ...AGPL, ...many })),
+        incomplete: 1,
+      },
+      {
+        part: 'a lockfile too large to read',
+        filename: 'package-lock.json',
+        answer: () => oversized(20),
+        incomplete: 1,
+      },
+      {
+        part: 'a lockfile read for its dependencies but too large for the engines',
+        filename: 'package-lock.json',
+        answer: () => blob(lockfile('4.17.20', AGPL, 'x'.repeat(2_200_000))),
+        incomplete: 0,
+      },
+      {
+        part: 'a source file too large to read',
+        filename: 'config/app.py',
+        answer: () => oversized(3),
+        incomplete: 0,
+      },
+      {
+        part: 'a source file renamed and too large to read',
+        filename: 'config/app.py',
+        answer: () => oversized(3),
+        change: {
+          filename: 'config/main.py',
+          previous_filename: 'config/app.py',
+          status: 'renamed',
+        },
+        incomplete: 0,
+      },
+      {
+        part: 'a source file with a rule-test comment',
+        filename: 'config/app.py',
+        answer: () => blob(['# ruleid: x', `client_secret = "${NEW_SECRET}"`].join(NL)),
+        incomplete: 0,
+      },
+      {
+        part: 'a source file GitHub names no blob for',
+        filename: 'config/app.py',
+        answer: () => blob(''),
+        change: { sha: null },
+        incomplete: 0,
+      },
+    ])('closes nothing on $part', ({ filename, answer, change, incomplete }) =>
+      withRuntimeTestDb(async (db) => {
+        await firstHead(db);
+        changeOnNewHead(filename, answer(), change);
+        expect(await runJob(db, laterBy(1))).toMatchObject({
+          pulls_scanned: 1,
+          findings_closed: 0,
+        });
+        expect(await findingsOf(db, 1)).toEqual(OPEN);
+        const [row] = await db<{ incomplete: number }[]>`
+          select (scan ->> 'dependencies_incomplete')::int as incomplete
+          from pull_requests where number = 1`;
+        expect(row?.incomplete).toBe(incomplete);
+        // The head counts as scanned: it is not read again every hour.
+        expect(await runJob(db, laterBy(2))).toMatchObject({ pulls_scanned: 0 });
+      })
+    );
+
+    it('still closes what a new head fixed beside dependencies it could not all check', () =>
+      withRuntimeTestDb(async (db) => {
+        await firstHead(db);
+        changeOnNewHead('package-lock.json', blob(lockfile('4.17.20', { ...AGPL, ...many })));
+        changeOnNewHead('config/app.py', blob('x = 1'));
+        expect(await runJob(db, laterBy(1))).toMatchObject({ findings_closed: 1 });
+        expect(await findingsOf(db, 1)).toEqual(
+          OPEN.map((row) => (row.includes('config/app.py') ? row.replace('open', 'fixed') : row))
+        );
+      }));
+
+    it('keeps a static analysis finding in a renamed file opengrep could not parse', () =>
+      withRuntimeTestDb(async (db) => {
+        const later = (hours: number): PullsConfig => ({
+          ...laterBy(hours),
+          scan: {
+            ...config.scan,
+            opengrep: {
+              command: path.join(work, 'engines', 'opengrep'),
+              rulesDir: '/unused/rules',
+            },
+          },
+        });
+        const code = 'eval(process.argv[2]);';
+        const renamed = {
+          filename: 'src/main.ts',
+          previous_filename: 'src/run.ts',
+          status: 'renamed',
+        };
+        await firstHead(db);
+        changeOnNewHead('config/app.py', blob(code), { filename: 'src/run.ts' });
+        await runJob(db, later(1));
+        const evalAt = (status: string) => `opengrep:panoptes-ts-eval ${status} src/run.ts`;
+        expect(await findingsOf(db, 1)).toContain(evalAt('open'));
+
+        const broken = blob(`<<<<<<< HEAD${NL}${code}`);
+        changeOnNewHead('src/run.ts', broken, renamed, 'e'.repeat(40));
+        await runJob(db, later(2));
+        expect(await findingsOf(db, 1)).toContain(evalAt('open'));
+
+        changeOnNewHead('src/main.ts', blob('run();'), {}, 'f'.repeat(40));
+        await runJob(db, later(3));
+        expect(await findingsOf(db, 1)).toContain(evalAt('fixed'));
+      }));
+
+    it('keeps an advisory whose other lockfile is not read, and closes it once all are', () =>
+      withRuntimeTestDb(async (db) => {
+        await firstHead(db);
+        const files = rowsAt(FILES_1);
+        const lock = files.find((file) => file.filename === 'package-lock.json');
+        answers.set(FILES_1, {
+          status: 200,
+          body: [...files, { ...lock, filename: 'sub/package-lock.json' }],
+        });
+        changeOnNewHead('sub/package-lock.json', blob(lockfile('4.17.20')));
+        await runJob(db, laterBy(1));
+        const [named] = await db<{ files: string[] }[]>`
+          select location -> 'files' as files from findings where rule_id = 'GHSA-test-lodash'`;
+        expect(named?.files).toEqual(['sub/package-lock.json']);
+
+        // The one the finding names is gone, and the one that still pins the package is not read.
+        answers.set(FILES_1, { status: 200, body: files });
+        changeOnNewHead('package-lock.json', oversized(20), {}, 'e'.repeat(40));
+        await runJob(db, laterBy(2));
+        expect(await findingsOf(db, 1)).toContain('GHSA-test-lodash open lodash');
+
+        changeOnNewHead('package-lock.json', blob(lockfile('4.17.21')), {}, 'f'.repeat(40));
+        await runJob(db, laterBy(3));
+        expect(await findingsOf(db, 1)).toContain('GHSA-test-lodash fixed lodash');
+      }));
+
+    it('keeps an intent-drift finding when its lockfile is left out as rule content', () =>
+      withRuntimeTestDb(async (db) => {
+        await firstHead(db);
+        const typo = lockfile('4.17.20', { 'node_modules/loadsh': { version: '4.17.21' } });
+        changeOnNewHead('package-lock.json', blob(typo), { status: 'added' });
+        await runJob(db, laterBy(1));
+        const drift = 'supply:intent-drift-typosquat-dependency open loadsh';
+        expect(await findingsOf(db, 1)).toContain(drift);
+
+        const marked = blob(`// ruleid: x${NL}${typo}`);
+        changeOnNewHead('package-lock.json', marked, {}, 'e'.repeat(40));
+        await runJob(db, laterBy(2));
+        expect(await findingsOf(db, 1)).toContain(drift);
+      }));
+
+    it('leaves pull requests past the last page read open and closes the newer ones gone', () =>
+      withRuntimeTestDb(async (db) => {
+        osvDown = false;
+        roundOne();
+        const [one, docs] = rowsAt(LIST);
+        answers.set(LIST, { status: 200, body: [{ ...docs, number: 7 }, one] });
+        for (const number of [5, 6, 7, 8, 9, 10]) {
+          answers.set(`/gh/repos/o/r/pulls/${String(number)}/files?per_page=100`, {
+            status: 200,
+            body: [],
+          });
+        }
+        await db`
+          insert into repos (id, name, url, branches, enabled)
+          values (${REPO}, 'hosted', 'https://github.com/o/r.git', array['main'], true)`;
+        await runJob(db, config);
+        const before = await findingsOf(db, 1);
+        expect(before).toContain('GHSA-test-lodash open lodash');
+
+        // Six pages, newest first: 7 is gone, and 1 is on the sixth, which is not read.
+        const pages = [10, 9, 8, 6, 5, 1];
+        pages.forEach((number, index) => {
+          answers.set(index === 0 ? LIST : `${LIST}&page=${String(index + 1)}`, {
+            status: 200,
+            body: [number === 1 ? one : { ...docs, number }],
+            ...(index === pages.length - 1
+              ? {}
+              : { headers: { link: `<${base}${LIST}&page=${String(index + 2)}>; rel="next"` } }),
+          });
+        });
+        expect(await runJob(db, laterBy(1))).toMatchObject({
+          pulls_open: 5,
+          pulls_closed: 1,
+          pulls_list_truncated: 1,
+          findings_closed: 0,
+        });
+        const states = await db<{ number: number; state: string }[]>`
+          select number, state from pull_requests where number in (1, 7) order by number`;
+        expect([...states]).toEqual([
+          { number: 1, state: 'open' },
+          { number: 7, state: 'closed' },
+        ]);
+        expect(await findingsOf(db, 1)).toEqual(before);
+      }));
+  });
 });
