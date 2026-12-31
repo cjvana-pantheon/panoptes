@@ -6,10 +6,10 @@ Panoptes (`https://github.com/eventools-io/panoptes`) is a strictly defensive, a
 
 | Version / branch    | Security updates | Notes                                                                              |
 | ------------------- | ---------------- | ---------------------------------------------------------------------------------- |
-| `v1.5.x` (`latest`) | Supported        | Current MIT release line published to GHCR with SLSA provenance and SBOM bundles.  |
+| `v2.0.x` (`latest`) | Supported        | Current MIT release line published to GHCR with SLSA provenance and SBOM bundles.  |
 | `main`              | Supported        | Release branch; security fixes and weekly nightly promotions land here first.      |
 | `nightly`           | Supported        | Pre-release qualification branch; validated daily before promotion to `main`.      |
-| `< 1.5`             | Not supported    | Upgrade to the current `v1.5.x` release using verified GHCR digests or Helm chart. |
+| `< 2.0`             | Not supported    | Upgrade to the current `v2.0.x` release using verified GHCR digests or Helm chart. |
 
 Keep advisory drafts, fleet exports, Jira previews and gateway diagnostics private. Approval of advisory wording in Panoptes does not send a report to the maintainers.
 

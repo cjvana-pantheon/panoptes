@@ -56,7 +56,7 @@ Read the relevant subsystem guide under [docs/agents/README.md](docs/agents/READ
 - [docs/agents/models-and-ai.md](docs/agents/models-and-ai.md) -- Deterministic-first AI architecture, multi-LLM providers, AES-256-GCM vault, ZDR pinning, hard spend ledger, prompt-injection barriers, and `redactBriefProse`.
 - [docs/agents/database-and-migrations.md](docs/agents/database-and-migrations.md) -- Forward-only `public.schema_migrations` ledger, least-privilege roles (`panoptes_app`, `panoptes_worker`, `panoptes_scanner`), `search_path = pg_catalog`, isolated Postgres testing, and recovery drills.
 - [docs/agents/ui-and-brand-engineering.md](docs/agents/ui-and-brand-engineering.md) -- Building and modifying `apps/site` in compliance with [docs/BRAND_GUIDE.md](docs/BRAND_GUIDE.md) and [docs/DESIGN_GUIDE.md](docs/DESIGN_GUIDE.md), Playwright viewport and axe-core gates, print sheets, and screenshot hygiene.
-- [docs/agents/testing-ci-and-release.md](docs/agents/testing-ci-and-release.md) -- Full verification matrix, public-repo GHAS controls, multi-arch GHCR builds, provenance attestations, and `panoptes-autoupdate` systemd lifecycle.
+- [docs/agents/testing-ci-and-release.md](docs/agents/testing-ci-and-release.md) -- Full verification matrix, public-repo GHAS controls, multi-arch GHCR builds, provenance attestations, release notes (`.github/release-notes/vX.Y.Z.md`), and `panoptes-autoupdate` systemd lifecycle.
 - [docs/agents/mcp-and-automation.md](docs/agents/mcp-and-automation.md) -- Autonomous agent operation via Streamable HTTP MCP and REST/CLI, least-privilege bearer tokens, and human-approval write boundaries.
 
 ## Architecture and package boundaries

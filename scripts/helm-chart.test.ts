@@ -1,5 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,8 +119,8 @@ function isHelmAvailable(): boolean {
   }
 }
 
-function renderHelm(args: string[]): Record<string, unknown>[] {
-  const rendered = execFileSync('helm', ['template', 'panoptes', chartDir, ...args], {
+function renderHelm(args: string[], dir = chartDir): Record<string, unknown>[] {
+  const rendered = execFileSync('helm', ['template', 'panoptes', dir, ...args], {
     encoding: 'utf8',
     timeout: 20_000,
   });
@@ -147,8 +155,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
       apiVersion: z.literal('v2'),
       name: z.literal('panoptes'),
       type: z.literal('application'),
-      version: z.literal('1.5.0'),
-      appVersion: z.literal('1.5.0'),
+      version: z.literal('2.0.0'),
+      appVersion: z.literal('2.0.0'),
       kubeVersion: z.string().min(1),
       home: z.literal('https://github.com/eventools-io/panoptes'),
       sources: z.array(z.literal('https://github.com/eventools-io/panoptes')).min(1),
@@ -537,6 +545,11 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(api).toContain('PANOPTES_TRUSTED_PROXY_PRESET');
     expect(api).toContain('PANOPTES_GATEWAY_JWT_PROVIDER');
     expect(api).toContain('include "panoptes.hasAccessMode"');
+    // The API refuses a directory that others can open, and the root of a volume always is one.
+    const planMount = /name: plan\s+mountPath: (\S+)/.exec(api)?.[1];
+    const planDirectory = /name: PANOPTES_CHATGPT_LOCAL_DIR\s+value: (\S+)/.exec(api)?.[1];
+    expect(planMount).toBe('/var/lib/panoptes/plan');
+    expect(planDirectory).toBe(`${planMount}/private`);
 
     const worker = readChart('templates/deployment-worker.yaml');
     expect(worker).toContain('defaultMode: 288');
@@ -1362,6 +1375,35 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(pgSts).toBeDefined();
     expect(pgSts.metadata.name).toBe('panoptes-postgresql');
     expect(pgSts.spec.volumeClaimTemplates[0]?.metadata.name).toBe('data');
+
+    // Kubernetes refuses an upgrade that changes a StatefulSet outside these fields.
+    const fixedPart = (docs: Record<string, unknown>[]) => {
+      const { spec } = z
+        .object({ spec: z.record(z.string(), z.unknown()) })
+        .parse(docs.find((d) => d.kind === 'StatefulSet'));
+      return Object.fromEntries(
+        Object.entries(spec).filter(([key]) => !['replicas', 'template'].includes(key))
+      );
+    };
+    const nextDir = mkdtempSync(join(tmpdir(), 'panoptes-chart-'));
+    try {
+      cpSync(chartDir, nextDir, { recursive: true });
+      const next = { ...chartMeta, version: '99.0.0', appVersion: '99.0.0' };
+      writeFileSync(
+        join(nextDir, 'Chart.yaml'),
+        stringify({ ...(parse(readChart('Chart.yaml')) as object), ...next })
+      );
+      const nextDocs = renderHelm(
+        ['--set', 'postgresql.enabled=true', '--set', 'commonLabels.team=security'],
+        nextDir
+      );
+      expect(JSON.stringify(nextDocs)).toContain('panoptes-99.0.0');
+      expect(fixedPart(nextDocs)).toEqual(fixedPart(pgInstallDocs));
+    } finally {
+      rmSync(nextDir, { recursive: true, force: true });
+    }
+    // Charts before 2.0.0 did put their version there. Only a cluster can show the live labels.
+    expect(readChart('templates/_helpers.tpl')).toContain('lookup "apps/v1" "StatefulSet"');
     expect(pgSts.spec.template.spec.automountServiceAccountToken).toBe(false);
     expect(pgSts.spec.template.spec.securityContext.runAsNonRoot).toBe(true);
     expect(pgSts.spec.template.spec.securityContext.runAsUser).toBe(999);

@@ -71,7 +71,7 @@ The [README](README.md) also supplies the Pages overview. Keep its [banner](docs
 
 Public workflows run on GitHub-hosted `ubuntu-latest` runners (`.github/workflows/verify.yml`, `buttonmash.yml`, `nightly.yml`, `codeql.yml`, `dependency-review.yml`, `pages.yml`, `scorecard.yml`, `release-ghcr.yml`). See [docs/agents/testing-ci-and-release.md](docs/agents/testing-ci-and-release.md), [Kubernetes Helm chart](docs/kubernetes.md), [GitHub Action and SARIF gate](docs/github-action.md), and [the runner notes](docs/runners.md) for automation details.
 
-Open pull requests against `nightly`. Changes merged there are candidates for the next [weekly release](docs/auto-updates.md#weekly-release).
+Open pull requests against `nightly`. Changes merged there are candidates for the next [weekly release](docs/auto-updates.md#weekly-release). If operators have to do something before they upgrade, commit `.github/release-notes/vX.Y.Z.md` before the release is tagged. The release job puts it above the text it writes itself. A major version must have that file, with a "Before you upgrade" section.
 
 When editing workflows or adding dependencies:
 

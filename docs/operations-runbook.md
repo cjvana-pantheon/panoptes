@@ -122,15 +122,25 @@ pnpm start
 
 The Compose files in this release use PostgreSQL 19. An installation created with PostgreSQL 17 needs its data moved once, after the backup in step 2 and before you start the new release in step 3. Until then PostgreSQL 19 refuses to start on that volume, and the installer and [automatic updates](./auto-updates.md) stop before they restart anything. An installation that keeps its existing Compose file stays on PostgreSQL 17, which remains supported. The Helm chart, external databases and native installations are not affected.
 
-Keep a copy of the old Compose file for a rollback. `install.sh` saves it as `docker-compose.postgres17.yml`. To stay on PostgreSQL 17 for now, copy that file back over `docker-compose.yml` before you start anything. With the new release's files in place, run:
+Keep a copy of the old Compose file for a rollback. `install.sh` saves it as `docker-compose.postgres17.yml`. To stay on PostgreSQL 17 for now, copy that file back over `docker-compose.yml` before you start anything. With the new release's files in place, run the commands for your installation.
+
+In a git checkout, `pnpm start` also builds the new release. A plain `docker compose up` would start the old image again.
 
 ```sh
-pnpm db:upgrade --check
+pnpm install --frozen-lockfile
 pnpm db:upgrade
+pnpm start
+```
+
+In a folder that `install.sh` made, there is no `package.json`. Run the new `install.sh` again for the same folder first. It asks the setup questions again but keeps your `.env` and `compose.local.yaml`. It replaces the Compose files and the scripts, then stops with a message before it restarts Panoptes. On Linux it can also turn automatic updates on. Then:
+
+```sh
+node scripts/db-upgrade.mjs
+docker compose pull
 docker compose up -d --wait
 ```
 
-Without pnpm, use `node scripts/db-upgrade.mjs` in the installation folder. The [upgrade tool](../scripts/db-upgrade.mjs) needs Node.js 24 or newer on the host and has been tested with Docker Compose only. It stops every service in the project, copies the roles and all databases on the volume, including restored ones, and compares every table before PostgreSQL 19 can use the copy. The volume needs as much free space as the database already uses, plus 1 GiB. If the command stops early, it removes the unfinished copy. PostgreSQL 17 is still in place and you can run the command again.
+Add `--check` to either upgrade command to look without changing anything. It ends with exit code 3 when the data still has to move, which `pnpm` prints as a failed command. The [upgrade tool](../scripts/db-upgrade.mjs) needs Node.js 24 or newer on the host and has been tested with Docker Compose only. It stops every service in the project, copies the roles and all databases on the volume, including restored ones, and compares every table before PostgreSQL 19 can use the copy. The volume needs as much free space as the database already uses, plus 1 GiB. If the command stops early, it removes the unfinished copy. PostgreSQL 17 is still in place and you can run the command again.
 
 Edits to `postgresql.conf` or `pg_hba.conf` and settings made with `ALTER SYSTEM` are not copied. The tool lists any `ALTER SYSTEM` settings it finds.
 
@@ -139,6 +149,8 @@ The PostgreSQL 17 files stay on the volume, so it holds two copies of the data. 
 ```sh
 pnpm db:upgrade --rollback
 ```
+
+In a folder that `install.sh` made, use `node scripts/db-upgrade.mjs --rollback`. A backup there is `node scripts/backup.mjs`.
 
 ### If the upgrade stops
 

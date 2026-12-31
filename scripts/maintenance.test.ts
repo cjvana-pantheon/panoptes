@@ -271,9 +271,19 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(releaseSource).toContain('panoptes-release.sigstore.json');
   expect(releaseSource).toContain('release-assets/SHA256SUMS.txt');
   expect(releaseSource).toContain('oci://ghcr.io/eventools-io/charts');
+  expect(releaseSource).toContain('source/.github/release-notes/$RELEASE_TAG.md');
 
   const pagesSource = read('.github/workflows/pages.yml');
   expect(pagesSource).not.toContain('continue-on-error: true');
+});
+
+it('ships written release notes with a major version', () => {
+  const { version } = z
+    .object({ version: z.string().regex(/^\d+\.\d+\.\d+$/) })
+    .parse(parse(read('charts/panoptes/Chart.yaml')));
+  if (!version.endsWith('.0.0')) return;
+  const notes = read('.github/release-notes/v' + version + '.md');
+  expect(notes).toContain('### Before you upgrade');
 });
 
 it('checks installed package notices before a database or site build is needed', () => {

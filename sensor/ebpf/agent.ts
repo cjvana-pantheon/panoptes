@@ -38,7 +38,7 @@ const gzipAsync = promisify(gzipCallback);
 // Without O_NONBLOCK, opening a named pipe waits until something writes to it.
 const OPEN_READ = constants.O_RDONLY | constants.O_NONBLOCK;
 
-export const SENSOR_VERSION = '1.5.0';
+export const SENSOR_VERSION = '2.0.0';
 
 export const EDR_PRODUCERS = ['panoptes_ebpf', 'tetragon', 'falco', 'auditd', 'osquery'] as const;
 export type EdrProducer = (typeof EDR_PRODUCERS)[number];

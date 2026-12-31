@@ -76,6 +76,22 @@ app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 {{- end }}
 
 {{/*
+Labels of the built-in PostgreSQL volume claim template. Kubernetes refuses any change to this part of
+a StatefulSet, so the labels hold no version, and an upgrade keeps the ones the live object has. Charts
+before 2.0.0 put their version there. "helm template" and Argo CD cannot read the live object.
+*/}}
+{{- define "panoptes.postgresqlClaimLabels" -}}
+{{- $labels := include "panoptes.componentSelectorLabels" (dict "root" . "component" "postgresql") | fromYaml }}
+{{- $live := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-postgresql" (include "panoptes.fullname" .)) | default dict }}
+{{- range dig "spec" "volumeClaimTemplates" list $live }}
+{{- if eq .metadata.name "data" }}
+{{- $labels = .metadata.labels | default dict }}
+{{- end }}
+{{- end }}
+{{- toYaml $labels }}
+{{- end }}
+
+{{/*
 ServiceAccount name.
 */}}
 {{- define "panoptes.serviceAccountName" -}}
