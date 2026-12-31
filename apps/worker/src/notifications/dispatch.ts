@@ -5,6 +5,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   type AlertSinkSubjectKind,
+  INBOX_LABELS,
   type InboxNotice,
   SEVERITIES,
   alertSinkRow,
@@ -15,9 +16,16 @@ import {
 import type { Sql } from '@panoptes/db';
 import { alertSinkSecretAad, openOpaqueSecret, readModelKeyEncryptionKey } from '@panoptes/models';
 import { discordPayload } from '../inbox-discord.js';
+import { RESOLVE_LEDGER_PREFIX, incidentUpdates } from './incidents.js';
 import { sendJiraNotification } from './jira.js';
 import { sendLinearNotification } from './linear.js';
-import { noticeRank, noticeSeverity, noticeStillOpen } from './notices.js';
+import {
+  RETRY_AFTER,
+  noticeIsOperational,
+  noticeRank,
+  noticeSeverity,
+  noticeStillOpen,
+} from './notices.js';
 import { sendOpsgenieNotification } from './opsgenie.js';
 import { sendPagerDutyNotification } from './pagerduty.js';
 import { sendSiemNotification } from './siem.js';
@@ -31,6 +39,7 @@ import {
 } from './ssrf.js';
 import { sendTeamsNotification } from './teams.js';
 import {
+  SEVERITY_RANK,
   type SinkDeliveryRecord,
   type SinkMessage,
   type SinkSendResult,
@@ -41,8 +50,6 @@ import { sendGenericWebhookNotification } from './webhook.js';
 
 const DEFAULT_HOURLY_CAP = 60;
 const MAX_WORK_PER_CYCLE = 25;
-// Wait after the first, second, ... cycle that failed to deliver a notice.
-const RETRY_AFTER = ['2 minutes', '10 minutes', '1 hour', '4 hours', '12 hours'];
 const MAX_ATTEMPTS = 3;
 const BASE_RETRY_BACKOFF_MS = 500;
 const MAX_RETRY_BACKOFF_MS = 5_000;
@@ -621,6 +628,7 @@ async function sendOnce(
  * events of one kind on a record, so PagerDuty and Opsgenie update the incident they have.
  */
 function ledgerKey(message: SinkMessage): string {
+  if (message.ledgerKey !== undefined) return message.ledgerKey;
   return message.noticeId === null ? message.dedupKey : `panoptes:notice:${message.noticeId}`;
 }
 
@@ -743,6 +751,20 @@ function noticeSubjectKind(notice: InboxNotice): AlertSinkSubjectKind {
   return 'notice';
 }
 
+const RECORD_NAMES: Partial<Record<InboxNotice['subject'], string>> = {
+  case: 'case',
+  finding: 'finding',
+  alert: 'alert',
+  detection: 'runtime detection',
+  response: 'response',
+};
+
+/** Names the record by type and short id. Its title stays in Panoptes. */
+function noticeReference(notice: InboxNotice): string | undefined {
+  const name = RECORD_NAMES[notice.subject];
+  return name && notice.subject_id ? `${name} ${notice.subject_id.slice(0, 8)}` : undefined;
+}
+
 /** Converts an InboxNotice into a closed-vocabulary SinkMessage safe for external delivery. */
 export function noticeToSinkMessage(
   notice: InboxNotice,
@@ -760,6 +782,8 @@ export function noticeToSinkMessage(
       : parsed.kind === 'unanswered'
         ? 'panoptes:unanswered'
         : `panoptes:notice:${parsed.id}`;
+  const reference = noticeReference(parsed);
+  const about = reference ?? (parsed.kind === 'test' ? 'Test' : INBOX_LABELS[parsed.kind]);
   return {
     subjectKind,
     subjectId: parsed.subject_id,
@@ -767,7 +791,8 @@ export function noticeToSinkMessage(
     topic: parsed.kind,
     severity,
     title: message,
-    summary: message,
+    summary: `${about.charAt(0).toUpperCase()}${about.slice(1)}, severity ${severity}`,
+    ...(reference ? { reference } : {}),
     dedupKey: dedupKey.slice(0, 255),
     deepLink: buildSafeDeepLink(publicUrl, href),
     occurredAt: parsed.created_at,
@@ -812,8 +837,23 @@ async function pendingMessages(
       ) tried
       where n.created_at >= greatest(${now}::timestamptz - interval '24 hours', s.created_at)
         and n.kind <> 'test'
-        and n.kind = any(s.topics)
-        and ${noticeRank(db)} >= array_position(${[...SEVERITIES]}::text[], s.min_severity)
+        and (n.kind = any(s.topics)
+          -- The topic for new cases takes escalations too, but a tracker gets one ticket for a case.
+          or (n.kind = 'case_raised' and 'case_opened' = any(s.topics)
+            and (s.kind not in ('jira', 'linear') or not (
+              exists (
+                select 1 from inbox_notices opened
+                where opened.kind = 'case_opened' and opened.event_key = n.subject_id
+                  and opened.created_at >= greatest(
+                    ${now}::timestamptz - interval '24 hours', s.created_at)
+                  and array_position(${[...SEVERITIES]}::text[], opened.severity)
+                    >= array_position(${[...SEVERITIES]}::text[], s.min_severity))
+              or exists (
+                select 1 from alert_sink_deliveries d
+                where d.sink_id = s.id and d.subject_id = n.subject_id and d.notice_id <> n.id
+                  and (d.status = 'sent' or d.error_class in ('unreachable', 'malformed')))))))
+        and (${noticeIsOperational(db)}
+          or ${noticeRank(db)} >= array_position(${[...SEVERITIES]}::text[], s.min_severity))
         and (tried.failures = 0
           or tried.last_at + (${RETRY_AFTER}::interval[])[tried.failures] <= ${now})
         and not exists (
@@ -844,7 +884,8 @@ async function pendingMessages(
  * 1. Acquires a session-level PostgreSQL advisory lock so concurrent worker replicas never
  *    double-dispatch the same notice or queued test.
  * 2. Processes queued `sinks.test` rows for enabled or test-requested sinks.
- * 3. Sends pending inbox notices to the enabled `alert_sinks` that match on topic & severity, taking
+ * 3. Resolves the PagerDuty incidents whose record has closed, outside the hourly cap.
+ * 4. Sends pending inbox notices to the enabled `alert_sinks` that match on topic & severity, taking
  *    turns between sinks. Notices over the hourly cap wait without a ledger row.
  * Keeps DB transactions short and never holds an open transaction across outbound HTTP calls.
  */
@@ -959,7 +1000,38 @@ async function runAlertSinksCycleLocked(
     now,
     env.PANOPTES_PUBLIC_URL
   );
-  if (pending.size === 0 && queuedTests.length === 0) {
+  const incidents = await incidentUpdates(
+    db,
+    readySinks.filter((s) => s.kind === 'pagerduty').map((s) => s.id),
+    now,
+    MAX_WORK_PER_CYCLE
+  );
+  const resolves: { sinkId: string; message: SinkMessage }[] = [];
+  for (const { sinkId, notice, incidentKey, ledgerKey: key, reopened } of incidents) {
+    const message = noticeToSinkMessage(notice, env.PANOPTES_PUBLIC_URL);
+    if (!reopened) {
+      // The rest keep their place for the next cycle, so new pages aren't kept waiting.
+      if (resolves.length === MAX_WORK_PER_CYCLE) continue;
+      resolves.push({
+        sinkId,
+        message: { ...message, dedupKey: incidentKey, ledgerKey: key, action: 'resolve' },
+      });
+      continue;
+    }
+    const queue = pending.get(sinkId) ?? [];
+    // A notice about the same record says more, and it pages on its own.
+    if (queue.some(({ subjectId }) => subjectId === message.subjectId)) continue;
+    queue.push({
+      ...message,
+      title: `A closed ${RECORD_NAMES[notice.subject] ?? 'record'} is open again.`,
+      dedupKey: incidentKey,
+      ledgerKey: key,
+      occurredAt: now,
+    });
+    queue.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
+    pending.set(sinkId, queue);
+  }
+  if (pending.size === 0 && resolves.length === 0 && queuedTests.length === 0) {
     await showCappedSinks(db, []);
     return 0;
   }
@@ -976,6 +1048,7 @@ async function runAlertSinksCycleLocked(
     where sink_id = any(${sinkIds}::uuid[])
       and status in ('sent', 'failed', 'rate_limited')
       and error_class is distinct from 'hourly_cap_exceeded'
+      and not starts_with(dedup_key, ${RESOLVE_LEDGER_PREFIX})
       and delivered_at >= ${now}::timestamptz - interval '1 hour'
     group by sink_id`;
   const usedBySink = new Map(hourCounts.map((row) => [row.sink_id, row.used] as const));
@@ -1034,7 +1107,21 @@ async function runAlertSinksCycleLocked(
       usedBySink.set(sink.id, used + 1);
     }
 
-    // 2. Pending notices, one per sink in turn so a long backlog can't crowd out another sink
+    // 2. Resolved incidents. They end a page, so the hourly cap doesn't hold them back.
+    for (const { sinkId, message } of resolves) {
+      const sink = sinkById.get(sinkId);
+      if (!sink) continue;
+      const credential = decryptFor(sink);
+      work.push({
+        sink,
+        secret: credential.secret,
+        secretError: credential.error,
+        rateLimited: false,
+        message,
+      });
+    }
+
+    // 3. Pending notices, one per sink in turn so a long backlog can't crowd out another sink
     const queues = readySinks.flatMap((sink) => {
       const messages = pending.get(sink.id);
       return messages ? [{ sink, messages, credential: decryptFor(sink) }] : [];

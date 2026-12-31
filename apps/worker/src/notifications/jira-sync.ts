@@ -13,6 +13,7 @@ import { z } from 'zod';
 import {
   type PinnedPostResult,
   SinkSsrfError,
+  neverSent,
   parseRetryAfterMs,
   pinnedSinkRequest,
   validateSinkUrl,
@@ -135,17 +136,6 @@ const errorShape = z.object({
 
 const READ_FIELDS = ['status', 'labels'];
 const FULL_FIELDS = [...READ_FIELDS, 'creator', 'description', 'attachment'];
-
-/** A connection that failed before any byte of the request went out. */
-function neverSent(error: unknown): boolean {
-  if (error instanceof SinkSsrfError) return true;
-  // A host with several addresses fails with one error for each.
-  if (error instanceof AggregateError) {
-    return error.errors.length > 0 && error.errors.every(neverSent);
-  }
-  if (typeof error !== 'object' || error === null || !('syscall' in error)) return false;
-  return error.syscall === 'connect' || error.syscall === 'getaddrinfo';
-}
 
 /** An empty body reads as null. Undefined when the text is not JSON, such as a sign-in page. */
 function readJson(text: string): { readonly json: unknown } | undefined {

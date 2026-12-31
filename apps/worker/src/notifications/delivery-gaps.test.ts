@@ -46,13 +46,18 @@ const SINKS = {
 async function addSink(
   db: Sql,
   kind: keyof typeof SINKS,
-  options: { minSeverity?: string; createdAt?: Date; name?: string } = {}
+  options: {
+    minSeverity?: string;
+    createdAt?: Date;
+    name?: string;
+    topics?: readonly string[];
+  } = {}
 ) {
   const createdAt = options.createdAt ?? at(-60);
   const [row] = await db<{ id: string }[]>`
     insert into alert_sinks (kind, name, enabled, min_severity, topics, target_config, created_at)
     values (${kind}, ${options.name ?? 'Northwind Ledger on-call'}, true,
-            ${options.minSeverity ?? 'high'}, array['case_opened', 'case_raised'],
+            ${options.minSeverity ?? 'high'}, ${[...(options.topics ?? ['case_opened', 'case_raised'])]},
             ${db.json(SINKS[kind].config)}, ${createdAt})
     returning id`;
   const sealed = sealOpaqueSecret(alertSinkSecretAad(row!.id), SINKS[kind].secret, masterKey);
@@ -75,7 +80,17 @@ async function openCases(db: Sql, count: number, severity: string, now: Date) {
   return ids;
 }
 
-function sender(respond: (url: string) => number | 'unreachable' = () => 200) {
+/** Raises a case, then moves the notice it publishes onto the test clock. */
+async function raiseCase(db: Sql, id: string, severity: string, now: Date) {
+  await db`update cases set severity = ${severity} where id = ${id}`;
+  await db`update inbox_notices set created_at = ${now}
+           where kind = 'case_raised' and subject_id = ${id} and severity = ${severity}`;
+}
+
+const refused = () =>
+  Object.assign(new Error('refused'), { syscall: 'connect', code: 'ECONNREFUSED' });
+
+function sender(respond: (url: string) => number | 'unreachable' | 'refused' = () => 200) {
   const bodies: string[] = [];
   const attempts: string[] = [];
   const shared: SinkDispatchOptions = {
@@ -84,6 +99,7 @@ function sender(respond: (url: string) => number | 'unreachable' = () => 200) {
       attempts.push(url);
       const status = respond(url);
       if (status === 'unreachable') return Promise.reject(new Error('connection lost'));
+      if (status === 'refused') return Promise.reject(refused());
       if (status < 300) bodies.push(typeof init?.body === 'string' ? init.body : '');
       return Promise.resolve(new Response('ok', { status }));
     },
@@ -427,4 +443,496 @@ describe('alert sink delivery', () => {
       expect(sent).toBe(requests);
     })
   );
+});
+
+// What the form in Integrations selects for a new sink. It has no topic of its own for escalations.
+const FORM_TOPICS = ['finding', 'alert', 'case_opened', 'overdue', 'unanswered'];
+
+describe('case escalations with the topics of the form', () => {
+  it.each([
+    ['slack', 'high', ['medium', 'critical'], 1],
+    ['slack', 'high', ['high', 'critical'], 2],
+    ['slack', 'high', ['medium', 'high', 'critical'], 2],
+    ['pagerduty', 'critical', ['high', 'critical'], 1],
+    // A ticket tracker gets one ticket for a case, when it first reaches the floor.
+    ['jira', 'high', ['medium', 'critical'], 1],
+    ['jira', 'high', ['high', 'critical'], 1],
+    ['jira', 'high', ['medium', 'high', 'critical'], 1],
+    ['linear', 'high', ['medium', 'critical'], 1],
+    ['linear', 'high', ['high', 'critical'], 1],
+  ] as const)('%s with floor %s and a case going %j sends %i', (kind, floor, steps, sends) =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, kind, { minSeverity: floor, topics: FORM_TOPICS });
+      const { run, bodies } = sender(() => (kind === 'pagerduty' ? 202 : 200));
+      const [id] = await openCases(db, 1, steps[0], START);
+      await run(db, at(1));
+      for (const [index, severity] of steps.slice(1).entries()) {
+        await raiseCase(db, id!, severity, at(10 * (index + 1)));
+        for (let i = 1; i < 4; i += 1) await run(db, at(10 * (index + 1) + i));
+      }
+      expect(bodies).toHaveLength(sends);
+      if (kind !== 'jira' || steps[0] === 'medium') {
+        expect(bodies.at(-1)).toMatch(kind === 'pagerduty' ? /"critical"/ : /\[(CRITICAL|HIGH)\]/);
+      }
+    })
+  );
+
+  it('opens one ticket for a case raised before the first check', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'jira', { topics: FORM_TOPICS });
+      const { run, bodies } = sender(() => 201);
+      const [id] = await openCases(db, 1, 'high', START);
+      await raiseCase(db, id!, 'critical', START);
+      for (let i = 1; i < 6; i += 1) await run(db, at(i));
+      expect(bodies).toHaveLength(1);
+    }));
+
+  it('opens no second ticket when the first answer was lost and the case is raised', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'jira', { topics: FORM_TOPICS });
+      let lost = true;
+      const { run, attempts } = sender(() => (lost ? 'unreachable' : 201));
+      const [id] = await openCases(db, 1, 'high', START);
+      await run(db, at(1));
+      lost = false;
+      await raiseCase(db, id!, 'critical', at(5));
+      for (let i = 6; i < 20; i += 1) await run(db, at(i));
+      expect(attempts).toHaveLength(1);
+    }));
+
+  it('opens the ticket on an escalation when the opening never got one', () =>
+    withRuntimeTestDb(async (db) => {
+      const sink = await addSink(db, 'jira', { topics: FORM_TOPICS, createdAt: at(-60) });
+      await db`update alert_sinks set enabled = false where id = ${sink}`;
+      const { run, bodies } = sender(() => 201);
+      const [id] = await openCases(db, 1, 'high', START);
+      await run(db, at(1));
+      const later = 3 * 24 * 60;
+      await db`update alert_sinks set enabled = true where id = ${sink}`;
+      await run(db, at(later));
+      expect(bodies).toHaveLength(0);
+      await raiseCase(db, id!, 'critical', at(later + 1));
+      for (let i = 2; i < 5; i += 1) await run(db, at(later + i));
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toContain('[CRITICAL]');
+    }));
+
+  it('sends no escalations to a sink without the topic for new cases', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'slack', { topics: ['finding'] });
+      const { run, attempts } = sender();
+      const [id] = await openCases(db, 1, 'medium', START);
+      await raiseCase(db, id!, 'critical', at(1));
+      await run(db, at(2));
+      expect(attempts).toHaveLength(0);
+    }));
+});
+
+describe('a connection that never opened', () => {
+  it.each(['jira', 'linear', 'slack'] as const)('is tried again for %s', (kind) =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, kind);
+      let down = true;
+      const { run, bodies } = sender(() => (down ? 'refused' : 200));
+      await openCases(db, 1, 'critical', START);
+      await run(db, at(1));
+      const [failure] = await db`select status, error_class from alert_sink_deliveries`;
+      expect(failure).toEqual({
+        status: 'failed',
+        error_class: kind === 'slack' ? 'unreachable' : 'not_connected',
+      });
+      down = false;
+      for (let i = 2; i < 90; i += 4) await run(db, at(i));
+      expect(bodies).toHaveLength(1);
+    })
+  );
+});
+
+describe('operational topics', () => {
+  const propose = (db: Sql, target = 'one') => db`
+    insert into response_actions
+      (source, digest, expires_at, reason, action, target_kind, target_id, proposed_by_kind)
+    values ('manual-staging', repeat('a', 64), ${at(24 * 60)}, 'Review access', 'review', 'sample',
+            ${target}, 'system')`;
+  const onClock = (db: Sql, now: Date) => db`update inbox_notices set created_at = ${now}`;
+
+  it.each(['info', 'high', 'critical'])('reach a sink with floor %s', (minSeverity) =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'slack', {
+        minSeverity,
+        topics: ['proposal', 'response', 'provider_stale', 'job_failed'],
+      });
+      const { run, bodies } = sender();
+      await propose(db);
+      await onClock(db, START);
+      await run(db, at(1));
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toContain('[MEDIUM] Panoptes: A manual response needs approval.');
+
+      await db`update response_actions set state = 'approved'`;
+      await db`update response_actions set state = 'failed'`;
+      await onClock(db, at(2));
+      await run(db, at(3));
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]).toContain('[MEDIUM] Panoptes: Response failed.');
+
+      await db`insert into jobs (kind, state) select 'summary', 'failed' from generate_series(1, 3)`;
+      await onClock(db, at(4));
+      await run(db, at(5));
+      expect(bodies).toHaveLength(3);
+      expect(bodies[2]).toContain('Three consecutive jobs');
+
+      await db`
+        insert into provider_feeds
+          (source, provider, label, configured, current_scope, created_at, next_attempt_at)
+        values ('provider-github', 'github', 'Public demo', true, true, ${at(-60)}, ${at(-60)})`;
+      await db`
+        with h as (
+          insert into inbox_health (kind, fingerprint, since_at)
+          values ('provider', md5('provider-github')::uuid, ${at(-60)}) returning id)
+        select inbox_publish('provider_stale', id, 'provider', id, null, ${at(6)}) from h`;
+      await run(db, at(7));
+      expect(bodies).toHaveLength(4);
+      expect(bodies[3]).toContain('A provider feed has not updated');
+    })
+  );
+
+  it('leave routine outcomes and missed deadlines under the floor', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'slack', { topics: ['response', 'overdue', 'digest'] });
+      const { run, bodies } = sender();
+      await propose(db);
+      await db`update response_actions set state = 'approved'`;
+      await db`update response_actions set state = 'done'`;
+      const [id] = await openCases(db, 1, 'medium', START);
+      await db`update cases set opened_at = ${at(-400 * 24 * 60)} where id = ${id!}`;
+      await db`
+        select inbox_publish('overdue', md5(kind || id::text ||
+                 extract(epoch from due_at)::text)::uuid, 'case', id, severity, ${START})
+        from workflow_tickets`;
+      await db`select inbox_publish('digest', gen_random_uuid(), 'summary', null, null, ${START},
+                                    null, 1, 1, 1)`;
+      await onClock(db, START);
+      await run(db, at(1));
+      expect(bodies).toHaveLength(0);
+      await db`update alert_sinks set min_severity = 'info'`;
+      await run(db, at(2));
+      expect(bodies).toHaveLength(3);
+    }));
+});
+
+describe('PagerDuty incidents follow the work', () => {
+  interface Event {
+    event_action: string;
+    dedup_key: string;
+    payload?: { severity: string; summary: string };
+  }
+  const events = (bodies: readonly string[]) =>
+    bodies.map((body) => {
+      const event = JSON.parse(body) as Event;
+      return [event.event_action, event.dedup_key] as const;
+    });
+  const last = (bodies: readonly string[]) => JSON.parse(bodies.at(-1)!) as Event;
+  const minutes = async (from: number, to: number, each: (now: Date) => Promise<unknown>) => {
+    for (let i = from; i < to; i += 1) await each(at(i));
+  };
+
+  it('resolves the incident once when the case closes', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty', { topics: FORM_TOPICS });
+      const { run, bodies } = sender(() => 202);
+      const [id] = await openCases(db, 1, 'critical', START);
+      await minutes(1, 5, (now) => run(db, now));
+      const key = `panoptes:case:${id}:case_opened`;
+      expect(events(bodies)).toEqual([['trigger', key]]);
+      await db`update cases set status = 'closed'`;
+      await minutes(5, 12, (now) => run(db, now));
+      await minutes(26 * 60, 26 * 60 + 3, (now) => run(db, now));
+      expect(events(bodies)).toEqual([
+        ['trigger', key],
+        ['resolve', key],
+      ]);
+      expect(last(bodies)).not.toHaveProperty('payload');
+      expect(await ledger(db)).toEqual([{ status: 'sent' }, { status: 'sent' }]);
+    }));
+
+  it('keeps an incident open while only the severity changes', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty', { topics: FORM_TOPICS });
+      const { run, bodies } = sender(() => 202);
+      const [id] = await openCases(db, 1, 'high', START);
+      await run(db, at(1));
+      await raiseCase(db, id!, 'critical', at(2));
+      await run(db, at(3));
+      await db`update cases set severity = 'low'`;
+      await minutes(4, 9, (now) => run(db, now));
+      expect(events(bodies).map(([action]) => action)).toEqual(['trigger', 'trigger']);
+    }));
+
+  it('resolves every incident of a case, and pages once when the case reopens', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty', { topics: FORM_TOPICS });
+      const { run, bodies } = sender(() => 202);
+      const [id] = await openCases(db, 1, 'high', START);
+      await run(db, at(1));
+      await raiseCase(db, id!, 'critical', at(2));
+      await run(db, at(3));
+      const opened = `panoptes:case:${id}:case_opened`;
+      const raised = `panoptes:case:${id}:case_raised`;
+      await db`update cases set status = 'closed'`;
+      await minutes(4, 7, (now) => run(db, now));
+      expect(events(bodies).slice(2).sort()).toEqual([
+        ['resolve', opened],
+        ['resolve', raised],
+      ]);
+
+      await db`update cases set status = 'open'`;
+      await minutes(7, 12, (now) => run(db, now));
+      expect(events(bodies).slice(4)).toEqual([['trigger', raised]]);
+      expect(last(bodies).payload).toMatchObject({
+        severity: 'critical',
+        summary: `A closed case is open again. Case ${id!.slice(0, 8)}, severity critical`,
+      });
+
+      await db`update cases set status = 'closed'`;
+      await minutes(12, 15, (now) => run(db, now));
+      await db`update cases set status = 'open'`;
+      await minutes(15, 18, (now) => run(db, now));
+      expect(events(bodies).slice(5)).toEqual([
+        ['resolve', raised],
+        ['trigger', raised],
+      ]);
+    }));
+
+  it('sends one page when a case reopens and is raised at once', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty', { topics: FORM_TOPICS });
+      const { run, bodies } = sender(() => 202);
+      const [id] = await openCases(db, 1, 'high', START);
+      await run(db, at(1));
+      await db`update cases set status = 'closed'`;
+      await run(db, at(2));
+      await db`update cases set status = 'open'`;
+      await raiseCase(db, id!, 'critical', at(3));
+      await minutes(4, 8, (now) => run(db, now));
+      expect(events(bodies)).toEqual([
+        ['trigger', `panoptes:case:${id}:case_opened`],
+        ['resolve', `panoptes:case:${id}:case_opened`],
+        ['trigger', `panoptes:case:${id}:case_raised`],
+      ]);
+    }));
+
+  it('does not page a reopened case that is below the floor or no longer wanted', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty', { topics: FORM_TOPICS });
+      const { run, bodies } = sender(() => 202);
+      await openCases(db, 1, 'high', START);
+      await run(db, at(1));
+      await db`update cases set status = 'closed'`;
+      await run(db, at(2));
+      await db`update cases set severity = 'low'`;
+      await db`update cases set status = 'open'`;
+      await run(db, at(3));
+      await db`update alert_sinks set topics = array['finding']`;
+      await db`update cases set severity = 'high'`;
+      await run(db, at(4));
+      expect(events(bodies).map(([action]) => action)).toEqual(['trigger', 'resolve']);
+    }));
+
+  it('pages again for a detection that returns, and for a finding that reopens', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty', { topics: FORM_TOPICS });
+      const { run, bodies } = sender(() => 202);
+      const [detection] = await db<{ id: string }[]>`
+        insert into edr_detections (fingerprint, rule_id, hostname, severity, title, summary,
+          first_seen_at, last_seen_at, created_at, updated_at)
+        values ('fixture-1', 'edr:fixture', 'ledger-api.example.com', 'critical', 'Fixture',
+                'Fixture', ${START}, ${START}, ${START}, ${START}) returning id`;
+      const [finding] = await db<{ id: string }[]>`
+        with a as (insert into assets (kind, key, name)
+          values ('repo', 'demo/api-service', 'demo/api-service') returning id)
+        insert into findings (asset_id, source, fingerprint, rule_id, title, severity)
+        select id, 'scanner', 'fixture', 'fixture-rule', 'Fixture', 'high' from a returning id`;
+      await db`update inbox_notices set created_at = ${START}`;
+      await run(db, at(1));
+      const keys = [
+        `panoptes:alert:${detection!.id}:alert`,
+        `panoptes:finding:${finding!.id}:finding`,
+      ];
+      expect(events(bodies)).toEqual(keys.map((key) => ['trigger', key]));
+
+      await db`update edr_detections set status = 'resolved', triaged_at = ${at(2)}`;
+      await db`update findings set severity = 'medium'`;
+      await run(db, at(3));
+      expect(events(bodies).slice(2)).toEqual([['resolve', keys[0]]]);
+      await db`update findings set status = 'fixed', resolved_at = ${at(4)}`;
+      await run(db, at(5));
+      expect(events(bodies).slice(3)).toEqual([['resolve', keys[1]]]);
+
+      await db`update edr_detections
+               set status = 'open', last_seen_at = ${at(6)}, updated_at = ${at(6)}`;
+      await db`update findings set status = 'open', severity = 'high', resolved_at = null`;
+      await minutes(7, 10, (now) => run(db, now));
+      expect(events(bodies).slice(4).sort()).toEqual(keys.map((key) => ['trigger', key]));
+    }));
+
+  it('resolves the reminder when no work waits, so the next one pages', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty', { topics: ['unanswered'] });
+      const { run, bodies } = sender(() => 202);
+      const wait = async (from: number) => {
+        const [id] = await openCases(db, 1, 'critical', at(from));
+        await db`update cases set opened_at = ${at(from - 90)} where id = ${id!}`;
+        await db`select inbox_publish('unanswered', gen_random_uuid(), 'summary', null, 'critical',
+                                      ${at(from)}, null, 1, 1)`;
+        return id!;
+      };
+      await wait(0);
+      await minutes(1, 4, (now) => run(db, now));
+      const second = await wait(5);
+      await db`update cases set status = 'closed' where id <> ${second}`;
+      await minutes(6, 9, (now) => run(db, now));
+      expect(events(bodies).map(([action]) => action)).toEqual(['trigger', 'trigger']);
+      await db`update cases set status = 'closed'`;
+      await minutes(9, 12, (now) => run(db, now));
+      await wait(2 * 24 * 60);
+      await run(db, at(2 * 24 * 60 + 1));
+      expect(events(bodies)).toEqual(
+        ['trigger', 'trigger', 'resolve', 'trigger'].map((action) => [
+          action,
+          'panoptes:unanswered',
+        ])
+      );
+    }));
+
+  it('resolves a missed deadline that moved, and a decided approval', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty', { minSeverity: 'info', topics: ['overdue', 'proposal'] });
+      const { run, bodies } = sender(() => 202);
+      const [id] = await openCases(db, 1, 'high', START);
+      await db`update cases set opened_at = ${at(-400 * 24 * 60)} where id = ${id!}`;
+      await db`
+        select inbox_publish('overdue', md5(kind || id::text ||
+                 extract(epoch from due_at)::text)::uuid, 'case', id, severity, ${START})
+        from workflow_tickets`;
+      const [action] = await db<{ id: string }[]>`
+        insert into response_actions
+          (source, digest, expires_at, reason, action, target_kind, target_id, proposed_by_kind)
+        values ('manual-staging', repeat('a', 64), ${at(24 * 60)}, 'Review access', 'review',
+                'sample', 'one', 'system') returning id`;
+      await db`update inbox_notices set created_at = ${START}`;
+      await minutes(1, 3, (now) => run(db, now));
+      expect(bodies).toHaveLength(2);
+      await db`update cases set opened_at = ${at(-10)} where id = ${id!}`;
+      await db`update response_actions set state = 'approved'`;
+      await minutes(3, 6, (now) => run(db, now));
+      expect(events(bodies).slice(2).sort()).toEqual([
+        ['resolve', `panoptes:case:${id}:overdue`],
+        ['resolve', `panoptes:notice:${action!.id}:proposal`],
+      ]);
+    }));
+
+  it('leaves resolves out of the hourly cap, and stops trying after six failed rounds', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty');
+      let code = 202;
+      const { run, bodies } = sender(() => code);
+      await openCases(db, 2, 'critical', START);
+      await run(db, at(1), { hourlyCap: 3 });
+      await db`update cases set status = 'closed'`;
+      await run(db, at(50), { hourlyCap: 3 });
+      // Two pages and two resolves went out this hour, and only the pages count.
+      await openCases(db, 1, 'critical', at(54));
+      await run(db, at(55), { hourlyCap: 3 });
+      expect(events(bodies).map(([action]) => action)).toEqual([
+        'trigger',
+        'trigger',
+        'resolve',
+        'resolve',
+        'trigger',
+      ]);
+
+      code = 404;
+      await db`update cases set status = 'closed'`;
+      for (let i = 56; i < 40 * 60; i += 15) await run(db, at(i));
+      expect((await ledger(db)).filter((row) => row.status === 'failed')).toHaveLength(6);
+    }));
+
+  it('resolves at once while many reopened cases wait for the hourly cap', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty', { name: 'Northwind Ledger desk', createdAt: at(-90) });
+      await addSink(db, 'pagerduty', { minSeverity: 'critical' });
+      const { run, bodies } = sender(() => 202);
+      const backlog = await openCases(db, 30, 'high', START);
+      await minutes(1, 3, (now) => run(db, now, { hourlyCap: 500 }));
+      await db`update cases set status = 'closed'`;
+      await minutes(3, 5, (now) => run(db, now, { hourlyCap: 500 }));
+      const [urgent] = await openCases(db, 1, 'critical', at(5));
+      await run(db, at(6), { hourlyCap: 500 });
+      expect(bodies).toHaveLength(62);
+
+      await db`update cases set status = 'open' where id = any(${backlog}::uuid[])`;
+      await db`update cases set status = 'closed' where id = ${urgent!}`;
+      await run(db, at(7), { hourlyCap: 1 });
+      const key = `panoptes:case:${urgent}:case_opened`;
+      expect(events(bodies).slice(62)).toEqual([
+        ['resolve', key],
+        ['resolve', key],
+      ]);
+    }));
+
+  it('takes turns between sinks when many incidents close at once', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty', { name: 'Northwind Ledger desk', topics: ['case_opened'] });
+      await addSink(db, 'pagerduty', { topics: ['finding'] });
+      const { run, bodies } = sender(() => 202);
+      await openCases(db, 30, 'high', START);
+      const [finding] = await db<{ id: string }[]>`
+        with a as (insert into assets (kind, key, name)
+          values ('repo', 'demo/api-service', 'demo/api-service') returning id)
+        insert into findings (asset_id, source, fingerprint, rule_id, title, severity)
+        select id, 'scanner', 'fixture', 'fixture-rule', 'Fixture', 'high' from a returning id`;
+      await db`update inbox_notices set created_at = ${at(1)} where subject_id = ${finding!.id}`;
+      await minutes(2, 4, (now) => run(db, now, { hourlyCap: 500 }));
+      expect(bodies).toHaveLength(31);
+      await db`update cases set status = 'closed'`;
+      await db`update findings set status = 'fixed', resolved_at = ${at(4)}`;
+      await run(db, at(5));
+      expect(bodies).toHaveLength(56);
+      expect(events(bodies)).toContainEqual(['resolve', `panoptes:finding:${finding!.id}:finding`]);
+      await run(db, at(6));
+      expect(bodies).toHaveLength(62);
+    }));
+
+  it('pages the most severe reopened case first', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty');
+      const { run, bodies } = sender(() => 202);
+      await openCases(db, 30, 'high', START);
+      const [urgent] = await openCases(db, 1, 'critical', at(1));
+      await minutes(2, 4, (now) => run(db, now, { hourlyCap: 500 }));
+      await db`update cases set status = 'closed'`;
+      await minutes(4, 6, (now) => run(db, now, { hourlyCap: 500 }));
+      expect(bodies).toHaveLength(62);
+      await db`update cases set status = 'open'`;
+      await run(db, at(70), { hourlyCap: 4 });
+      expect(events(bodies)[62]).toEqual(['trigger', `panoptes:case:${urgent}:case_opened`]);
+    }));
+
+  it('sends nothing for a sink that is off, and never resolves on Slack', () =>
+    withRuntimeTestDb(async (db) => {
+      const pager = await addSink(db, 'pagerduty');
+      await addSink(db, 'slack');
+      const { run, attempts } = sender(() => 200);
+      await openCases(db, 1, 'critical', START);
+      await run(db, at(1));
+      expect(attempts).toHaveLength(2);
+      await db`update alert_sinks set enabled = false where id = ${pager}`;
+      await db`update cases set status = 'closed'`;
+      await run(db, at(2));
+      expect(attempts).toHaveLength(2);
+      await db`update alert_sinks set enabled = true where id = ${pager}`;
+      await minutes(3, 6, (now) => run(db, now));
+      expect(attempts).toHaveLength(3);
+    }));
 });

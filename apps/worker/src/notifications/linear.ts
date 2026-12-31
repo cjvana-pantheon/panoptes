@@ -3,13 +3,20 @@
 // and persists the created issue identifier/URL in external_ref.
 import type { Severity } from '@panoptes/core';
 import { z } from 'zod';
-import { SinkSsrfError, parseRetryAfterMs, pinnedSinkPost, validateSinkUrl } from './ssrf.js';
+import {
+  SinkSsrfError,
+  neverSent,
+  parseRetryAfterMs,
+  pinnedSinkPost,
+  validateSinkUrl,
+} from './ssrf.js';
 import {
   type SinkMessage,
   type SinkSendResult,
   type SinkTransportOptions,
   sanitizePlainText,
   severityLabel,
+  ticketTitle,
 } from './types.js';
 
 export const LINEAR_GRAPHQL_URL = 'https://api.linear.app/graphql';
@@ -124,7 +131,7 @@ export async function sendLinearNotification(
 
   const input: Record<string, unknown> = {
     teamId: config.data.team_id,
-    title: sanitizePlainText(`[${severityLabel(message.severity)}] ${message.title}`, 200),
+    title: ticketTitle(message, 200),
     description: descriptionLines.join('\n'),
     priority: mapLinearPriority(message.severity),
     ...(config.data.label_ids && config.data.label_ids.length > 0
@@ -211,15 +218,16 @@ export async function sendLinearNotification(
       errorClass: retryable ? 'unavailable' : 'refused',
       retryable,
     };
-  } catch {
+  } catch (error) {
+    // Once the request went out, Linear may have created the issue before the connection broke.
+    const retryable = neverSent(error);
     return {
       status: 'failed',
       httpStatus: null,
       externalRef: null,
       retryAfterMs: null,
-      errorClass: 'unreachable',
-      // Linear may have created the issue before the connection broke.
-      retryable: false,
+      errorClass: retryable ? 'not_connected' : 'unreachable',
+      retryable,
     };
   }
 }

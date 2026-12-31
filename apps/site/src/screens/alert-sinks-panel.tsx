@@ -23,8 +23,17 @@ import {
   useApp,
 } from '../ui.js';
 import { useAction } from './workflow-ui.js';
+import {
+  type SinkConfig,
+  jiraCredential,
+  sinkTakesTopic,
+  sinkTargetConfig,
+  storedSinkConfig,
+  topicLabel,
+  topicsFor,
+} from './alert-sinks-form.js';
 import { validateAlertSinkForm } from './form-validation.js';
-import { StatusPill, type Tone, safeJsonParse } from './parity-ui.js';
+import { StatusPill, type Tone } from './parity-ui.js';
 import {
   ALERT_SINK_KINDS,
   PARITY_V2_CAPABILITIES,
@@ -94,18 +103,7 @@ export const SINK_META: Record<
   },
 };
 
-export const SINK_TOPICS = [
-  'finding',
-  'alert',
-  'case_opened',
-  'overdue',
-  'unanswered',
-  'autoupdate',
-] as const;
 const DEFAULT_TOPICS = ['finding', 'alert', 'case_opened', 'overdue', 'unanswered'];
-/** Each reminder would open another ticket. */
-const sinkTakesTopic = (kind: AlertSinkKind, topic: string) =>
-  topic !== 'unanswered' || (kind !== 'jira' && kind !== 'linear');
 
 export function deliveryTone(status: string): Tone {
   if (status === 'sent') return 'go';
@@ -129,6 +127,9 @@ export function AlertSinksPanel(): ReactNode {
   const [topics, setTopics] = useState<string[]>(DEFAULT_TOPICS);
   const [targetValue, setTargetValue] = useState('');
   const [jiraProjectKey, setJiraProjectKey] = useState('');
+  const [jiraEmail, setJiraEmail] = useState('');
+  // Null when the settings of the sink being edited can't be read.
+  const [storedConfig, setStoredConfig] = useState<SinkConfig | null>({});
   const [secretValue, setSecretValue] = useState('');
   const [formError, setFormError] = useState('');
 
@@ -137,6 +138,7 @@ export function AlertSinksPanel(): ReactNode {
   const sevId = useId();
   const targetId = useId();
   const jiraProjectKeyId = useId();
+  const jiraEmailId = useId();
   const secretId = useId();
   const noCredentialId = useId();
 
@@ -162,7 +164,9 @@ export function AlertSinksPanel(): ReactNode {
   const sinks = sinksLoad.data?.items ?? [];
   const deliveries = deliveriesLoad.data?.items ?? [];
   const meta = SINK_META[kind];
-  const credentialStored = sinks.some((sink) => sink.id === editingId && sink.secret_configured);
+  const editing = sinks.find((sink) => sink.id === editingId);
+  const credentialStored = editing?.secret_configured === true;
+  const secretLabel = kind === 'jira' && jiraEmail.trim() ? 'Jira API token' : meta.secretLabel;
 
   function openCreateDialog(): void {
     setEditingId(null);
@@ -173,6 +177,8 @@ export function AlertSinksPanel(): ReactNode {
     setTopics(DEFAULT_TOPICS);
     setTargetValue('');
     setJiraProjectKey('');
+    setJiraEmail('');
+    setStoredConfig({});
     setSecretValue('');
     setFormError('');
     saveAction.reset();
@@ -186,24 +192,23 @@ export function AlertSinksPanel(): ReactNode {
     setEnabled(sink.enabled);
     setMinSeverity(sink.min_severity);
     setTopics(sink.topics.length > 0 ? [...sink.topics] : ['finding', 'alert']);
-    const parsedConfig = sink.target_config ? safeJsonParse(sink.target_config.text) : null;
-    const cfg =
-      parsedConfig && typeof parsedConfig === 'object'
-        ? (parsedConfig as Record<string, unknown>)
-        : {};
-    if (sink.kind === 'linear') {
-      setTargetValue(typeof cfg.team_id === 'string' ? cfg.team_id : '');
-      setJiraProjectKey('');
-    } else if (sink.kind === 'jira') {
-      setTargetValue(typeof cfg.site_url === 'string' ? cfg.site_url : '');
-      setJiraProjectKey(typeof cfg.project_key === 'string' ? cfg.project_key : '');
-    } else if (sink.kind === 'webhook') {
-      setTargetValue(typeof cfg.url === 'string' ? cfg.url : '');
-      setJiraProjectKey('');
-    } else {
-      setTargetValue('');
-      setJiraProjectKey('');
-    }
+    const config = storedSinkConfig(sink.target_config);
+    const saved = (key: string) => {
+      const value = config?.[key];
+      return typeof value === 'string' ? value : '';
+    };
+    setStoredConfig(config);
+    setTargetValue(
+      sink.kind === 'linear'
+        ? saved('team_id')
+        : sink.kind === 'jira'
+          ? saved('site_url')
+          : sink.kind === 'webhook'
+            ? saved('url')
+            : ''
+    );
+    setJiraProjectKey(sink.kind === 'jira' ? saved('project_key') : '');
+    setJiraEmail(sink.kind === 'jira' ? saved('email') : '');
     setSecretValue('');
     setFormError('');
     saveAction.reset();
@@ -219,8 +224,26 @@ export function AlertSinksPanel(): ReactNode {
   function submitSink(event: FormEvent): void {
     event.preventDefault();
     setFormError('');
+    if (storedConfig === null) {
+      setFormError(
+        'Panoptes could not read the saved settings of this sink, so nothing was changed. Reload the page and try again.'
+      );
+      return;
+    }
     const trimmedName = name.trim();
-    const trimmedSecret = secretValue.trim();
+    const credential =
+      kind === 'jira'
+        ? jiraCredential({
+            email: jiraEmail,
+            storedEmail: typeof storedConfig.email === 'string' ? storedConfig.email : '',
+            secret: secretValue,
+            credentialStored,
+          })
+        : { ok: true as const, secret: secretValue.trim() };
+    if (!credential.ok) {
+      setFormError(credential.error);
+      return;
+    }
     const sentTopics = topics.filter((topic) => sinkTakesTopic(kind, topic));
     const validationErr = validateAlertSinkForm({
       kind,
@@ -228,7 +251,7 @@ export function AlertSinksPanel(): ReactNode {
       editing: editingId !== null,
       enabled,
       credentialStored,
-      secret: trimmedSecret,
+      secret: credential.secret,
       targetValue,
       jiraProjectKey,
       topics: sentTopics,
@@ -237,14 +260,11 @@ export function AlertSinksPanel(): ReactNode {
       setFormError(validationErr);
       return;
     }
-    const targetConfig: Record<string, unknown> =
-      kind === 'linear'
-        ? { team_id: targetValue.trim() }
-        : kind === 'jira'
-          ? { site_url: targetValue.trim(), project_key: jiraProjectKey.trim().toUpperCase() }
-          : kind === 'webhook'
-            ? { url: targetValue.trim() }
-            : {};
+    const targetConfig = sinkTargetConfig(kind, storedConfig, {
+      target: targetValue,
+      projectKey: jiraProjectKey,
+      email: jiraEmail,
+    });
     saveAction.run(async () => {
       await api.call(
         PARITY_V2_CAPABILITIES.sinksUpsert,
@@ -256,7 +276,7 @@ export function AlertSinksPanel(): ReactNode {
           min_severity: minSeverity,
           topics: sentTopics,
           target_config: targetConfig,
-          ...(trimmedSecret ? { secret: trimmedSecret } : {}),
+          ...(credential.secret ? { secret: credential.secret } : {}),
         },
         alertSinkUpsertResultSchema
       );
@@ -595,8 +615,29 @@ export function AlertSinksPanel(): ReactNode {
               />
             </Field>
           ) : null}
+          {kind === 'jira' ? (
+            <Field
+              label="Jira account email (optional)"
+              htmlFor={jiraEmailId}
+              hint={
+                editingId
+                  ? 'Signs in with the API token. Changing or clearing it puts a live ticketing policy on this sink back in preview.'
+                  : 'Signs in with the API token. Leave it empty to enter email:token below.'
+              }
+            >
+              <input
+                id={jiraEmailId}
+                className={INPUT + ' ph-no-capture font-mono'}
+                type="email"
+                autoComplete="off"
+                placeholder="security-bot@example.com"
+                value={jiraEmail}
+                onChange={(e) => setJiraEmail(e.target.value)}
+              />
+            </Field>
+          ) : null}
           <Field
-            label={credentialStored ? `Rotate ${meta.secretLabel} (optional)` : meta.secretLabel}
+            label={credentialStored ? `Rotate ${secretLabel} (optional)` : secretLabel}
             htmlFor={secretId}
             hint="Encrypted at rest with AES-256-GCM; never returned in plaintext."
           >
@@ -606,7 +647,9 @@ export function AlertSinksPanel(): ReactNode {
               type="password"
               autoComplete="off"
               spellCheck={false}
-              placeholder={meta.secretPlaceholder}
+              placeholder={
+                kind === 'jira' && jiraEmail.trim() ? 'ATATT3x...' : meta.secretPlaceholder
+              }
               value={secretValue}
               onChange={(e) => setSecretValue(e.target.value)}
             />
@@ -614,7 +657,7 @@ export function AlertSinksPanel(): ReactNode {
           <fieldset className="flex flex-col gap-1.5">
             <legend className="text-[13px] font-medium text-ink">Subscribed topics</legend>
             <div className="flex flex-wrap gap-3">
-              {SINK_TOPICS.filter((topic) => sinkTakesTopic(kind, topic)).map((topic) => (
+              {topicsFor(kind, editing?.topics ?? []).map((topic) => (
                 <label
                   key={topic}
                   className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 text-xs"
@@ -624,10 +667,18 @@ export function AlertSinksPanel(): ReactNode {
                     checked={topics.includes(topic)}
                     onChange={() => toggleTopic(topic)}
                   />
-                  <span>{label(topic)}</span>
+                  <span>{topicLabel(topic)}</span>
                 </label>
               ))}
             </div>
+            <p className="text-xs text-muted">
+              Minimum severity does not apply to approval requests, failed responses, stale provider
+              feeds, or repeated job failures. Completed responses and the daily summary need a
+              minimum severity of Info.
+              {kind === 'jira' || kind === 'linear'
+                ? ' The topic for new cases and escalations opens one ticket for a case, when it first reaches the minimum severity. A missed deadline opens its own ticket.'
+                : null}
+            </p>
           </fieldset>
           <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 text-sm">
             <input

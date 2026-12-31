@@ -10,6 +10,7 @@ import {
   type SinkMessage,
   type SinkSendResult,
   type SinkTransportOptions,
+  headline,
   sanitizeSafeHttpsLink,
 } from './types.js';
 import { buildWebhookSignatureHeaders } from './webhook.js';
@@ -226,7 +227,7 @@ export function formatOcsfSecurityFinding(
     status: stateLabel,
     time: occurredMs,
     time_dt: occurredIso,
-    message: `${title}: ${summary}`.slice(0, 1200),
+    message: headline(title, summary).slice(0, 1200),
     metadata: {
       version: OCSF_SCHEMA_VERSION,
       product: {
@@ -444,7 +445,7 @@ export function formatSyslogRfc5424(
   const structuredData = `[${PANOPTES_SYSLOG_SD_ID} ${sdParams.map(([k, v]) => `${k}="${v}"`).join(' ')}]`;
   const title = sanitizeSiemText(message.title, 200);
   const summary = sanitizeSiemText(message.summary, 1000);
-  const msg = `${title}: ${summary}`.slice(0, 1200);
+  const msg = headline(title, summary).slice(0, 1200);
 
   return `<${String(pri)}>1 ${timestamp} ${hostname} ${appName} ${procId} ${msgId} ${structuredData} ${msg}`;
 }

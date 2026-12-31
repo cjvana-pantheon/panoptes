@@ -5,16 +5,32 @@ import type { Sql, TransactionSql } from '@panoptes/db';
 
 type Db = Sql | TransactionSql;
 
-const MEDIUM_WITHOUT_SEVERITY: InboxNotice['kind'][] = ['overdue', 'provider_stale', 'job_failed'];
+/** Wait after the first, second, ... cycle that failed to deliver to an alert sink. */
+export const RETRY_AFTER = ['2 minutes', '10 minutes', '1 hour', '4 hours', '12 hours'];
 
-export function noticeSeverity(notice: Pick<InboxNotice, 'kind' | 'severity'>): Severity {
-  return notice.severity ?? (MEDIUM_WITHOUT_SEVERITY.includes(notice.kind) ? 'medium' : 'info');
+// Someone has to act on these, though they have no severity of their own.
+const OPERATIONAL: InboxNotice['kind'][] = ['proposal', 'provider_stale', 'job_failed'];
+const FAILED_OUTCOMES: InboxNotice['outcome'][] = ['failed', 'refused', 'not_found'];
+
+export function noticeSeverity(
+  notice: Pick<InboxNotice, 'kind' | 'severity' | 'outcome'>
+): Severity {
+  const medium =
+    notice.kind === 'overdue' ||
+    OPERATIONAL.includes(notice.kind) ||
+    (notice.kind === 'response' && FAILED_OUTCOMES.includes(notice.outcome));
+  return notice.severity ?? (medium ? 'medium' : 'info');
 }
+
+/** Notices a minimum severity can't judge, so choosing their topic is enough to get them. */
+export const noticeIsOperational = (db: Db) => db`
+  (n.severity is null and (n.kind = any(${OPERATIONAL}::text[])
+    or (n.kind = 'response' and coalesce(n.outcome = any(${FAILED_OUTCOMES}::text[]), false))))`;
 
 /** `noticeSeverity` as a number that grows with severity. */
 export const noticeRank = (db: Db) => db`
   array_position(${[...SEVERITIES]}::text[], coalesce(n.severity,
-    case when n.kind = any(${MEDIUM_WITHOUT_SEVERITY}::text[]) then 'medium' else 'info' end))`;
+    case when n.kind = 'overdue' or ${noticeIsOperational(db)} then 'medium' else 'info' end))`;
 
 /** High and critical work that has waited an hour without anyone taking it. */
 export const unansweredWork = (db: Db, now: Date) => db`

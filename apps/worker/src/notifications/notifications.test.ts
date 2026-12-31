@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { InboxNotice } from '@panoptes/core';
 import { withRuntimeTestDb } from '@panoptes/db';
 import {
   MODEL_KEY_ENCRYPTION_KEY_ENV,
@@ -11,10 +12,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { discordRelay } from '../inbox-discord.js';
 import { runInboxCycle } from '../inbox.js';
-import { deliverToSink, runAlertSinksCycle } from './dispatch.js';
+import { deliverToSink, noticeToSinkMessage, runAlertSinksCycle } from './dispatch.js';
 import { sendJiraNotification } from './jira.js';
 import { sendLinearNotification } from './linear.js';
-import { sendPagerDutyNotification } from './pagerduty.js';
+import { buildPagerDutyPayload, sendPagerDutyNotification } from './pagerduty.js';
 import { buildSlackBlockKitPayload, sendSlackNotification } from './slack.js';
 import { isPrivateIpAddress, validateSinkUrl } from './ssrf.js';
 import type { SinkMessage } from './types.js';
@@ -325,6 +326,111 @@ describe('5 individual alert & ticketing sink adapters', () => {
       httpStatus: 302,
       errorClass: 'redirect_refused',
     });
+  });
+});
+
+describe('what a notice says in each destination', () => {
+  const notice = (fields: Partial<InboxNotice>): InboxNotice => ({
+    id: '44444444-4444-4444-8444-444444444444',
+    kind: 'case_opened',
+    event_key: '55555555-5555-4555-8555-555555555555',
+    subject: 'case',
+    subject_id: '7d020c4e-1111-4111-8111-111111111111',
+    severity: 'critical',
+    outcome: null,
+    total: 1,
+    cases: 0,
+    overdue: 0,
+    created_at: NOW,
+    delivery: 'off',
+    attempts: 0,
+    retry_at: null,
+    grouped: 0,
+    ...fields,
+  });
+  const pagerDutySummary = (fields: Partial<InboxNotice>) =>
+    (
+      buildPagerDutyPayload('key', noticeToSinkMessage(notice(fields), undefined)).payload as {
+        summary: string;
+      }
+    ).summary;
+
+  it.each([
+    [{}, 'A new case has opened. Case 7d020c4e, severity critical'],
+    [
+      { subject_id: '8e131d5f-1111-4111-8111-111111111111' },
+      'A new case has opened. Case 8e131d5f, severity critical',
+    ],
+    [
+      { kind: 'alert', subject: 'detection', severity: 'high' },
+      'New runtime detection with 1 event. Runtime detection 7d020c4e, severity high',
+    ],
+    [
+      { kind: 'proposal', subject: 'response', severity: null },
+      'A manual response needs approval. Response 7d020c4e, severity medium',
+    ],
+    [
+      { kind: 'unanswered', subject: 'summary', subject_id: null, total: 7 },
+      'Nobody has picked up 7 high or critical items. Unanswered work, severity critical',
+    ],
+    [
+      { kind: 'provider_stale', subject: 'provider', severity: null },
+      'A provider feed has not updated for 30 minutes. Stale provider feeds, severity medium',
+    ],
+  ] as const)('PagerDuty: %j reads "%s"', (fields, summary) => {
+    expect(pagerDutySummary(fields)).toBe(summary);
+  });
+
+  it('says it once in Slack, Discord and a ticket, and names the record in the ticket title', async () => {
+    const message = noticeToSinkMessage(notice({}), undefined);
+    const sentence = 'A new case has opened.';
+    const { blocks } = buildSlackBlockKitPayload(message) as { blocks: object[] };
+    expect(JSON.stringify(blocks).split(sentence)).toHaveLength(2);
+    const sent: string[] = [];
+    const options = {
+      resolve: PUBLIC_RESOLVE,
+      fetcher: ((_url, init) => {
+        sent.push(bodyText(init));
+        return Promise.resolve(Response.json({ key: 'SEC-1' }));
+      }) as typeof fetch,
+    };
+    const sink = {
+      id: '33333333-3333-4333-8333-333333333333',
+      name: 'Acme Cloud',
+      enabled: true,
+      minSeverity: 'high',
+      topics: ['case_opened'],
+    } as const;
+    await deliverToSink(
+      { ...sink, kind: 'discord', targetConfig: {} },
+      `https://discord.com/api/webhooks/${'2'.repeat(18)}/${'sample_'.repeat(4)}`,
+      message,
+      NOW,
+      options
+    );
+    await deliverToSink(
+      {
+        ...sink,
+        kind: 'jira',
+        targetConfig: { site_url: 'https://acme-cloud.atlassian.net', project_key: 'SEC' },
+      },
+      'jira-api-token-fixture-123456',
+      message,
+      NOW,
+      options
+    );
+    await deliverToSink(
+      { ...sink, kind: 'linear', targetConfig: { team_id: 'team-sec' } },
+      'lin_api_fixture_token_123456',
+      message,
+      NOW,
+      options
+    );
+    expect(sent).toHaveLength(3);
+    for (const body of sent) expect(body.split(sentence)).toHaveLength(2);
+    const title = '[CRITICAL] A new case has opened. (case 7d020c4e)';
+    expect(JSON.parse(sent[1]!)).toMatchObject({ fields: { summary: title } });
+    expect(JSON.parse(sent[2]!)).toMatchObject({ variables: { input: { title } } });
   });
 });
 
