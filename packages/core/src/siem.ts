@@ -501,11 +501,18 @@ function parseClfTimestamp(raw: string): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
+/**
+ * How far ahead of the receive time a syslog line without a year can be. Its local time is read as
+ * UTC, so this has to cover time zones and clock drift. Older lines belong to the past.
+ */
+const SYSLOG_MAX_AHEAD_MS = 7 * 86_400_000;
+
 function parseRfc3164Timestamp(
   monStr: string,
   dayStr: string,
   timeStr: string,
-  defaultYear: number
+  defaultYear: number,
+  receivedAt?: Date
 ): string | null {
   const mon = MONTH_INDEX[monStr.toLowerCase()];
   if (mon === undefined) return null;
@@ -517,7 +524,19 @@ function parseRfc3164Timestamp(
   const m = Number.parseInt(parts[1] ?? '', 10);
   const s = Number.parseInt(parts[2] ?? '', 10);
   if (day < 1 || day > 31 || h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 60) return null;
-  const d = new Date(Date.UTC(defaultYear, mon, day, h, m, s));
+  let year = defaultYear;
+  if (receivedAt) {
+    const received = receivedAt.getUTCFullYear();
+    const latest = receivedAt.getTime() + SYSLOG_MAX_AHEAD_MS;
+    year =
+      [received + 1, received, received - 1].find(
+        (y) =>
+          Date.UTC(y, mon, day, h, m, s) <= latest &&
+          // February 29 rolls over to March in most years.
+          new Date(Date.UTC(y, mon, day)).getUTCMonth() === mon
+      ) ?? received;
+  }
+  const d = new Date(Date.UTC(year, mon, day, h, m, s));
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
@@ -541,6 +560,39 @@ function looksLikeRfc3164(line: string): boolean {
   const mon = line.slice(0, 3).toLowerCase();
   if (MONTH_INDEX[mon] === undefined) return false;
   return line[3] === ' ';
+}
+
+const RFC3339_TIMESTAMP_PATTERN =
+  /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})$/;
+
+const LOG_LEVEL_WORDS = new Set([
+  'TRACE',
+  'DEBUG',
+  'DBG',
+  'INFO',
+  'INFORMATION',
+  'NOTICE',
+  'WARN',
+  'WARNING',
+  'ERR',
+  'ERROR',
+  'CRIT',
+  'CRITICAL',
+  'ALERT',
+  'EMERG',
+  'FATAL',
+  'PANIC',
+]);
+
+/** Application logs also start with a time and a word, so ask for `<time> <host> tag[pid]:`. */
+function looksLikeRfc3339Syslog(line: string): boolean {
+  const [time = '', host = '', tag = ''] = line.slice(0, 512).split(/\s+/, 3);
+  return (
+    RFC3339_TIMESTAMP_PATTERN.test(time) &&
+    (/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(host) || normalizeIpAddress(host) !== null) &&
+    !LOG_LEVEL_WORDS.has(host.toUpperCase()) &&
+    /^[A-Za-z0-9_.@/()-]+(?:\[[0-9]+\])?:$/.test(tag)
+  );
 }
 
 const DNS_QTYPES = new Set([
@@ -716,7 +768,7 @@ export function detectSiemFormat(rawLine: string): SiemParserFormat | null {
 
   if (looksLikeDnsQueryText(trimmed)) return 'dns_query';
   if (looksLikeClfLine(trimmed)) return 'waf_http';
-  if (looksLikeRfc3164(trimmed)) return 'syslog';
+  if (looksLikeRfc3164(trimmed) || looksLikeRfc3339Syslog(trimmed)) return 'syslog';
 
   return null;
 }
@@ -725,12 +777,18 @@ export interface SiemParseOptions {
   readonly formatHint?: SiemParserFormat;
   readonly defaultSourceName?: string;
   readonly defaultTimestamp?: string;
+  /** Year for syslog lines without one. `receivedAt` wins when both are set. */
   readonly defaultYear?: number;
+  /** When the line arrived. Picks the year of a syslog line that has none. */
+  readonly receivedAt?: Date;
 }
 
 export type SiemParseLineResult =
   | { readonly ok: true; readonly event: NormalizedSiemEvent }
   | { readonly ok: false; readonly reason: string };
+
+/** Blocked, Dropped, Reset and Rejected in the OCSF security control profile. */
+const OCSF_BLOCKING_DISPOSITIONS: ReadonlySet<unknown> = new Set([2, 6, 21, 25]);
 
 function parseOcsfObject(
   obj: Record<string, unknown>,
@@ -768,14 +826,27 @@ function parseOcsfObject(
 
   const statusId = typeof obj.status_id === 'number' ? obj.status_id : undefined;
   const statusStr = cleanText(obj.status, 32)?.toLowerCase();
+  const isAuthentication = obj.class_uid === 3002;
+  const isLogon = isAuthentication && obj.activity_id === 1;
+  // The status of a refused connection can still be "success", so the action comes first.
+  const stopped = OCSF_BLOCKING_DISPOSITIONS.has(obj.disposition_id);
   let outcome: SiemOutcome = 'unknown';
   if (statusStr === 'blocked' || statusStr === 'dropped') outcome = 'blocked';
-  else if (statusStr === 'denied') outcome = 'denied';
+  else if (statusStr === 'denied' || obj.action_id === 2 || (isLogon && stopped))
+    outcome = 'denied';
+  else if (stopped) outcome = 'blocked';
   else if (statusId === 1 || statusStr === 'success') outcome = 'success';
   else if (statusId === 2 || statusStr === 'failure') outcome = 'failure';
 
   const actorObj = isRecord(obj.actor) ? obj.actor : undefined;
-  const actorUser = actorObj && isRecord(actorObj.user) ? actorObj.user : undefined;
+  const requester = actorObj && isRecord(actorObj.user) ? actorObj.user : undefined;
+  // In an Authentication record `user` is the account that signs in, and `actor` only asked for it.
+  const signingIn = isAuthentication && isRecord(obj.user) ? obj.user : undefined;
+  const actorUser = [signingIn?.email_addr, signingIn?.name, signingIn?.uid].some((id) =>
+    cleanText(id, 300)
+  )
+    ? signingIn
+    : requester;
   const device = isRecord(obj.device) ? obj.device : undefined;
   const srcEnd = isRecord(obj.src_endpoint) ? obj.src_endpoint : undefined;
   const dstEnd = isRecord(obj.dst_endpoint) ? obj.dst_endpoint : undefined;
@@ -814,11 +885,26 @@ function parseOcsfObject(
     }
   }
 
+  const tags = [
+    'ocsf',
+    isLogon ? 'auth' : undefined,
+    isLogon && ['failure', 'denied', 'blocked'].includes(outcome) ? 'auth_failure' : undefined,
+    ...classifyHttpAttackTags(httpPath, userAgent),
+  ];
+
   const attrs: Record<string, unknown> = {};
+  // `device` is the machine someone signs in to. Any other host can be the whole company's sign-in
+  // service, where many people mistype a password. A request to a sign-in page counts as web traffic.
+  if (isLogon && !cleanText(device?.hostname, 255) && !tags.includes('auth_endpoint')) {
+    attrs.shared_sign_in = true;
+  }
   if (typeof obj.class_uid === 'number') attrs.class_uid = obj.class_uid;
   if (typeof obj.category_uid === 'number') attrs.category_uid = obj.category_uid;
   if (typeof obj.activity_id === 'number') attrs.activity_id = obj.activity_id;
   if (cleanText(meta?.version, 32)) attrs.ocsf_version = cleanText(meta?.version, 32);
+  const connection = isRecord(obj.connection_info) ? obj.connection_info : undefined;
+  if (connection?.direction_id === 1) attrs.connection_direction = 'inbound';
+  if (connection?.direction_id === 2) attrs.connection_direction = 'outbound';
 
   return {
     ok: true,
@@ -840,11 +926,7 @@ function parseOcsfObject(
       http_status: cleanHttpStatus(httpRes?.code),
       user_agent: userAgent,
       message: cleanSecretScrubbed(obj.message, 2000),
-      tags: uniqueBounded(
-        ['ocsf', ...classifyHttpAttackTags(httpPath, userAgent)],
-        SIEM_MAX_TAGS,
-        64
-      ),
+      tags: uniqueBounded(tags, SIEM_MAX_TAGS, 64),
       indicators: uniqueBounded(indicators, SIEM_MAX_INDICATORS, 256),
       mitre_techniques: uniqueBounded(mitre, 24, 32),
       attrs,
@@ -976,7 +1058,10 @@ function parseCefLine(rawLine: string, options: SiemParseOptions): SiemParseLine
   const wafAction = normalizeWafAction(ext.act);
   const actLower = (ext.act ?? '').toLowerCase();
   let outcome: SiemOutcome = 'unknown';
-  if (wafAction === 'block' || actLower.includes('block') || actLower.includes('drop'))
+  if (
+    wafAction === 'block' ||
+    ['block', 'drop', 'reset', 'reject'].some((a) => actLower.includes(a))
+  )
     outcome = 'blocked';
   else if (actLower.includes('deny') || actLower.includes('denied')) outcome = 'denied';
   else if (actLower.includes('fail')) outcome = 'failure';
@@ -1011,6 +1096,8 @@ function parseCefLine(rawLine: string, options: SiemParseOptions): SiemParseLine
   };
   if (ext.cs1) attrs.cs1 = scrubTelemetrySecrets(ext.cs1).slice(0, 256);
   if (ext.cs2) attrs.cs2 = scrubTelemetrySecrets(ext.cs2).slice(0, 256);
+  if (ext.deviceDirection === '0') attrs.connection_direction = 'inbound';
+  if (ext.deviceDirection === '1') attrs.connection_direction = 'outbound';
 
   return {
     ok: true,
@@ -1057,6 +1144,19 @@ function mapSyslogSeverity(code: number): Severity {
   return 'info';
 }
 
+/** What sshd and TCP wrappers write, besides a failed password, about a client that got nowhere. */
+const REFUSED_LOGIN_PHRASES = [
+  'failed publickey',
+  'failed keyboard-interactive',
+  'failed none',
+  'failed hostbased',
+  'failed gssapi',
+  'maximum authentication attempts exceeded',
+  'did not receive identification string',
+  'not allowed because',
+  'refused connect',
+];
+
 function extractSyslogAuthSignals(msg: string): {
   actor?: string | undefined;
   src_ip?: string | undefined;
@@ -1085,7 +1185,13 @@ function extractSyslogAuthSignals(msg: string): {
     action = 'auth_succeeded';
     outcome = 'success';
     tags.push('auth');
-  } else if (lower.includes('denied') || lower.includes('blocked')) {
+  } else if (
+    lower.includes('denied') ||
+    lower.includes('blocked') ||
+    // sshd marks every line about a client that has not signed in yet.
+    lower.trimEnd().endsWith('[preauth]') ||
+    REFUSED_LOGIN_PHRASES.some((phrase) => lower.includes(phrase))
+  ) {
     outcome = 'denied';
   }
 
@@ -1262,21 +1368,32 @@ function parseSyslogLine(rawLine: string, options: SiemParseOptions): SiemParseL
     };
   }
 
-  // RFC 3164: Mmm DD HH:MM:SS HOST TAG[PID]: MSG
+  // RFC 3164: Mmm DD HH:MM:SS HOST TAG[PID]: MSG. rsyslog can write an RFC 3339 time instead.
   const tokens = rest.trimStart().split(/\s+/);
-  if (tokens.length < 5) return { ok: false, reason: 'Malformed RFC 3164 syslog line.' };
-  const year = options.defaultYear ?? new Date().getUTCFullYear();
-  const observedAt = parseRfc3164Timestamp(tokens[0] ?? '', tokens[1] ?? '', tokens[2] ?? '', year);
-  if (!observedAt) return { ok: false, reason: 'Invalid RFC 3164 timestamp.' };
+  const isRfc3339 = RFC3339_TIMESTAMP_PATTERN.test(tokens[0] ?? '');
+  const hostAt = isRfc3339 ? 1 : 3;
+  if (tokens.length < hostAt + 2) return { ok: false, reason: 'Malformed RFC 3164 syslog line.' };
+  const observedAt = isRfc3339
+    ? parseTimestampIso(tokens[0])
+    : parseRfc3164Timestamp(
+        tokens[0] ?? '',
+        tokens[1] ?? '',
+        tokens[2] ?? '',
+        options.defaultYear ?? new Date().getUTCFullYear(),
+        options.receivedAt
+      );
+  if (!observedAt) return { ok: false, reason: 'Invalid syslog timestamp.' };
 
-  const host = cleanText(tokens[3], 255);
+  const host = cleanText(tokens[hostAt], 255);
   // Locate the tag token in original string after host
-  const timeToken = tokens[2] ?? '';
-  const hostToken = tokens[3] ?? '';
+  const timeToken = tokens[hostAt - 1] ?? '';
+  const hostToken = tokens[hostAt] ?? '';
   const timeIdx = rest.indexOf(timeToken);
   const hostIdx = timeIdx >= 0 ? rest.indexOf(hostToken, timeIdx + timeToken.length) : -1;
   const afterHost =
-    hostIdx >= 0 ? rest.slice(hostIdx + hostToken.length).trimStart() : tokens.slice(4).join(' ');
+    hostIdx >= 0
+      ? rest.slice(hostIdx + hostToken.length).trimStart()
+      : tokens.slice(hostAt + 1).join(' ');
   const colonIdx = afterHost.indexOf(':');
   let appName = options.defaultSourceName ?? 'syslog';
   let rawMsg = afterHost;
@@ -1338,6 +1455,10 @@ function parseCloudAuditObject(
       const ecLower = errorCode.toLowerCase();
       outcome =
         ecLower.includes('denied') || ecLower.includes('unauthorized') ? 'denied' : 'failure';
+    } else if (eventName === 'ConsoleLogin' || eventName === 'CheckMfa') {
+      // A failed sign-in has no errorCode. The result is under the event's own name.
+      const result = isRecord(obj.responseElements) ? obj.responseElements[eventName] : undefined;
+      if (result === 'Failure' || errorMessage) outcome = 'failure';
     }
 
     const reqParams = isRecord(obj.requestParameters) ? obj.requestParameters : undefined;
@@ -1415,6 +1536,7 @@ function parseCloudAuditObject(
     }
     if (eventName === 'ConsoleLogin') {
       tags.push('auth');
+      if (outcome === 'failure') tags.push('auth_failure');
     }
 
     const attrs: Record<string, unknown> = {
@@ -1423,6 +1545,8 @@ function parseCloudAuditObject(
     };
     if (cleanText(obj.awsRegion, 40)) attrs.region = cleanText(obj.awsRegion, 40);
     if (identityType) attrs.identity_type = identityType;
+    // How AWS records a request without credentials, such as one to a public bucket.
+    if (userId?.accountId === 'anonymous') attrs.anonymous_caller = true;
     if (errorCode) attrs.error_code = errorCode;
 
     return {
@@ -2240,6 +2364,9 @@ function analyzeLabelCharStats(label: string): {
   };
 }
 
+/** One hex digit per label, as in a reverse lookup. Any other name under ip6.arpa is scored. */
+const IPV6_REVERSE_NAME_PATTERN = /^(?:[0-9a-f]\.){1,32}ip6\.arpa$/;
+
 /**
  * Pure TypeScript O(n) linear-time Shannon-entropy DNS Tunneling and DGA scorer.
  * Computes subdomain entropy, SLD entropy, max label length, total query length,
@@ -2298,6 +2425,8 @@ export function scoreDnsTunnelingAndDga(rawQname: string): DnsEntropyScore {
   const dgaStats = analyzeLabelCharStats(dgaCandidate);
   const reportedStats = subdomainCompact.length >= 10 ? subStats : dgaStats;
 
+  const isIpv6ReverseName = IPV6_REVERSE_NAME_PATTERN.test(cleaned);
+
   // Deterministic DNS Tunneling score (0..100)
   let tunnelingScore = 0;
   if (subdomainCompact.length >= 20) {
@@ -2315,7 +2444,7 @@ export function scoreDnsTunnelingAndDga(rawQname: string): DnsEntropyScore {
   if (labelCount >= 5 && subdomainCompact.length >= 24) tunnelingScore += 10;
   if (subStats.isHexOrBase32 && subdomainEntropy >= 3.2) tunnelingScore += 15;
   if (subdomainCompact.length >= 20 && subStats.digitRatio >= 0.25) tunnelingScore += 10;
-  tunnelingScore = Math.min(100, tunnelingScore);
+  tunnelingScore = isIpv6ReverseName ? 0 : Math.min(100, tunnelingScore);
 
   // Deterministic DGA score (0..100)
   let dgaScore = 0;
@@ -2334,7 +2463,7 @@ export function scoreDnsTunnelingAndDga(rawQname: string): DnsEntropyScore {
     if (dgaStats.digitRatio >= 0.2 && dgaStats.digitRatio <= 0.65) dgaScore += 20;
     else if (dgaStats.digitRatio >= 0.12 && dgaStats.consonantRatio >= 0.85) dgaScore += 15;
   }
-  dgaScore = Math.min(100, dgaScore);
+  dgaScore = isIpv6ReverseName ? 0 : Math.min(100, dgaScore);
 
   const dnsTunnelingSuspect = tunnelingScore >= 55;
   const dgaSuspect = dgaScore >= 55;
@@ -2798,6 +2927,33 @@ export function parseDnsQueryLine(
   return { ok: false, reason: 'Unrecognized dns_query log format.' };
 }
 
+/** Everyday GitHub Actions events, which weaken nothing. Turning a workflow off isn't one. */
+const ROUTINE_WORKFLOW_ACTIONS = new Set([
+  'workflows.approve_workflow_job',
+  'workflows.cancel_workflow_run',
+  'workflows.completed_workflow_run',
+  'workflows.created_workflow_run',
+  'workflows.enable_workflow',
+  'workflows.pin_workflow',
+  'workflows.prepared_workflow_job',
+  'workflows.reject_workflow_job',
+  'workflows.rerun_workflow_run',
+  'workflows.unpin_workflow',
+]);
+
+/**
+ * True when a GitHub action turns secret scanning or push protection on. The bypass list says who
+ * may skip push protection: `.enable` limits that to the list, and `.remove` shortens it.
+ */
+function tightensSecretProtection(action: string): boolean {
+  if (action.includes('push_protection_bypass_list')) return /\.(?:enable|remove)$/.test(action);
+  return (
+    (action.includes('secret_scanning') || action.includes('push_protection')) &&
+    !action.includes('bypass') &&
+    /[._]enabled?(?:_for_new_repos)?$/.test(action)
+  );
+}
+
 /**
  * Linear-time zero-ReDoS SCM audit parser for GitHub Org/Enterprise Audit JSON and
  * GitLab Audit Event JSON with automatic MITRE mapping for workflow, branch-protection,
@@ -2916,6 +3072,9 @@ export function parseScmAuditLine(
   }
 
   // Workflow / CI / runner / webhook tampering
+  const isRoutineWorkflow =
+    ROUTINE_WORKFLOW_ACTIONS.has(actionLower) ||
+    /\.self_hosted_runner_(?:online|offline|updated)$/.test(actionLower);
   const isWorkflowTamper =
     actionLower.startsWith('workflows.') ||
     actionLower.startsWith('actions.') ||
@@ -2924,7 +3083,9 @@ export function parseScmAuditLine(
     actionLower.includes('self_hosted_runner') ||
     actionLower === 'hook.create' ||
     actionLower === 'webhook_created';
-  if (isWorkflowTamper) {
+  if (isRoutineWorkflow) {
+    tags.push('scm_workflow_activity');
+  } else if (isWorkflowTamper) {
     tags.push('scm_workflow_tamper');
     mitre.push('T1195.002', 'T1059');
     if (SEVERITY_RANK[severity] < SEVERITY_RANK.high) severity = 'high';
@@ -2950,13 +3111,16 @@ export function parseScmAuditLine(
     actionLower.includes('push_protection') ||
     actionLower.includes('secret') ||
     actionLower.includes('ci_variable');
-  if (isSecretTamper) {
+  if (tightensSecretProtection(actionLower)) {
+    tags.push('scm_secret_protection_enabled');
+  } else if (isSecretTamper) {
     tags.push('scm_secret_tamper', 'secret_access');
     mitre.push('T1552.001');
     if (
       actionLower.includes('disable') ||
       actionLower.includes('bypass') ||
-      actionLower.includes('push_protection')
+      // Someone may push a secret, or did.
+      /push_protection_request\.(?:approve|complete)$/.test(actionLower)
     ) {
       mitre.push('T1562.001');
       severity = 'critical';
@@ -4201,7 +4365,8 @@ export const BUILTIN_SIEM_RULES: readonly SiemCorrelationRule[] = [
     rule_key: 'siem:distributed_waf_idp_brute_force',
     title: 'Distributed brute force across multiple source IPs',
     description:
-      'Detects denied or failed authentication requests targeting the same host from 5 or more distinct source IPs within 10 minutes.',
+      'Detects denied or failed authentication requests targeting the same host from 5 or more distinct source IPs within 10 minutes. ' +
+      'Cloud console sign-ins and OCSF sign-ins to a shared service are left out, because everyone in the company uses the same host.',
     severity: 'high',
     enabled: true,
     builtin: true,
@@ -4211,6 +4376,9 @@ export const BUILTIN_SIEM_RULES: readonly SiemCorrelationRule[] = [
       where: [
         { field: 'outcome', in: ['denied', 'failure', 'blocked'] },
         { field: 'tags', in: ['auth_endpoint', 'auth', 'auth_failure'] },
+        // Not in `except`: the exclusions editor only opens a rule whose groups are accounts.
+        { field: 'source_type', equals: 'cloud_audit', negate: true },
+        { field: 'attrs.shared_sign_in', equals: true, negate: true },
       ],
       group_by: ['host'],
       window_seconds: 600,
@@ -4303,9 +4471,9 @@ export const BUILTIN_SIEM_RULES: readonly SiemCorrelationRule[] = [
   },
   {
     rule_key: 'siem:egress_or_dns_ioc_hit',
-    title: 'High-confidence DNS or network egress IOC match',
+    title: 'High-confidence IOC match',
     description:
-      'Detects high or critical severity DNS or outbound network events tagged with threat intelligence hits.',
+      'Detects high or critical severity events tagged with threat intelligence hits. A web request from outside, a listed client that was refused, and a low or medium indicator do not count. A denied cloud or Kubernetes API call by a signed-in account does.',
     severity: 'high',
     enabled: true,
     builtin: true,
@@ -4315,6 +4483,7 @@ export const BUILTIN_SIEM_RULES: readonly SiemCorrelationRule[] = [
       where: [
         { field: 'tags', in: ['ioc_hit', 'threat_intel', 'dns_c2', 'egress_blocked'] },
         { field: 'severity', in: ['high', 'critical'] },
+        { field: 'attrs.ioc_severity', in: ['info', 'low', 'medium'], negate: true },
       ],
     },
   },
@@ -5473,6 +5642,139 @@ export function matchSiemIocs(
   }
 
   return matches.sort((a, b) => SEVERITY_RANK[b.ioc.severity] - SEVERITY_RANK[a.ioc.severity]);
+}
+
+const IOC_MATCHES_IN_ATTRS_MAX = 8;
+
+/** These fields describe the client, not something that a host here contacted. */
+function isClientIocMatch(match: SiemIocMatch): boolean {
+  return (
+    match.matched_field === 'src_ip' ||
+    match.ioc.ioc_type === 'user_agent' ||
+    match.ioc.ioc_type === 'ja3'
+  );
+}
+
+/** Private, shared, loopback and link-local addresses: a client here, not one on the internet. */
+const INTERNAL_NETWORKS = [
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  '100.64.0.0/10',
+  '127.0.0.0/8',
+  '169.254.0.0/16',
+  'fc00::/7',
+  'fe80::/10',
+  '::1/128',
+];
+
+/** Without a direction or a client address, a record says nothing about an outsider. */
+function isFromOutside(event: NormalizedSiemEvent): boolean {
+  const direction = event.attrs.connection_direction;
+  if (direction !== undefined) return direction === 'inbound';
+  return (
+    event.src_ip !== undefined &&
+    !INTERNAL_NETWORKS.some((network) => matchIpField(event.src_ip, network))
+  );
+}
+
+/** OCSF HTTP Activity, or CEF with a request. A web firewall writes these, and so does a proxy. */
+function isWebRequest(event: NormalizedSiemEvent): boolean {
+  if (event.source_type === 'ocsf') return event.attrs.class_uid === 4002;
+  return event.source_type === 'cef' && Boolean(event.http_method ?? event.http_path);
+}
+
+const PUBLIC_K8S_PAGE = /^\/(?:version|healthz|livez|readyz)(?:[/?]|$)/;
+const PUBLIC_S3_READS = new Set([
+  'GetObject',
+  'HeadObject',
+  'HeadBucket',
+  'ListObjects',
+  'ListObjectsV2',
+  'ListObjectVersions',
+]);
+
+/**
+ * Whether an API call by nobody in particular got nothing that isn't public. Kubernetes serves its
+ * version and health pages and `cluster-info` to everyone, and S3 serves public buckets.
+ */
+function isPublicRead(event: NormalizedSiemEvent): boolean {
+  if (event.source_type === 'cloud_audit') {
+    return event.attrs.anonymous_caller === true && PUBLIC_S3_READS.has(event.action);
+  }
+  if (event.source_type !== 'k8s_audit' || event.actor !== 'system:anonymous') return false;
+  if (event.attrs.k8s_impersonator || event.attrs.k8s_verb !== 'get') return false;
+  const { k8s_resource: resource, k8s_namespace: namespace, k8s_object_name: name } = event.attrs;
+  if (resource === 'configmaps') return namespace === 'kube-public' && name === 'cluster-info';
+  return PUBLIC_K8S_PAGE.test(event.http_path ?? '');
+}
+
+/**
+ * Whether the client got nowhere. A denied cloud or Kubernetes call doesn't count: the caller
+ * usually has valid credentials and only lacks the permission. Kubernetes and AWS say when it has
+ * none. Google Cloud can leave out the name of a signed-in caller, so there it always counts.
+ */
+function wasRefused(event: NormalizedSiemEvent): boolean {
+  if (event.outcome !== 'denied') return event.outcome === 'blocked';
+  if (event.source_type === 'k8s_audit') {
+    const anonymous = event.actor === 'system:anonymous' && !event.attrs.k8s_impersonator;
+    return anonymous || event.http_status === 401;
+  }
+  return event.source_type !== 'cloud_audit' || event.attrs.anonymous_caller === true;
+}
+
+/** Whether a match only says who called, or what an outsider wrote into a request. */
+function isInboundIocMatch(event: NormalizedSiemEvent, match: SiemIocMatch): boolean {
+  // Anyone can send any Host header and user agent to a public site.
+  if (event.source_type === 'waf_http') return true;
+  if (isWebRequest(event) && match.matched_field !== 'dest_ip') {
+    if (match.matched_field === 'src_ip' || isFromOutside(event)) return true;
+  }
+  return isClientIocMatch(match) && (wasRefused(event) || isPublicRead(event));
+}
+
+/**
+ * Marks each event that matched the watchlist, before it is stored. `ioc_hit` raises the severity
+ * to that of the indicator, and `siem:egress_or_dns_ioc_hit` reads it. A match on a web request from
+ * outside, or on a client that was refused or only read a public page, gets `ioc_hit_inbound`
+ * instead, which changes nothing else and opens no case. Any public site gets those all day.
+ */
+export function applySiemIocMatches(
+  events: readonly NormalizedSiemEvent[],
+  matches: readonly SiemIocMatch[]
+): NormalizedSiemEvent[] {
+  const byDigest = new Map<string, SiemIocMatch[]>();
+  for (const match of matches) {
+    if (match.event_kind === 'siem') pushMultiMap(byDigest, match.event_digest, match);
+  }
+  return events.map((event) => {
+    const found = byDigest.get(event.raw_digest);
+    if (!found) return event;
+    const hits = found.filter((match) => !isInboundIocMatch(event, match));
+    const worst = hits.reduce<Severity>(
+      (max, { ioc }) => (SEVERITY_RANK[ioc.severity] > SEVERITY_RANK[max] ? ioc.severity : max),
+      'info'
+    );
+    const added = [
+      ...(hits.length > 0 ? ['ioc_hit'] : []),
+      ...(hits.length < found.length ? ['ioc_hit_inbound'] : []),
+    ];
+    return {
+      ...event,
+      severity: SEVERITY_RANK[worst] > SEVERITY_RANK[event.severity] ? worst : event.severity,
+      tags: [...event.tags.slice(0, SIEM_MAX_TAGS - added.length), ...added],
+      attrs: {
+        ...event.attrs,
+        ...(hits.length > 0 ? { ioc_severity: worst } : {}),
+        ioc_matches: found.slice(0, IOC_MATCHES_IN_ATTRS_MAX).map(({ ioc }) => ({
+          type: ioc.ioc_type,
+          value: ioc.ioc_value,
+          source: ioc.source,
+          severity: ioc.severity,
+        })),
+      },
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------

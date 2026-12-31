@@ -1,5 +1,6 @@
 import {
   BUILTIN_SIEM_RULES,
+  parseSiemBatch,
   siemCorrelationRuleRecordSchema,
   siemEventRecordSchema,
   siemIocRecordSchema,
@@ -961,6 +962,440 @@ describe('SIEM capabilities', () => {
       expect(audits.some((a) => a.capability === 'siem.story_promote' && a.outcome === 'ok')).toBe(
         true
       );
+    }));
+
+  describe('indicator matches', () => {
+    const rule = 'siem:egress_or_dns_ioc_hit';
+    const at = new Date(NOW.getTime() - 60_000).toISOString();
+    const dnsLine = (name: string) =>
+      `${at} [INFO] 198.51.100.53:54321 - 12345 "A IN ${name}. udp 80 false 512" NOERROR qr,rd,ra 61 0.0012s`;
+    const wafRequest = (id: string, ip: string, status: number, action: string) => ({
+      RayID: id,
+      EdgeStartTimestamp: at,
+      ClientIP: ip,
+      ClientRequestHost: 'shop.northwind.example',
+      ClientRequestMethod: 'GET',
+      ClientRequestURI: '/catalog',
+      EdgeResponseStatus: status,
+      Action: action,
+    });
+
+    const withIndicators = (
+      iocs: readonly { ioc_type: string; ioc_value: string; severity: string }[],
+      run: (desk: {
+        ingest: (records: unknown[]) => Promise<z.output<typeof siemIngestOutputSchema>>;
+        stored: () => Promise<
+          { severity: string; tags: string[]; attrs: Record<string, unknown>; raw_digest: string }[]
+        >;
+        cases: () => Promise<{ severity: string; evidence: { group_keys: string[] }[] }[]>;
+        highCrit: () => Promise<number>;
+      }) => Promise<void>
+    ) =>
+      withRuntimeTestDb(async (db) => {
+        const adminId = await insertAccount(db, { role: 'admin' });
+        const ctx = ctxFor(
+          db,
+          { kind: 'account', id: adminId, scopes: ['read', 'triage', 'run', 'admin'] },
+          NOW
+        );
+        for (const ioc of iocs) {
+          await invokeWith(siemCapabilities, ctx, 'siem.ioc_upsert', {
+            ...ioc,
+            confidence: 95,
+            source: 'northwind-feed',
+          });
+        }
+        await run({
+          ingest: async (records) =>
+            siemIngestOutputSchema.parse(
+              await invokeWith(siemCapabilities, ctx, 'siem.ingest', { format: 'auto', records })
+            ),
+          stored: () => db`
+            select severity, tags, attrs, raw_digest from siem_events order by id`,
+          cases: () => db`
+            select severity, evidence from cases
+            where evidence @> ${db.json([{ kind: 'siem_rule', rule_key: rule }])}`,
+          highCrit: async () => {
+            const [row] = await db<{ n: number }[]>`
+              select coalesce(sum(high_crit_count), 0)::int as n from siem_rollups_hourly`;
+            return row!.n;
+          },
+        });
+      });
+
+    it('opens a case when an event matches a critical indicator', () =>
+      withIndicators(
+        [{ ioc_type: 'domain', ioc_value: 'c2.example.net', severity: 'critical' }],
+        async (desk) => {
+          const line = dnsLine('beacon.c2.example.net');
+          const plain = parseSiemBatch([line]).events[0]!;
+          expect(plain.severity).toBe('info');
+
+          const first = await desk.ingest([line]);
+          expect(first.inserted).toBe(1);
+          expect(first.ioc_hits).toBe(1);
+          expect(first.rule_hits).toBeGreaterThanOrEqual(1);
+          const [row] = await desk.stored();
+          expect(row!.severity).toBe('critical');
+          expect(row!.tags).toEqual([...plain.tags, 'ioc_hit']);
+          expect(row!.raw_digest).toBe(plain.raw_digest);
+          expect(row!.attrs).toMatchObject({
+            qname: 'beacon.c2.example.net',
+            ioc_matches: [
+              {
+                type: 'domain',
+                value: 'c2.example.net',
+                source: 'northwind-feed',
+                severity: 'critical',
+              },
+            ],
+          });
+          expect(await desk.cases()).toHaveLength(1);
+          expect(await desk.highCrit()).toBe(1);
+
+          const again = await desk.ingest([line]);
+          expect(again).toMatchObject({ inserted: 0, duplicates: 1, ioc_hits: 0, rule_hits: 0 });
+          expect(await desk.stored()).toHaveLength(1);
+          expect(await desk.cases()).toHaveLength(1);
+          expect(await desk.highCrit()).toBe(1);
+        }
+      ));
+
+    it('opens a case for a connection to a listed address and for a cloud call from one', () =>
+      withIndicators(
+        [{ ioc_type: 'ip', ioc_value: '203.0.113.66', severity: 'high' }],
+        async (desk) => {
+          const res = await desk.ingest([
+            {
+              time: at,
+              class_uid: 4001,
+              category_uid: 4,
+              activity_id: 1,
+              severity_id: 1,
+              status_id: 1,
+              src_endpoint: { ip: '198.51.100.20', hostname: 'app-1.northwind.example' },
+              dst_endpoint: { ip: '203.0.113.66' },
+            },
+            {
+              eventTime: at,
+              eventSource: 'sts.amazonaws.com',
+              eventName: 'GetCallerIdentity',
+              awsRegion: 'us-east-1',
+              sourceIPAddress: '203.0.113.66',
+              userIdentity: { arn: 'arn:aws:iam::111122223333:user/northwind-deploy' },
+            },
+          ]);
+          expect(res).toMatchObject({ inserted: 2, ioc_hits: 2, rule_hits: 2 });
+          for (const row of await desk.stored()) {
+            expect(row.severity).toBe('high');
+            expect(row.tags).toContain('ioc_hit');
+          }
+          const cases = await desk.cases();
+          expect(cases).toHaveLength(1);
+          expect(cases[0]!.evidence[0]!.group_keys).toHaveLength(2);
+        }
+      ));
+
+    it('stores a blocked request from a listed address without a case', () =>
+      withIndicators(
+        [
+          { ioc_type: 'cidr', ioc_value: '203.0.113.0/24', severity: 'critical' },
+          { ioc_type: 'user_agent', ioc_value: 'examplescan/1.0', severity: 'critical' },
+        ],
+        async (desk) => {
+          const records = Array.from({ length: 30 }, (_, i) =>
+            wafRequest(`ray-${i}`, `203.0.113.${i + 1}`, 403, 'block')
+          );
+          const res = await desk.ingest([
+            ...records,
+            {
+              ...wafRequest('ray-agent', '198.51.100.9', 403, 'block'),
+              ClientRequestUserAgent: 'examplescan/1.0',
+            },
+          ]);
+          expect(res).toMatchObject({ inserted: 31, ioc_hits: 31, rule_hits: 0 });
+          for (const row of await desk.stored()) {
+            expect(row.severity).toBe('medium');
+            expect(row.tags).toContain('ioc_hit_inbound');
+            expect(row.tags).not.toContain('ioc_hit');
+          }
+          expect(await desk.cases()).toHaveLength(0);
+        }
+      ));
+
+    it('opens no case for listed scanners that a site answered, and still one for a DNS match', () =>
+      withIndicators(
+        [
+          { ioc_type: 'cidr', ioc_value: '203.0.113.0/24', severity: 'high' },
+          { ioc_type: 'domain', ioc_value: 'c2.example.net', severity: 'critical' },
+        ],
+        async (desk) => {
+          const scanners = Array.from({ length: 60 }, (_, i) =>
+            wafRequest(`ray-${i}`, `203.0.113.${i + 1}`, i % 2 ? 404 : 200, 'allow')
+          );
+          const forged = {
+            ...wafRequest('ray-host', '198.51.100.77', 200, 'allow'),
+            ClientRequestHost: 'c2.example.net',
+          };
+          expect(await desk.ingest([...scanners, forged])).toMatchObject({
+            ioc_hits: 61,
+            rule_hits: 0,
+          });
+          expect(await desk.cases()).toHaveLength(0);
+
+          expect(await desk.ingest([dnsLine('beacon.c2.example.net')])).toMatchObject({
+            ioc_hits: 1,
+            rule_hits: 1,
+          });
+          expect((await desk.cases()).map((row) => row.evidence[0]!.group_keys)).toEqual([
+            ['198.51.100.53'],
+          ]);
+        }
+      ));
+
+    it('tags a low or medium indicator match without a case, even on a severe event', () =>
+      withIndicators(
+        [
+          { ioc_type: 'domain', ioc_value: 'ads.example.net', severity: 'low' },
+          { ioc_type: 'domain', ioc_value: 'bad.example', severity: 'medium' },
+        ],
+        async (desk) => {
+          const res = await desk.ingest([
+            dnsLine('cdn.ads.example.net'),
+            dnsLine('mzxw6ytboi2ge3dfoj2xi4t.kjsdf9823lkjdf09823.tun.bad.example'),
+          ]);
+          expect(res).toMatchObject({ inserted: 2, ioc_hits: 2, rule_hits: 0 });
+          const [low, tunnel] = await desk.stored();
+          expect(low!.severity).toBe('low');
+          expect(low!.tags).toContain('ioc_hit');
+          expect(tunnel!.severity).toBe('high');
+          expect(tunnel!.tags).toContain('ioc_hit');
+          expect(await desk.cases()).toHaveLength(0);
+        }
+      ));
+  });
+
+  it('opens another case for a new actor once the first is full, at most hourly', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const grantAt = async (minutes: number, names: readonly string[]) => {
+        const now = new Date(NOW.getTime() + minutes * 60_000);
+        await invokeWith(
+          siemCapabilities,
+          ctxFor(db, { kind: 'account', id: adminId, scopes: ['read', 'run', 'admin'] }, now),
+          'siem.ingest',
+          {
+            format: 'k8s_audit',
+            records: names.map((name) => ({
+              apiVersion: 'audit.k8s.io/v1',
+              kind: 'Event',
+              auditID: `${name}-${minutes}`,
+              requestReceivedTimestamp: new Date(now.getTime() - 60_000).toISOString(),
+              verb: 'create',
+              user: { username: `system:serviceaccount:demo:${name}` },
+              sourceIPs: ['192.0.2.50'],
+              objectRef: { resource: 'clusterrolebindings', name: `cluster-admin-${name}` },
+              responseStatus: { code: 201 },
+            })),
+          }
+        );
+        const cases = await db<{ size: number }[]>`
+          select jsonb_array_length(evidence->0->'group_keys') as size
+          from cases where status = 'open' order by opened_at`;
+        return cases.map((row) => row.size);
+      };
+      expect(await grantAt(0, ['first'])).toEqual([1]);
+      expect(
+        await grantAt(
+          5,
+          Array.from({ length: 60 }, (_, i) => `service-${i}`)
+        )
+      ).toEqual([50]);
+      expect(await grantAt(10, ['late'])).toEqual([50]);
+      expect(await grantAt(90, ['late'])).toEqual([50, 1]);
+      expect(await grantAt(95, ['later'])).toEqual([50, 2]);
+    }));
+
+  it('opens another case for what no longer fits in an older one, at most hourly', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const grantAt = async (minutes: number, prefix: string, count: number) => {
+        const now = new Date(NOW.getTime() + minutes * 60_000);
+        await invokeWith(
+          siemCapabilities,
+          ctxFor(db, { kind: 'account', id: adminId, scopes: ['read', 'run', 'admin'] }, now),
+          'siem.ingest',
+          {
+            format: 'k8s_audit',
+            records: Array.from({ length: count }, (_, i) => ({
+              apiVersion: 'audit.k8s.io/v1',
+              kind: 'Event',
+              auditID: `${prefix}-${i}`,
+              requestReceivedTimestamp: new Date(now.getTime() - 60_000).toISOString(),
+              verb: 'create',
+              user: { username: `system:serviceaccount:demo:${prefix}-${i}` },
+              sourceIPs: ['192.0.2.50'],
+              objectRef: { resource: 'clusterrolebindings', name: `cluster-admin-${prefix}-${i}` },
+              responseStatus: { code: 201 },
+            })),
+          }
+        );
+        const cases = await db<{ keys: string[] }[]>`
+          select evidence->0->'group_keys' as keys
+          from cases where status = 'open' order by opened_at`;
+        expect(new Set(cases.flatMap((row) => row.keys)).size).toBe(
+          cases.reduce((sum, row) => sum + row.keys.length, 0)
+        );
+        return cases.map((row) => row.keys.length);
+      };
+      expect(await grantAt(0, 'first', 40)).toEqual([40]);
+      expect(await grantAt(90, 'second', 70)).toEqual([50, 50]);
+      const notes = await db<{ body: string }[]>`
+        select n.body from case_notes n join cases c on c.id = n.case_id
+        order by c.opened_at, n.created_at`;
+      expect(notes.map((note) => note.body.split('\n').length - 1)).toEqual([40, 10, 50]);
+      // The second case is still young, so the hourly limit holds.
+      expect(await grantAt(100, 'third', 5)).toEqual([50, 50]);
+      expect(await grantAt(151, 'fourth', 5)).toEqual([50, 50, 5]);
+    }));
+
+  describe('a built-in rule that this release narrows', () => {
+    const at = (seconds: number) =>
+      new Date(NOW.getTime() - 60_000 + seconds * 1_000).toISOString();
+    const narrowed = [
+      {
+        rule_key: 'siem:distributed_waf_idp_brute_force',
+        // Ten people who each mistype their AWS password once.
+        records: Array.from({ length: 10 }, (_, i) => ({
+          eventTime: at(i),
+          eventSource: 'signin.amazonaws.com',
+          eventName: 'ConsoleLogin',
+          awsRegion: 'us-east-1',
+          sourceIPAddress: `198.51.100.${i + 1}`,
+          userIdentity: { type: 'IAMUser', accountId: '111122223333', userName: `person-${i}` },
+          errorMessage: 'Failed authentication',
+          responseElements: { ConsoleLogin: 'Failure' },
+        })),
+        earlier: {
+          title: 'Distributed brute force across multiple source IPs',
+          description:
+            'Detects denied or failed authentication requests targeting the same host from 5 or more distinct source IPs within 10 minutes.',
+          severity: 'high',
+          mitre_techniques: ['T1110.004'],
+          definition: {
+            mode: 'threshold',
+            where: [
+              { field: 'outcome', in: ['denied', 'failure', 'blocked'] },
+              { field: 'tags', in: ['auth_endpoint', 'auth', 'auth_failure'] },
+            ],
+            group_by: ['host'],
+            window_seconds: 600,
+            threshold: 10,
+            distinct_field: 'src_ip',
+            distinct_threshold: 5,
+          },
+        },
+      },
+      {
+        rule_key: 'siem:egress_or_dns_ioc_hit',
+        // A severe event that only matches a medium indicator.
+        records: [
+          `${at(0)} [INFO] 198.51.100.53:54321 - 12345 "A IN mzxw6ytboi2ge3dfoj2xi4t.kjsdf9823lkjdf09823.tun.bad.example. udp 80 false 512" NOERROR qr,rd,ra 61 0.0012s`,
+        ],
+        earlier: {
+          title: 'High-confidence DNS or network egress IOC match',
+          description:
+            'Detects high or critical severity DNS or outbound network events tagged with threat intelligence hits.',
+          severity: 'high',
+          mitre_techniques: ['T1071'],
+          definition: {
+            mode: 'single',
+            where: [
+              { field: 'tags', in: ['ioc_hit', 'threat_intel', 'dns_c2', 'egress_blocked'] },
+              { field: 'severity', in: ['high', 'critical'] },
+            ],
+          },
+        },
+      },
+    ];
+
+    it.each(
+      narrowed.flatMap((rule) => [
+        { ...rule, state: 'unchanged, stored without a base', base: false, edit: {}, hits: 0 },
+        { ...rule, state: 'unchanged', base: true, edit: {}, hits: 0 },
+        { ...rule, state: 'edited', base: true, edit: { severity: 'medium' }, hits: 1 },
+      ])
+    )('$rule_key, $state: $hits matches', ({ rule_key, records, earlier, base, edit, hits }) =>
+      withRuntimeTestDb(async (db) => {
+        const adminId = await insertAccount(db, { role: 'admin' });
+        const ctx = ctxFor(
+          db,
+          { kind: 'account', id: adminId, scopes: ['read', 'triage', 'run', 'admin'] },
+          NOW
+        );
+        await invokeWith(siemCapabilities, ctx, 'siem.ioc_upsert', {
+          ioc_type: 'domain',
+          ioc_value: 'bad.example',
+          severity: 'medium',
+          confidence: 95,
+          source: 'northwind-feed',
+        });
+        const stored = { ...earlier, ...edit };
+        await db`
+          insert into siem_correlation_rules (
+            rule_key, title, description, severity, enabled, builtin, definition,
+            mitre_techniques, builtin_base
+          )
+          values (
+            ${rule_key}, ${stored.title}, ${stored.description}, ${stored.severity}, true, true,
+            ${db.json(stored.definition)}, ${stored.mitre_techniques}::text[],
+            ${base ? db.json(earlier) : null}
+          )`;
+
+        const res = siemIngestOutputSchema.parse(
+          await invokeWith(siemCapabilities, ctx, 'siem.ingest', { format: 'auto', records })
+        );
+        expect(res).toMatchObject({ inserted: records.length, rule_hits: hits });
+
+        const { items } = z
+          .object({ items: z.array(siemRuleViewSchema) })
+          .parse(await invokeWith(siemCapabilities, ctx, 'siem.rules_list', {}));
+        const shown = JSON.parse(
+          items.find((item) => item.rule_key === rule_key)!.definition.text
+        ) as unknown;
+        const shipped = BUILTIN_SIEM_RULES.find((rule) => rule.rule_key === rule_key)!;
+        expect(shown).toEqual(
+          hits > 0 ? earlier.definition : JSON.parse(JSON.stringify(shipped.definition))
+        );
+      })
+    );
+  });
+
+  it('stores a syslog line from late December under the year it was written', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const receivedAt = new Date('2027-01-01T00:02:00.000Z');
+      const ctx = ctxFor(
+        db,
+        { kind: 'account', id: adminId, scopes: ['read', 'run', 'admin'] },
+        receivedAt
+      );
+      const res = siemIngestOutputSchema.parse(
+        await invokeWith(siemCapabilities, ctx, 'siem.ingest', {
+          format: 'auto',
+          records: [
+            '<38>Dec 31 23:59:58 app-1 sshd[812]: Failed password for root from 203.0.113.7 port 51234 ssh2',
+            '2026-12-31T23:59:59.500000+00:00 app-2 sshd[812]: Failed password for root from 203.0.113.7 port 51234 ssh2',
+          ],
+        })
+      );
+      expect(res).toMatchObject({ inserted: 2, rejected: 0 });
+      const rows = await db<{ observed_at: Date }[]>`
+        select observed_at from siem_events order by observed_at`;
+      expect(rows.map((row) => row.observed_at.toISOString())).toEqual([
+        '2026-12-31T23:59:58.000Z',
+        '2026-12-31T23:59:59.500Z',
+      ]);
     }));
 
   it('strips __proto__, constructor, and prototype keys in sanitizeSiemJsonObject without prototype pollution', () => {

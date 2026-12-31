@@ -6,6 +6,7 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import {
+  applySiemIocMatches,
   BUILTIN_SIEM_RULES,
   EDR_EVENT_KINDS,
   PanoptesError,
@@ -742,8 +743,9 @@ async function noteRuleMatches(
 
 /**
  * Puts high and critical matches in front of a person. A rule has no owner or status of its own,
- * so its matches share one open case. Once someone owns that case, a new group (another host,
- * actor or address) opens the next one, at most hourly. The caller holds the rule's row lock.
+ * so its matches share one open case. Once someone owns that case or it is full, a new group
+ * (another host, actor or address) opens the next one, at most hourly. Until then, groups that find
+ * no place are not listed. The caller holds the rule's row lock.
  */
 async function openRuleCase(
   db: TransactionSql,
@@ -781,16 +783,23 @@ async function openRuleCase(
     order by c.opened_at desc, c.id
     for update of c`;
   const known = new Set(open.flatMap((entry) => entry.groups));
-  const added = [...latest.keys()]
-    .filter((group) => !known.has(group))
-    .slice(0, RULE_CASE_GROUPS_MAX);
+  const fresh = [...latest.keys()].filter((group) => !known.has(group));
   const home =
-    added.length > 0
-      ? (open.find((entry) => !entry.owned) ?? open.find((entry) => entry.young))
+    fresh.length > 0
+      ? (open.find((entry) => !entry.owned && entry.groups.length < RULE_CASE_GROUPS_MAX) ??
+        open.find((entry) => entry.young))
       : undefined;
+  const joining = home
+    ? fresh.slice(0, Math.max(0, RULE_CASE_GROUPS_MAX - home.groups.length))
+    : [];
+  const added = open.some((entry) => entry.young)
+    ? []
+    : fresh.slice(joining.length, joining.length + RULE_CASE_GROUPS_MAX);
 
   const active = open.flatMap((entry) => {
-    const groups = entry === home ? [...entry.groups, ...added] : entry.groups;
+    // Without a new case, the ones that found no place still count as activity on this one.
+    const groups =
+      entry === home ? [...entry.groups, ...(added.length > 0 ? joining : fresh)] : entry.groups;
     return groups.some((group) => latest.has(group))
       ? [{ id: entry.id, seen: lastSeen(groups) }]
       : [];
@@ -807,10 +816,7 @@ async function openRuleCase(
                   ${active.map((entry) => entry.seen)}::timestamptz[]) as a(id, seen)
       where c.id = a.id`;
   }
-  if (added.length === 0) return;
-  if (home) {
-    const joining = added.slice(0, Math.max(0, RULE_CASE_GROUPS_MAX - home.groups.length));
-    if (joining.length === 0) return;
+  if (home && joining.length > 0) {
     const merged = [...home.groups, ...joining];
     await db`
       update public.cases
@@ -825,8 +831,8 @@ async function openRuleCase(
       matchesOf(joining).map((entry) => entry.match),
       now
     );
-    return;
   }
+  if (added.length === 0) return;
 
   const [opened] = await db<{ id: string }[]>`
     insert into public.cases
@@ -853,6 +859,13 @@ async function openRuleCase(
   );
 }
 
+async function loadActiveIocs(db: TransactionSql, now: Date): Promise<SiemIocEntry[]> {
+  return db<SiemIocEntry[]>`
+    select id, ioc_type, ioc_value, severity, confidence, source, description, tags, active, expires_at
+    from public.siem_iocs
+    where active and (expires_at is null or expires_at > ${now})`;
+}
+
 export async function ingestSiemRecords(
   db: TransactionSql,
   input: SiemIngestInput,
@@ -876,7 +889,7 @@ export async function ingestSiemRecords(
     ...(formatHint !== undefined ? { formatHint } : {}),
     ...(defaultSourceName !== undefined ? { defaultSourceName } : {}),
     defaultTimestamp: TIMESTAMP_FALLBACK_SENTINEL_ISO,
-    defaultYear: now.getUTCFullYear(),
+    receivedAt: now,
     maxLines: SIEM_INGEST_BATCH_MAX,
   });
 
@@ -951,6 +964,10 @@ export async function ingestSiemRecords(
     }
   }
 
+  // siem_events is append-only here, so an indicator match must be on the row before the insert.
+  const iocMatches = matchSiemIocs(eventsToInsert, await loadActiveIocs(db, now), now);
+  eventsToInsert = applySiemIocMatches(eventsToInsert, iocMatches);
+
   const insertedKeys = new Set<string>();
   const insertedIds: string[] = [];
   for (let offset = 0; offset < eventsToInsert.length; offset += SIEM_INSERT_CHUNK_SIZE) {
@@ -997,6 +1014,9 @@ export async function ingestSiemRecords(
     insertedKeys.has(`${new Date(ev.observed_at).toISOString()}:${ev.raw_digest}`)
   );
   const inserted = newlyInsertedEvents.length;
+  const iocHits = iocMatches.filter((match) =>
+    insertedKeys.has(`${new Date(match.observed_at).toISOString()}:${match.event_digest}`)
+  ).length;
   const duplicates = parsed.stats.duplicate_count + (accepted - inserted);
 
   // Atomically update hourly rollups only for newly inserted events and recompute true
@@ -1132,45 +1152,10 @@ export async function ingestSiemRecords(
         and r.source_name = rec.source_name`;
   }
 
-  let iocHits = 0;
   let ruleHits = 0;
   const evalEvents = newlyInsertedEvents;
 
   if (evalEvents.length > 0) {
-    const activeIocRows = await db<
-      {
-        id: string;
-        ioc_type: SiemIocType;
-        ioc_value: string;
-        severity: Severity;
-        confidence: number;
-        source: string;
-        description: string | null;
-        tags: string[];
-        active: boolean;
-        expires_at: Date | null;
-      }[]
-    >`
-      select id, ioc_type, ioc_value, severity, confidence, source, description, tags, active, expires_at
-      from public.siem_iocs
-      where active and (expires_at is null or expires_at > ${now})`;
-
-    if (activeIocRows.length > 0) {
-      const iocEntries: SiemIocEntry[] = activeIocRows.map((r) => ({
-        id: r.id,
-        ioc_type: r.ioc_type,
-        ioc_value: r.ioc_value,
-        severity: r.severity,
-        confidence: r.confidence,
-        source: r.source,
-        description: r.description,
-        tags: r.tags,
-        active: r.active,
-        expires_at: r.expires_at,
-      }));
-      iocHits = matchSiemIocs(evalEvents, iocEntries, now).length;
-    }
-
     const { compiled, dbRuleKeys } = await loadActiveCompiledRules(db);
     if (compiled.length > 0) {
       const singleRules = compiled.filter((c) => c.rule.definition.mode === 'single');

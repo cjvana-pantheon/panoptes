@@ -33,7 +33,7 @@ The initial worker check establishes a baseline. The inbox skips historical even
 ### Serious detections
 
 - **Runtime detections:** A high or critical detection creates a **New alerts** notice when it first appears, when it gets more severe, and when activity returns after someone closed it. The same rule on the same host creates at most one notice an hour per severity, and one more if activity returns after someone closed it. Events that arrive more than a day late create none.
-- **Log rules:** A high or critical log rule match opens a case, and later matches join it. A case note lists what matched. Once someone owns the case, a new host, actor or address opens another one, at most hourly. A more severe match raises the case. If you close the case and the rule matches again, a new case opens. If a single-event or threshold rule keeps matching accounts you expect, an administrator can add them under **Exclusions** on the rule, each with [the program it uses](behavioral-edr-siem.md#watch-kubernetes-secrets). You can also disable the rule or lower its severity.
+- **Log rules:** A high or critical log rule match opens a case, and later matches join it. A case note lists what matched. Once someone owns the case, or it lists 50 hosts, actors or addresses, a new one opens another case, at most hourly. A more severe match raises the case. If you close the case and the rule matches again, a new case opens. If a single-event or threshold rule keeps matching accounts you expect, an administrator can add them under **Exclusions** on the rule, each with [the program it uses](behavioral-edr-siem.md#watch-kubernetes-secrets). You can also disable the rule or lower its severity.
 
 ### Reminders for unanswered work
 
