@@ -1883,13 +1883,28 @@ function windowsOverlap(
   return aStart <= bEnd + toleranceMs && bStart <= aEnd + toleranceMs;
 }
 
-function intersectStrings(a: ReadonlySet<string>, b: ReadonlySet<string>): string[] {
-  const out: string[] = [];
-  for (const val of a) {
-    if (b.has(val)) out.push(val);
+/** Counts values in both sets and stops at `enough`, because callers only compare with it. */
+function countShared<T>(a: ReadonlySet<T>, b: ReadonlySet<T>, enough: number): number {
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+  let shared = 0;
+  for (const val of small) {
+    if (large.has(val) && ++shared >= enough) break;
   }
-  return out.sort();
+  return shared;
 }
+
+/** The values that at least two of the sets hold, sorted. */
+function heldByTwo<T>(sets: readonly ReadonlySet<T>[]): T[] {
+  const once = new Set<T>();
+  const twice = new Set<T>();
+  for (const set of sets) {
+    for (const val of set) (once.has(val) ? twice : once).add(val);
+  }
+  return [...twice].sort();
+}
+
+/** How many shared pairs of network operator and browser a campaign names. */
+const SHARED_ASN_UA_MAX = 10_000;
 
 function deriveCampaignSeverity(
   maxAnomalyScore: number,
@@ -1925,6 +1940,21 @@ export function correlateBehavioralCampaigns(
   actorWindows: readonly ActorBehavioralSummary[],
   options: CorrelateCampaignOptions = {}
 ): BehavioralCampaignCandidate[] {
+  const steps = behavioralCampaignSteps(actorWindows, options);
+  let step = steps.next();
+  while (step.done !== true) step = steps.next();
+  return step.value;
+}
+
+/**
+ * The same correlation in steps. It compares every pair of actors in a source, which can take more
+ * than a minute for tens of thousands of them, so it yields after each actor. A server can then let
+ * other work run between steps.
+ */
+export function* behavioralCampaignSteps(
+  actorWindows: readonly ActorBehavioralSummary[],
+  options: CorrelateCampaignOptions = {}
+): Generator<void, BehavioralCampaignCandidate[], void> {
   const toleranceMs = options.overlapToleranceMs ?? 4 * 3_600_000;
   const minLeadScore = options.minLeadAnomalyScore ?? 35;
 
@@ -1955,12 +1985,13 @@ export function correlateBehavioralCampaigns(
       const networks = new Set(
         (actor.networks ?? []).map((n) => n.trim()).filter((n) => n.length > 0)
       );
-      const asnUas = new Set<string>();
-      const asns = (actor.asns ?? []).filter((a) => Number.isFinite(a));
-      const uas = (actor.user_agents ?? []).map((u) => u.trim()).filter((u) => u.length > 0);
-      for (const asn of asns) {
-        for (const ua of uas) asnUas.add(`AS${asn}|${ua.slice(0, 120)}`);
-      }
+      const asns = new Set((actor.asns ?? []).filter((a) => Number.isFinite(a)));
+      const userAgents = new Set(
+        (actor.user_agents ?? [])
+          .map((u) => u.trim())
+          .filter((u) => u.length > 0)
+          .map((u) => u.slice(0, 120))
+      );
       const targets = new Set(
         (actor.targets ?? []).map((t) => t.trim()).filter((t) => t.length > 0)
       );
@@ -1973,7 +2004,8 @@ export function correlateBehavioralCampaigns(
         actor,
         key: actorKeyOf(actor),
         networks,
-        asnUas,
+        asns,
+        userAgents,
         targets,
         countries,
         firstMs,
@@ -2000,7 +2032,13 @@ export function correlateBehavioralCampaigns(
       if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb);
     };
 
-    const edgeStrength = new Map<string, number>();
+    // Every link joins two members of one cluster, so totals for each actor are enough. Keeping the
+    // links themselves would take an entry for every pair of actors.
+    const strongestLink = new Float64Array(prepared.length);
+    const linkCount = new Uint32Array(prepared.length);
+    // Each link is added to one of its two actors only, so that a cluster can sum these.
+    const weightSum = new Float64Array(prepared.length);
+    const weightCount = new Uint32Array(prepared.length);
 
     for (let i = 0; i < prepared.length; i += 1) {
       const a = prepared[i]!;
@@ -2008,16 +2046,16 @@ export function correlateBehavioralCampaigns(
         const b = prepared[j]!;
         if (!windowsOverlap(a.firstMs, a.lastMs, b.firstMs, b.lastMs, toleranceMs)) continue;
 
-        const sharedNets = intersectStrings(a.networks, b.networks);
-        const sharedAsnUas = intersectStrings(a.asnUas, b.asnUas);
-        const sharedTargets = intersectStrings(a.targets, b.targets);
+        const sharedTargets = countShared(a.targets, b.targets, 2);
 
         let pairWeight = 0;
-        if (sharedNets.length > 0) pairWeight += 0.5;
-        if (sharedAsnUas.length > 0) pairWeight += 0.35;
-        if (sharedTargets.length >= 2) pairWeight += 0.35;
+        if (countShared(a.networks, b.networks, 1) > 0) pairWeight += 0.5;
+        if (countShared(a.asns, b.asns, 1) > 0 && countShared(a.userAgents, b.userAgents, 1) > 0) {
+          pairWeight += 0.35;
+        }
+        if (sharedTargets >= 2) pairWeight += 0.35;
         else if (
-          sharedTargets.length === 1 &&
+          sharedTargets === 1 &&
           Math.max(a.actor.anomaly_score, b.actor.anomaly_score) >= 40
         ) {
           pairWeight += 0.25;
@@ -2025,9 +2063,16 @@ export function correlateBehavioralCampaigns(
 
         if (pairWeight >= 0.35) {
           unite(i, j);
-          edgeStrength.set(`${i}:${j}`, clamp(pairWeight, 0, 1));
+          const weight = clamp(pairWeight, 0, 1);
+          strongestLink[i] = Math.max(strongestLink[i]!, weight);
+          strongestLink[j] = Math.max(strongestLink[j]!, weight);
+          linkCount[i]! += 1;
+          linkCount[j]! += 1;
+          weightSum[i]! += weight;
+          weightCount[i]! += 1;
         }
       }
+      yield;
     }
 
     const clusters = new Map<number, number[]>();
@@ -2046,13 +2091,11 @@ export function correlateBehavioralCampaigns(
 
       // Collect indicators shared by at least 2 actors in this cluster.
       const netFreq = new Map<string, number>();
-      const asnUaFreq = new Map<string, number>();
       const targetFreq = new Map<string, number>();
       const countryFreq = new Map<string, number>();
 
       for (const m of members) {
         for (const n of m.networks) netFreq.set(n, (netFreq.get(n) ?? 0) + 1);
-        for (const au of m.asnUas) asnUaFreq.set(au, (asnUaFreq.get(au) ?? 0) + 1);
         for (const t of m.targets) targetFreq.set(t, (targetFreq.get(t) ?? 0) + 1);
         for (const c of m.countries) countryFreq.set(c, (countryFreq.get(c) ?? 0) + 1);
       }
@@ -2061,6 +2104,26 @@ export function correlateBehavioralCampaigns(
         .filter(([, count]) => count >= 2)
         .map(([val]) => val)
         .sort();
+
+      // Build pairs only from values that two actors hold. An attacker picks the user agents, so
+      // every browser of an actor times every operator could fill the memory.
+      const asnsHeldByTwo = heldByTwo(members.map((m) => m.asns));
+      const uasHeldByTwo = heldByTwo(members.map((m) => m.userAgents));
+      const uasPerAsn = Math.max(1, Math.floor(SHARED_ASN_UA_MAX / asnsHeldByTwo.length));
+      const asnsToName = new Set(asnsHeldByTwo);
+      const uasToName = new Set(uasHeldByTwo.slice(0, uasPerAsn));
+      const asnUaFreq = new Map<string, number>();
+      for (const m of members) {
+        const uas = [...m.userAgents].filter((ua) => uasToName.has(ua));
+        for (const asn of m.asns) {
+          if (!asnsToName.has(asn)) continue;
+          for (const ua of uas) {
+            const pair = `AS${asn}|${ua}`;
+            asnUaFreq.set(pair, (asnUaFreq.get(pair) ?? 0) + 1);
+          }
+        }
+        yield;
+      }
       const sharedAsnUas = [...asnUaFreq.entries()]
         .filter(([, count]) => count >= 2)
         .map(([val]) => val)
@@ -2100,24 +2163,11 @@ export function correlateBehavioralCampaigns(
       const perActorSignal: Record<string, number> = {};
       let sumEdgeWeights = 0;
       let edgeCount = 0;
-      for (const idxA of memberIndices) {
-        let actorMax = 0;
-        let peerLinks = 0;
-        for (const idxB of memberIndices) {
-          if (idxA === idxB) continue;
-          const key = idxA < idxB ? `${idxA}:${idxB}` : `${idxB}:${idxA}`;
-          const weight = edgeStrength.get(key) ?? 0;
-          if (weight > 0) {
-            peerLinks += 1;
-            if (weight > actorMax) actorMax = weight;
-            if (idxA < idxB) {
-              sumEdgeWeights += weight;
-              edgeCount += 1;
-            }
-          }
-        }
-        const fanoutBonus = Math.min(0.25, Math.max(0, peerLinks - 1) * 0.08);
-        perActorSignal[prepared[idxA]!.key] = round4(clamp(actorMax + fanoutBonus, 0, 1));
+      for (const idx of memberIndices) {
+        sumEdgeWeights += weightSum[idx]!;
+        edgeCount += weightCount[idx]!;
+        const fanoutBonus = Math.min(0.25, Math.max(0, linkCount[idx]! - 1) * 0.08);
+        perActorSignal[prepared[idx]!.key] = round4(clamp(strongestLink[idx]! + fanoutBonus, 0, 1));
       }
 
       const meanEdge = edgeCount > 0 ? sumEdgeWeights / edgeCount : 0.4;
@@ -2166,7 +2216,10 @@ export function correlateBehavioralCampaigns(
           targets: sharedTargets,
           countries: sharedCountries,
         },
-        actor_keys: actorKeys,
+        // The most unusual members first, because a list shows only the start of a large campaign.
+        actor_keys: [...members]
+          .sort((a, b) => b.actor.anomaly_score - a.actor.anomaly_score || (a.key < b.key ? -1 : 1))
+          .map((m) => m.key),
         insight_count: members.length,
         first_seen_at: new Date(firstMs),
         last_seen_at: new Date(lastMs),

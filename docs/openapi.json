@@ -5984,6 +5984,11 @@
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "actor_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
                               "actor_keys": {
                                 "items": {
                                   "additionalProperties": false,
@@ -5995,6 +6000,7 @@
                                   "required": ["untrusted", "text"],
                                   "type": "object"
                                 },
+                                "maxItems": 100,
                                 "type": "array"
                               },
                               "campaign_key": { "type": "string" },
@@ -6084,6 +6090,7 @@
                               "confidence",
                               "shared_indicators",
                               "actor_keys",
+                              "actor_count",
                               "insight_count",
                               "first_seen_at",
                               "last_seen_at"

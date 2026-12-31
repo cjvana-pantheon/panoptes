@@ -331,6 +331,8 @@ export const eventsVolume = defineCapability({
     // A single statement pins the extent and counts to the same snapshot.
     // Bound the result independently of data volume. Rounding in UTC also
     // handles dates before epoch and local days with clock changes.
+    // Keep sizing materialized. PostgreSQL inlines a CTE that is read once, and would then pick
+    // the step again for every event.
     const rows = await db`with selected as not materialized (
     select at,outcome from events where ${eventPredicate(db, input)}
    ), bounds as (
@@ -340,7 +342,7 @@ export const eventsVolume = defineCapability({
      from selected
    ), estimate as (
      select *,ceil((stop-first)/36.0)::bigint as needed from bounds
-   ), sizing as (
+   ), sizing as materialized (
      select first,stop,coalesce((select min(n) from unnest(array[1,2,5,10,15,30,60,120,180,240,360,720,1440,2880,4320,10080,20160,43200,129600,525600]) as choices(n)
        where n>=needed),needed) as step from estimate
    )

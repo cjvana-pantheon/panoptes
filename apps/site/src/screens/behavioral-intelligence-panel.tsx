@@ -189,6 +189,7 @@ export const behavioralCampaignViewClientSchema = z.object({
   confidence: z.number().min(0).max(1),
   shared_indicators: outside,
   actor_keys: z.array(outside),
+  actor_count: z.int().min(0),
   insight_count: z.int().min(0),
   first_seen_at: z.string(),
   last_seen_at: z.string(),
@@ -1757,8 +1758,13 @@ export function BehavioralIntelligenceView({
                     {campaign.actor_keys.length > 0 ? (
                       <div className="space-y-1">
                         <p className="tag-type text-muted">
-                          Involved actors ({campaign.actor_keys.length})
+                          Involved actors ({campaign.actor_count.toLocaleString()})
                         </p>
+                        {campaign.actor_count > campaign.actor_keys.length ? (
+                          <p className="text-xs text-muted">
+                            Showing the first {campaign.actor_keys.length}.
+                          </p>
+                        ) : null}
                         <div className="flex flex-wrap gap-1.5">
                           {campaign.actor_keys.map((actor, index) => (
                             <span
