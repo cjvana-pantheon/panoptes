@@ -1173,6 +1173,11 @@ stage_runtime_bundle() {
   mkdir -p "$OPT_DIR" "${OPT_DIR}/scripts" "${OPT_DIR}/infra/systemd" "${OPT_DIR}/secrets"
   chmod 0700 "$OPT_DIR" "${OPT_DIR}/secrets"
 
+  # Going back to PostgreSQL 17 after a database upgrade needs the Compose file that ran it.
+  if grep -q '^ *image: postgres:17@' "${OPT_DIR}/docker-compose.yml" 2>/dev/null; then
+    cp -p "${OPT_DIR}/docker-compose.yml" "${OPT_DIR}/docker-compose.postgres17.yml"
+  fi
+
   for BUNDLE_FILE in \
     docker-compose.yml \
     compose.db-loopback.yaml \
@@ -1186,6 +1191,7 @@ stage_runtime_bundle() {
     scripts/autoupdate.mjs \
     scripts/backup.mjs \
     scripts/restore.mjs \
+    scripts/db-upgrade.mjs \
     scripts/demo-seed.mjs \
     scripts/panoptes-cli.mjs \
     scripts/panoptes-dogfood.mjs \
@@ -1404,6 +1410,17 @@ host_compose_finish() {
       return 0
     fi
     run_compose_cmd "$@" pull
+    # Keep this check the same as UPGRADE_CHECK in scripts/db-upgrade.mjs.
+    if run_compose_cmd "$@" run --rm --no-deps -T --entrypoint sh db -c \
+      '[ -s /var/lib/postgresql/PG_VERSION ] && [ ! -s /var/lib/postgresql/19/docker/PG_VERSION ]' \
+      >/dev/null 2>&1; then
+      log_err "This installation still holds PostgreSQL 17 data. Nothing was restarted. Before you start any service in ${OPT_DIR}, do one of these:"
+      log_err "  Upgrade: install Node.js 24 or later, run node scripts/db-upgrade.mjs, then docker compose up -d --wait."
+      if [ -f docker-compose.postgres17.yml ]; then
+        log_err "  Stay on PostgreSQL 17: cp docker-compose.postgres17.yml docker-compose.yml, then docker compose up -d --wait."
+      fi
+      exit 1
+    fi
     if [ "$DETECTED_COMPOSE_KIND" = "docker-compose-plugin" ] ||
        run_compose_cmd up --help 2>/dev/null | grep -q -- '--wait'; then
       run_compose_cmd "$@" up -d --wait

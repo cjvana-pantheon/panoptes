@@ -58,7 +58,7 @@ postgresql:
   image:
     repository: postgres
     tag: '17'
-    # Pinned multi-arch PostgreSQL 17 digest matching compose.yaml.
+    # Pinned multi-arch PostgreSQL 17 digest. Compose uses 19; a new major here needs a data move.
     digest: 'sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9'
     pullPolicy: IfNotPresent
   database: panoptes

@@ -2,12 +2,12 @@
 
 [Operator handbook](README.md) / [Alerts and cases](incidents.md) / [Findings and work queues](workflow.md) / [Telemetry intake](telemetry.md) / [Operator CLI](cli.md)
 
-Panoptes includes four tightly integrated, strictly defensive, deterministic-first security operations subsystems built on PostgreSQL 17 and Node.js 24, validated end-to-end by an offline purple-team detection replay harness:
+Panoptes includes four tightly integrated, strictly defensive, deterministic-first security operations subsystems built on PostgreSQL and Node.js 24, validated end-to-end by an offline purple-team detection replay harness:
 
 1. **Local Zero-Egress Behavioral ML and Pattern Intelligence (`panoptes-behavioral-v2.0.0`)** -- Sub-millisecond, `$0.00` local 3-member diverse calibrated neural ensemble + benign-only denoising autoencoder and 24-dim latent Mahalanobis OOD detector with epistemic uncertainty (Jensen-Shannon divergence), exact analytical feature attributions, counterfactual "what would normalize this?" explanations, live operator feedback calibration precision scorecard, live cross-layer telemetry fusion, Spectral DFT/FFT beaconing, EWMA acceleration, Markov kill-chain surprise, and multi-actor campaign correlation.
 2. **Smart Multi-Vendor WAF Mitigations and Paired Root-Cause Remediation Follow-Ups** -- Deterministic temporary perimeter rule suggestions across 7 native WAF providers (Cloudflare, AWS WAFv2, ModSecurity/CRS, NGINX, Google Cloud Armor, Fastly VCL, and Envoy / Istio, plus `other`), deterministic dry-run payload and bypass simulation, multi-finding rule consolidation, copyable Jira / GitHub / Linear root-cause remediation tickets and 4-step post-fix WAF retirement runbooks, explicitly framed as **Temporary Mitigations (never remediations)** and atomically paired with tracked root-cause fixes.
 3. **Opt-In Linux eBPF CO-RE Kernel EDR (`sensor/ebpf/`)** -- Strictly read-only, MIT-licensed Linux eBPF sensor (12 tracepoints, `CAP_BPF`/`CAP_PERFMON` only, Seccomp `RuntimeDefault`, in-agent sliding-window burst deduplication, plus Cilium Tetragon, Falco, Linux `auditd`, `/proc`, and `osquery` adapters and companion manifests under `charts/panoptes/examples/`) with 22 deterministic kernel rules, process lineage reconstruction, and runtime-to-finding correlation.
-4. **High-Volume Partitioned PostgreSQL 17 SIEM (`POST /v1/siem/ingest`)** -- Native Node 24 `Content-Encoding: zstd` and `gzip` bomb-capped ingest with memory-bounded per-token `429` rate limiting, linear-time zero-ReDoS parsing across 8 log formats (including DNS Query with Shannon-entropy tunneling/DGA scoring and SCM Audit), native daily UTC range partitions with a mandatory 7-day retention floor, atomic hourly rollups, IOC matching, 20 declarative zero-regex correlation rules, safe linear-time structured SIEM query language (`parseSiemQuery`), and cross-layer attack stories with one-click case promotion (`siem.story_promote`).
+4. **High-Volume Partitioned PostgreSQL SIEM (`POST /v1/siem/ingest`)** -- Native Node 24 `Content-Encoding: zstd` and `gzip` bomb-capped ingest with memory-bounded per-token `429` rate limiting, linear-time zero-ReDoS parsing across 8 log formats (including DNS Query with Shannon-entropy tunneling/DGA scoring and SCM Audit), native daily UTC range partitions with a mandatory 7-day retention floor, atomic hourly rollups, IOC matching, 20 declarative zero-regex correlation rules, safe linear-time structured SIEM query language (`parseSiemQuery`), and cross-layer attack stories with one-click case promotion (`siem.story_promote`).
 
 Every telemetry collector, scanner engine, and external integration starts **off** by default. All four subsystems run 100% deterministically with zero external LLM calls, zero cloud egress, and explicit human ownership over triage and closure decisions.
 
@@ -190,9 +190,9 @@ Panoptes includes an optional, MIT-licensed, strictly defensive, read-only Linux
 - **Reopening triaged detections:** Each `edr.detection_update` records when the decision was made and at what severity (`triaged_at`, `triaged_severity`). A `resolved` or `mitigated` detection returns to `open` when ingest receives a matching event observed after that time. A `false_positive` returns to `open` only when such an event is also more severe than the one reviewed. Replayed events are ignored, and late events observed before the decision update the counts and severity without reopening it. `investigating` detections and existing case links are left alone. The comparison uses the sensor's clock, so keep sensor hosts synchronized.
 - **Web console:** Integrated under **Inventory -> Cloud & K8s posture -> Runtime EDR (eBPF)** (`/cloud-posture`).
 
-## High-volume partitioned PostgreSQL 17 SIEM
+## High-volume partitioned PostgreSQL SIEM
 
-Panoptes includes a native high-volume SIEM ingestion and correlation pipeline built on PostgreSQL 17 declarative range partitioning without requiring a separate JVM search cluster.
+Panoptes includes a native high-volume SIEM ingestion and correlation pipeline built on PostgreSQL declarative range partitioning without requiring a separate JVM search cluster.
 
 ### Ingestion endpoint and 8 zero-ReDoS parsers
 
@@ -210,7 +210,7 @@ Panoptes includes a native high-volume SIEM ingestion and correlation pipeline b
 
 ### Partitioned storage, retention floor, and rollups
 
-- **Daily UTC partitions (`0089_edr_and_high_volume_siem.sql`):** `siem_events` and `edr_events` are native PostgreSQL 17 `PARTITION BY RANGE (observed_at)` tables with BRIN indexes on `observed_at`, GIN indexes on `tags` and `indicators`, and partial B-tree indexes on high/critical severities and non-null `waf_rule_id`.
+- **Daily UTC partitions (`0089_edr_and_high_volume_siem.sql`):** `siem_events` and `edr_events` are native PostgreSQL `PARTITION BY RANGE (observed_at)` tables with BRIN indexes on `observed_at`, GIN indexes on `tags` and `indicators`, and partial B-tree indexes on high/critical severities and non-null `waf_rule_id`.
 - **Hardened `SECURITY DEFINER` lifecycle helpers:**
   - `public.ensure_telemetry_partitions(start_date, days_ahead)` creates daily `siem_events_YYYYMMDD` / `edr_events_YYYYMMDD` partitions up to 90 days ahead, atomically relocates any early-arriving rows from `*_default`, and sets append-only `SELECT, INSERT` grants for `panoptes_app` (zero privileges for `panoptes_scanner` and `PUBLIC`).
   - `public.drop_expired_telemetry_partitions(cutoff_date)` verifies partition inheritance via `pg_catalog.pg_inherits` (preventing decoy-table drops) and enforces a **mandatory 7-day UTC minimum retention floor** regardless of caller cutoff. The worker maintenance cycle (`apps/worker/src/minimize.ts`) pre-creates 14 days ahead and drops partitions older than 30 days.

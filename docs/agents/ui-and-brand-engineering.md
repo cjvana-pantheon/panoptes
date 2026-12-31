@@ -77,7 +77,7 @@ Run these exact checks whenever changing `apps/site/`, `brand/`, `docs/BRAND_GUI
 
 When capturing updated documentation or release screenshots:
 
-- Spin up a clean disposable PostgreSQL 17 instance seeded exclusively with synthetic fixtures (`Northwind Ledger`, `Acme Cloud`, `demo/api-service`, `demo/web-app`, `demo/desktop-app`, `Security Lead <security@example.com>`, `*.example.com`, RFC 5737 test IPs, masked synthetic keys like `sk-or-v1-...demo`).
+- Spin up a clean disposable PostgreSQL 19 instance seeded exclusively with synthetic fixtures (`Northwind Ledger`, `Acme Cloud`, `demo/api-service`, `demo/web-app`, `demo/desktop-app`, `Security Lead <security@example.com>`, `*.example.com`, RFC 5737 test IPs, masked synthetic keys like `sk-or-v1-...demo`).
 - Capture at `2x` Retina (`1440 px` desktop, `375 px` phone when needed) after all fonts and requests settle -- zero loading spinners, zero console errors, zero clipped tables.
 - Visually inspect every captured PNG before committing, and immediately tear down temporary containers and volumes.
 

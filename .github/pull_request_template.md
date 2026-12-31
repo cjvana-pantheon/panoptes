@@ -26,7 +26,7 @@ PRs that change system behavior without updating affected agent and operator doc
 
 - [ ] Untrusted inputs (repo content, reports, provider feeds, model outputs) remain isolated and redacted; no prompt-injection or SSRF regressions introduced.
 - [ ] Secrets are never read from raw env vars where secret files are required, never logged, never placed in backups, and never committed; leak scan confirms zero internal hostnames, private IDs, or real credentials.
-- [ ] Any database change uses an append-only forward migration in `packages/db/migrations/`, preserves `panoptes_app`/`panoptes_worker`/`panoptes_scanner` least privilege and `search_path = pg_catalog`, and was tested on isolated PostgreSQL 17 (or N/A -- zero migrations).
+- [ ] Any database change uses an append-only forward migration in `packages/db/migrations/`, preserves `panoptes_app`/`panoptes_worker`/`panoptes_scanner` least privilege and `search_path = pg_catalog`, and was tested on isolated PostgreSQL 19 (or N/A -- zero migrations).
 - [ ] Any new third-party dependency or scanner binary complies with MIT/Apache-2.0/BSD/ISC/unmodified-LGPL-2.1 license policy (zero AGPL/GPL), is SHA-256 pinned, and updates `third-party/` and `NOTICE.txt` (or N/A).
 - [ ] All modified docs, rules, and source files are pure ASCII (zero smart quotes, em dashes, or stray non-ASCII characters).
 

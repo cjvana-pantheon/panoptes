@@ -5186,7 +5186,7 @@ export async function runWizard(rawOptions, deps = {}) {
 
     if (interactive) {
       output.write('\n' + fmt.bold('Step 2 of 6: Scanner Suite and Access Mode') + '\n');
-      output.write('  [1] Standard Desk (API + Worker + PostgreSQL 17, zero outbound scanners)\n');
+      output.write('  [1] Standard Desk (API + Worker + PostgreSQL 19, zero outbound scanners)\n');
       output.write(
         '  [2] Full 10-Engine Security Suite (OpenGrep, Gitleaks, Kingfisher, Trivy, Syft, OSV-Scanner, Zizmor, Actionlint, PQC, Cloud/K8s/Host CIS)\n'
       );
@@ -6655,6 +6655,37 @@ export async function runWizard(rawOptions, deps = {}) {
           throw new WizardError(
             'pull_failed',
             `Image pull failed: ${(pullRes.stderr || pullRes.stdout).trim()}`
+          );
+        }
+
+        // An earlier installation's data needs moving before PostgreSQL 19 can start on it.
+        // Loaded here because the Helm generator runs without the rest of the Compose bundle.
+        const { UPGRADE_CHECK, UPGRADE_NEEDED } = await import('./db-upgrade.mjs');
+        const dataRes = exec(
+          runtime.composeBinary,
+          [
+            ...composeArgs,
+            'run',
+            '--rm',
+            '--no-deps',
+            '-T',
+            '--entrypoint',
+            'sh',
+            'db',
+            '-c',
+            UPGRADE_CHECK,
+          ],
+          { cwd: installDir, timeoutMs: 60_000 }
+        );
+        if ((dataRes.stdout ?? '').includes(UPGRADE_NEEDED)) {
+          throw new WizardError(
+            'database_upgrade_required',
+            'This installation still holds PostgreSQL 17 data. Nothing was restarted. In ' +
+              plan.hostDir +
+              ', run node scripts/db-upgrade.mjs, then docker compose up -d --wait.' +
+              (existsSync(join(installDir, 'docker-compose.postgres17.yml'))
+                ? ' To stay on PostgreSQL 17 instead, first copy docker-compose.postgres17.yml over docker-compose.yml.'
+                : '')
           );
         }
 
