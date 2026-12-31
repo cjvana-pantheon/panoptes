@@ -300,6 +300,6 @@ eligible failures after a delay. An abandoned claim can be reclaimed after expir
 
 Other services run independently of the queue, including inbox delivery, case deadlines,
 playbooks, provider reads, rescan requests, scheduled CVE reviews, reporting, address minimization and expiry of manual handoffs.
-Alert sinks keep a failed notice and retry it for up to a day. Jira and Linear are the exception
-when the ticket may already exist. See [alert and ticketing sinks](inbox.md#optional-alert-and-ticketing-sinks-6-supported-destinations).
+Alert sinks keep a failed notice and retry it for up to a day. Jira and Linear are not retried after
+a lost connection, or Linear after an unclear reply, because the ticket may already exist. See [alert and ticketing sinks](inbox.md#optional-alert-and-ticketing-sinks-6-supported-destinations).
 No live response action is executed by this worker.
