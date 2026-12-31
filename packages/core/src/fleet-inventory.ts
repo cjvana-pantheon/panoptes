@@ -482,7 +482,8 @@ export function rolloutWallClockMinutes(profile: RolloutProfileSimInput): number
  */
 export function simulateMaintenanceWindows(
   profiles: readonly RolloutProfileSimInput[],
-  windowMinutesList: readonly number[]
+  windowMinutesList: readonly number[],
+  heldGroupKeys: ReadonlySet<string> = new Set()
 ): MaintenanceWindowSimulationPoint[] {
   const totalServices = profiles.length;
   const criticalProfiles = profiles.filter(
@@ -499,7 +500,7 @@ export function simulateMaintenanceWindows(
 
     for (const profile of profiles) {
       const needed = rolloutWallClockMinutes(profile);
-      if (needed <= windowMinutes) {
+      if (!heldGroupKeys.has(profile.group_key) && needed <= windowMinutes) {
         servicesFit += 1;
         if (profile.trust_level === 'tl1' || profile.trust_level === 'tl2') criticalFit += 1;
         cvesCleared += Math.max(0, profile.open_patchable_cves);

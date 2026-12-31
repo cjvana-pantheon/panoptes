@@ -189,6 +189,9 @@ export const tables = [
   'siem_rollups_hourly',
   'siem_iocs',
   'siem_correlation_rules',
+  'case_evidence_preservations',
+  'case_asset_holds',
+  'case_containment_steps',
 ];
 export const sequences = [
   'audit_log',

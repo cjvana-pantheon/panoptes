@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 359 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 367 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -94,12 +94,20 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Cases
 
-| Operation        | Purpose              | Scope    | Writes | Account only | MCP tool         |
-| ---------------- | -------------------- | -------- | ------ | ------------ | ---------------- |
-| `cases.add_note` | Add a note to a case | `triage` | Yes    | No           | `cases_add_note` |
-| `cases.get`      | Get a case           | `read`   | No     | No           | `cases_get`      |
-| `cases.search`   | Search cases         | `read`   | No     | No           | `cases_search`   |
-| `cases.update`   | Update a case        | `triage` | Yes    | No           | `cases_update`   |
+| Operation                         | Purpose                                                 | Scope    | Writes | Account only | MCP tool                     |
+| --------------------------------- | ------------------------------------------------------- | -------- | ------ | ------------ | ---------------------------- |
+| `cases.add_note`                  | Add a note to a case                                    | `triage` | Yes    | No           | `cases_add_note`             |
+| `cases.asset_hold_place`          | Place a forensic maintenance hold on a cloud resource   | `triage` | Yes    | Yes          | None                         |
+| `cases.asset_hold_release`        | Release a forensic maintenance hold on a cloud resource | `triage` | Yes    | Yes          | None                         |
+| `cases.asset_holds_list`          | List forensic maintenance holds on cloud resources      | `read`   | No     | No           | `cases_asset_holds_list`     |
+| `cases.containment_plan_get`      | Read ordered credential containment plan for a case     | `read`   | No     | No           | `cases_containment_plan_get` |
+| `cases.containment_step_complete` | Complete or skip an ordered containment step            | `triage` | Yes    | Yes          | None                         |
+| `cases.containment_step_upsert`   | Add or update an ordered credential containment step    | `triage` | Yes    | Yes          | None                         |
+| `cases.get`                       | Get a case                                              | `read`   | No     | No           | `cases_get`                  |
+| `cases.preservation_list`         | List forensic evidence preservation deadlines           | `read`   | No     | No           | `cases_preservation_list`    |
+| `cases.preservation_upsert`       | Track or update a forensic evidence preservation item   | `triage` | Yes    | No           | None                         |
+| `cases.search`                    | Search cases                                            | `read`   | No     | No           | `cases_search`               |
+| `cases.update`                    | Update a case                                           | `triage` | Yes    | No           | `cases_update`               |
 
 ## Chains
 

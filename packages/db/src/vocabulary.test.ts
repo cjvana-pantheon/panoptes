@@ -302,6 +302,11 @@ const fields: Record<string, readonly string[]> = {
   'siem_iocs.severity': values.SEVERITIES,
   'siem_iocs.created_by_kind': values.ACTOR_KINDS,
   'siem_correlation_rules.severity': values.SEVERITIES,
+  'case_evidence_preservations.source_kind': values.EVIDENCE_SOURCE_KINDS,
+  'case_evidence_preservations.status': values.EVIDENCE_PRESERVATION_STATUSES,
+  'case_asset_holds.hold_kind': values.ASSET_HOLD_KINDS,
+  'case_containment_steps.phase': values.CONTAINMENT_PHASES,
+  'case_containment_steps.status': values.CONTAINMENT_STEP_STATUSES,
 };
 
 it('keeps the PostgreSQL vocabulary in sync with application records', () =>

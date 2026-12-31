@@ -40,6 +40,7 @@ import { licensePolicyRecords } from './licenses.js';
 import { fleetInventoryRecords } from './fleet-inventory.js';
 import { advisoryRecords } from './advisories.js';
 import { exploitabilityRecords } from './exploitability.js';
+import { forensicsRecords } from './forensics.js';
 import { ticketingSyncRecords } from './ticketing-records.js';
 import { behavioralRecords } from './behavioral-patterns.js';
 import { findingMitigationRecords, remediationFollowupRecords } from './remediation-followups.js';
@@ -1017,6 +1018,7 @@ export const TABLE_RECORDS = {
   siem_rollups_hourly: siemRollupHourlyV2Record,
   siem_iocs: siemRecords.siem_iocs,
   siem_correlation_rules: siemRecords.siem_correlation_rules,
+  ...forensicsRecords,
 } as const;
 
 export type TableName = keyof typeof TABLE_RECORDS;

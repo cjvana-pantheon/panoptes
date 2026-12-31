@@ -19,6 +19,7 @@ import {
   withEmptyTestDb,
   withRuntimeTestDb,
   withScannerTestDb,
+  withTestDb,
   testDatabaseUrl,
 } from './testing.js';
 
@@ -4728,6 +4729,158 @@ describe('database contract', () => {
         )
       )
     ));
+
+  it('upgrades to 0094 atomically, enforces forensic checks and cross-case FK, and keeps least privilege', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0094_forensic_holds_and_preservation.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0094_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0095_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0095_rollback_test.sql');
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        const violates = (code: string) => ({ code });
+
+        const [acct] = await owner<{ id: string }[]>`
+          insert into accounts (email, display_name, role)
+          values ('lead@example.test', 'Lead', 'admin') returning id`;
+        const [caseA] = await owner<{ id: string }[]>`
+          insert into cases (title, severity, status, written_by_kind)
+          values ('Case A', 'high', 'open', 'system') returning id`;
+        const [caseB] = await owner<{ id: string }[]>`
+          insert into cases (title, severity, status, written_by_kind)
+          values ('Case B', 'high', 'open', 'system') returning id`;
+
+        // Requested preservation cannot have retention_expires_at <= created_at, and verified requires verified_by/at.
+        await expect(
+          owner`
+            insert into case_evidence_preservations
+              (case_id, source_kind, source_ref, retention_expires_at, status)
+            values (${caseA!.id}, 'cdn_logs', 'edge-prod', now() - interval '1 hour', 'requested')`
+        ).rejects.toMatchObject(violates('23514'));
+        await expect(
+          owner`
+            insert into case_evidence_preservations
+              (case_id, source_kind, source_ref, retention_expires_at, status)
+            values (${caseA!.id}, 'cdn_logs', 'edge-prod', now() + interval '1 day', 'verified')`
+        ).rejects.toMatchObject(violates('23514'));
+
+        // Asset hold active uniqueness and release consistency.
+        await owner`
+          insert into case_asset_holds (case_id, resource_uid, hold_kind, reason, placed_by)
+          values (${caseA!.id}, 'vm-01', 'no_reboot', 'Preserve memory and disk', ${acct!.id})`;
+        await expect(
+          owner`
+            insert into case_asset_holds (case_id, resource_uid, hold_kind, reason, placed_by)
+            values (${caseA!.id}, 'vm-01', 'no_reboot', 'Duplicate active hold', ${acct!.id})`
+        ).rejects.toMatchObject(violates('23505'));
+        await expect(
+          owner`
+            insert into case_asset_holds
+              (case_id, resource_uid, hold_kind, reason, placed_by, released_at)
+            values (${caseA!.id}, 'vm-02', 'no_delete', 'Missing released_by', ${acct!.id}, now())`
+        ).rejects.toMatchObject(violates('23514'));
+
+        // Containment step same-case FK and self-dependency check.
+        const [stepA] = await owner<{ id: string }[]>`
+          insert into case_containment_steps (case_id, step_order, phase, title)
+          values (${caseA!.id}, 1, 'preserve_evidence', 'Snapshot host') returning id`;
+        await expect(
+          owner`
+            insert into case_containment_steps
+              (case_id, step_order, phase, title, depends_on_step_id)
+            values (${caseB!.id}, 1, 'revoke_root_identity', 'Cross-case dependency', ${stepA!.id})`
+        ).rejects.toMatchObject(violates('23503'));
+        await expect(
+          owner`
+            update case_containment_steps set depends_on_step_id = id where id = ${stepA!.id}`
+        ).rejects.toMatchObject(violates('23514'));
+
+        const privileges = await owner<{ role: string; name: string; held: string }[]>`
+          select r.role, t.name, string_agg(p.name, ',' order by p.name) as held
+          from (values ('panoptes_app'), ('panoptes_scanner')) r(role)
+          cross join (values
+            ('case_evidence_preservations'),
+            ('case_asset_holds'),
+            ('case_containment_steps')
+          ) t(name)
+          cross join (values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) p(name)
+          where has_table_privilege(r.role, 'public.' || t.name, p.name)
+          group by 1, 2 order by 1, 2`;
+        expect([...privileges]).toEqual(
+          (
+            [
+              ['case_asset_holds', 'INSERT,SELECT,UPDATE'],
+              ['case_containment_steps', 'INSERT,SELECT,UPDATE'],
+              ['case_evidence_preservations', 'INSERT,SELECT,UPDATE'],
+            ] as const
+          ).map(([name, held]) => ({ role: 'panoptes_app', name, held }))
+        );
+      });
+    }));
+
+  it('deletes a prerequisite step alone and keeps accounts that forensic records name as the actor', () =>
+    withTestDb(async (owner) => {
+      const account = async (name: string) => {
+        const [row] = await owner<{ id: string }[]>`
+          insert into accounts (email, display_name, role)
+          values (${name + '@example.test'}, ${name}, 'admin') returning id`;
+        return row!.id;
+      };
+      const [incident] = await owner<{ id: string }[]>`
+        insert into cases (title, severity, status, written_by_kind)
+        values ('Northwind Ledger', 'high', 'open', 'system') returning id`;
+      const caseId = incident!.id;
+
+      // Only the link goes. case_id is part of the same foreign key and is not null.
+      const author = await account('author');
+      const [first] = await owner<{ id: string }[]>`
+        insert into case_containment_steps (case_id, step_order, phase, title, created_by)
+        values (${caseId}, 1, 'preserve_evidence', 'Snapshot host', ${author}) returning id`;
+      await owner`
+        insert into case_containment_steps (case_id, step_order, phase, title, depends_on_step_id, created_by)
+        values (${caseId}, 2, 'revoke_root_identity', 'Revoke certificate', ${first!.id}, ${author})`;
+      await owner`delete from case_containment_steps where id = ${first!.id}`;
+      const steps = () => owner`
+        select case_id, step_order, depends_on_step_id, created_by from case_containment_steps`;
+      expect([...(await steps())]).toEqual([
+        { case_id: caseId, step_order: 2, depends_on_step_id: null, created_by: author },
+      ]);
+
+      // Who placed or created a record is optional, so that account can go.
+      await owner`
+        insert into case_asset_holds (case_id, resource_uid, hold_kind, reason, placed_by)
+        values (${caseId}, 'vm-01', 'no_reboot', 'Preserve memory', ${author})`;
+      await owner`delete from accounts where id = ${author}`;
+      expect((await steps())[0]).toMatchObject({ created_by: null });
+
+      // Who verified, released or completed one is required by a CHECK, so that account stays.
+      const verifier = await account('verifier');
+      await owner`
+        insert into case_evidence_preservations
+          (case_id, source_kind, source_ref, retention_expires_at, status, verified_by, verified_at)
+        values (${caseId}, 'cdn_logs', 'edge', now() + interval '1 day', 'verified', ${verifier}, now())`;
+      const releaser = await account('releaser');
+      await owner`
+        update case_asset_holds
+        set released_by = ${releaser}, released_at = now(), release_reason = 'Evidence exported'`;
+      const completer = await account('completer');
+      await owner`
+        update case_containment_steps
+        set status = 'completed', completed_by = ${completer}, completed_at = now()`;
+      for (const id of [verifier, releaser, completer])
+        await expect(owner`delete from accounts where id = ${id}`).rejects.toMatchObject({
+          code: '23503',
+        });
+    }));
 
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
