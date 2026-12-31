@@ -68,7 +68,8 @@ export function isAbandonedCall(error: unknown): boolean {
  * Every refusal and every error is audited too (outcome `denied` for `forbidden` and
  * `unauthenticated`, else `error`), from outside the handler's transaction, so its rollback does not
  * take the audit row with it. If an audit row cannot be written, the call fails with `internal`. A
- * successful read is not audited. Audit args are `{ input }` with secrets redacted and sizes
+ * successful read is not audited. Audit args are `{ input }`, or what the capability's `auditInput`
+ * keeps of it, with secrets redacted and sizes
  * bounded (a short summary when they would pass 64,000 characters), plus `name` for an unknown
  * capability. A thrown
  * error that is not an PanoptesError becomes `internal`, without its message; that includes one thrown
@@ -87,8 +88,8 @@ export async function invokeWith(
   rawInput: unknown
 ): Promise<unknown> {
   const events = new CallEvents(ctx);
-  const input = redactedInput(rawInput);
   const capability = registry.find((candidate) => candidate.name === name);
+  const input = redactedInput(rawInput, capability?.auditInput);
   if (capability === undefined) {
     // The raw name is caller-supplied text; it goes inside args, where audit.search hands it back
     // as untrusted text, and never into the capability column with its format CHECK. It is bounded
@@ -186,9 +187,9 @@ export async function invokeWith(
 const UNKNOWN: InvokedCapability = { name: UNKNOWN_CAPABILITY, write: null, scope: null };
 
 /** The input as audit args hold it, or a marker when reading it throws (a throwing getter). */
-function redactedInput(rawInput: unknown): JsonValue {
+function redactedInput(rawInput: unknown, keep = (raw: unknown) => raw): JsonValue {
   try {
-    return redact(rawInput);
+    return redact(keep(rawInput));
   } catch {
     return '[unreadable input]';
   }

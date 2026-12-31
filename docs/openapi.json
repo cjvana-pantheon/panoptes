@@ -124,6 +124,10 @@
       "description": "Edr capability operations (6 REST operations, 3 exposed over MCP)."
     },
     {
+      "name": "endpointcreds",
+      "description": "Endpointcreds capability operations (6 REST operations, 3 exposed over MCP)."
+    },
+    {
       "name": "events",
       "description": "Events capability operations (4 REST operations, 4 exposed over MCP)."
     },
@@ -24215,6 +24219,1068 @@
           "mcp": true,
           "mcp_name": "edr_sensors_list",
           "name": "edr.sensors_list",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/endpointcreds.case_close": {
+      "post": {
+        "description": "Records an administrator manual close (for example when a device was wiped or returned) with a mandatory reason. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "endpointcreds.case_close",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "close_reason": { "maxLength": 1000, "minLength": 3, "type": "string" },
+                  "id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": ["id", "close_reason"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "close_reason": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "closed_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "closed_by": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "created_at": { "format": "date-time", "type": "string" },
+                        "credential_class": {
+                          "enum": [
+                            "ssh_private_key",
+                            "cloud_sa_key",
+                            "aws_credentials",
+                            "kubeconfig",
+                            "docker_auth",
+                            "dotenv",
+                            "git_credentials",
+                            "netrc",
+                            "npmrc",
+                            "db_password_file",
+                            "cloud_user_creds",
+                            "cli_token"
+                          ],
+                          "type": "string"
+                        },
+                        "due_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "exact_path_hash": { "type": "string" },
+                        "first_seen_at": { "format": "date-time", "type": "string" },
+                        "id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "last_event_at": { "format": "date-time", "type": "string" },
+                        "last_write_at": { "format": "date-time", "type": "string" },
+                        "machine_key": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "normalized_path": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "os_family": {
+                          "enum": ["macos", "linux", "windows", "unknown"],
+                          "type": "string"
+                        },
+                        "owner_handle": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "path_hash": { "type": "string" },
+                        "policy_mode": {
+                          "enum": ["disabled", "report_only", "enforce_notify"],
+                          "type": "string"
+                        },
+                        "process_name": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "status": {
+                          "enum": ["open", "closed_deleted", "closed_manual"],
+                          "type": "string"
+                        },
+                        "updated_at": { "format": "date-time", "type": "string" }
+                      },
+                      "required": [
+                        "id",
+                        "machine_key",
+                        "owner_handle",
+                        "os_family",
+                        "credential_class",
+                        "normalized_path",
+                        "path_hash",
+                        "exact_path_hash",
+                        "process_name",
+                        "status",
+                        "policy_mode",
+                        "first_seen_at",
+                        "last_write_at",
+                        "last_event_at",
+                        "due_at",
+                        "closed_at",
+                        "closed_by",
+                        "close_reason",
+                        "created_at",
+                        "updated_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Manually close an endpoint credential-file case",
+        "tags": ["endpointcreds"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "endpointcreds.case_close",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
+          "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/endpointcreds.cases_list": {
+      "post": {
+        "description": "Lists endpoint credential-file remediation cases filtered by status, credential class, owner handle, machine key, or overdue state, open cases first and then by earliest due date. overdue_count covers every case the filters match, not only the returned page.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"endpointcreds_cases_list\".",
+        "operationId": "endpointcreds.cases_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential_class": {
+                    "enum": [
+                      "ssh_private_key",
+                      "cloud_sa_key",
+                      "aws_credentials",
+                      "kubeconfig",
+                      "docker_auth",
+                      "dotenv",
+                      "git_credentials",
+                      "netrc",
+                      "npmrc",
+                      "db_password_file",
+                      "cloud_user_creds",
+                      "cli_token"
+                    ],
+                    "type": "string"
+                  },
+                  "limit": { "default": 50, "maximum": 200, "minimum": 1, "type": "integer" },
+                  "machine_key": { "maxLength": 160, "minLength": 1, "type": "string" },
+                  "overdue_only": { "default": false, "type": "boolean" },
+                  "owner_handle": { "maxLength": 160, "minLength": 1, "type": "string" },
+                  "status": {
+                    "enum": ["open", "closed_deleted", "closed_manual"],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "as_of": { "format": "date-time", "type": "string" },
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "close_reason": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "closed_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "closed_by": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "created_at": { "format": "date-time", "type": "string" },
+                              "credential_class": {
+                                "enum": [
+                                  "ssh_private_key",
+                                  "cloud_sa_key",
+                                  "aws_credentials",
+                                  "kubeconfig",
+                                  "docker_auth",
+                                  "dotenv",
+                                  "git_credentials",
+                                  "netrc",
+                                  "npmrc",
+                                  "db_password_file",
+                                  "cloud_user_creds",
+                                  "cli_token"
+                                ],
+                                "type": "string"
+                              },
+                              "due_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "exact_path_hash": { "type": "string" },
+                              "first_seen_at": { "format": "date-time", "type": "string" },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "last_event_at": { "format": "date-time", "type": "string" },
+                              "last_write_at": { "format": "date-time", "type": "string" },
+                              "machine_key": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "normalized_path": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "os_family": {
+                                "enum": ["macos", "linux", "windows", "unknown"],
+                                "type": "string"
+                              },
+                              "overdue": { "type": "boolean" },
+                              "owner_handle": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "path_hash": { "type": "string" },
+                              "policy_mode": {
+                                "enum": ["disabled", "report_only", "enforce_notify"],
+                                "type": "string"
+                              },
+                              "process_name": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "status": {
+                                "enum": ["open", "closed_deleted", "closed_manual"],
+                                "type": "string"
+                              },
+                              "updated_at": { "format": "date-time", "type": "string" }
+                            },
+                            "required": [
+                              "id",
+                              "machine_key",
+                              "owner_handle",
+                              "os_family",
+                              "credential_class",
+                              "normalized_path",
+                              "path_hash",
+                              "exact_path_hash",
+                              "process_name",
+                              "status",
+                              "policy_mode",
+                              "first_seen_at",
+                              "last_write_at",
+                              "last_event_at",
+                              "due_at",
+                              "closed_at",
+                              "closed_by",
+                              "close_reason",
+                              "created_at",
+                              "updated_at",
+                              "overdue"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "overdue_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": ["as_of", "overdue_count", "items"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "List endpoint plaintext credential-file cases",
+        "tags": ["endpointcreds"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "endpointcreds_cases_list",
+          "name": "endpointcreds.cases_list",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/endpointcreds.events_ingest": {
+      "post": {
+        "description": "Idempotently ingests metadata-only endpoint file creation, modification, and deletion events (from EDR, MDM, or osquery collectors). Opens or refreshes per-host remediation cases on writes and automatically closes open cases when a matching deletion arrives. A disabled class skips writes only, so a deletion still closes its open case. A deletion without a class takes the one of its open case. unclassified_skipped counts events left without a class and paths that are blank once cleaned. Never accepts file contents or raw secrets; never exposed over MCP.\n\nScope: run. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
+        "operationId": "endpointcreds.events_ingest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "events": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "credential_class": {
+                          "enum": [
+                            "ssh_private_key",
+                            "cloud_sa_key",
+                            "aws_credentials",
+                            "kubeconfig",
+                            "docker_auth",
+                            "dotenv",
+                            "git_credentials",
+                            "netrc",
+                            "npmrc",
+                            "db_password_file",
+                            "cloud_user_creds",
+                            "cli_token"
+                          ],
+                          "type": "string"
+                        },
+                        "event_id": { "maxLength": 160, "minLength": 1, "type": "string" },
+                        "event_kind": {
+                          "enum": ["created", "modified", "deleted"],
+                          "type": "string"
+                        },
+                        "machine_key": { "maxLength": 160, "minLength": 1, "type": "string" },
+                        "observed_at": {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                          "type": "string"
+                        },
+                        "os_family": {
+                          "default": "unknown",
+                          "enum": ["macos", "linux", "windows", "unknown"],
+                          "type": "string"
+                        },
+                        "owner_handle": {
+                          "anyOf": [
+                            { "maxLength": 160, "minLength": 1, "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "path": { "maxLength": 4096, "type": "string" },
+                        "process_name": {
+                          "anyOf": [
+                            { "maxLength": 160, "minLength": 1, "type": "string" },
+                            { "type": "null" }
+                          ]
+                        }
+                      },
+                      "required": ["event_id", "event_kind", "machine_key", "path", "observed_at"],
+                      "type": "object"
+                    },
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "source": { "pattern": "^[a-z0-9][a-z0-9._:-]{1,79}$", "type": "string" }
+                },
+                "required": ["source", "events"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cases_closed_deleted": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "cases_opened": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "disabled_skipped": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "duplicates_skipped": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ingested_at": { "format": "date-time", "type": "string" },
+                        "inserted": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "unclassified_skipped": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "inserted",
+                        "duplicates_skipped",
+                        "unclassified_skipped",
+                        "disabled_skipped",
+                        "cases_opened",
+                        "cases_closed_deleted",
+                        "ingested_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Ingest endpoint plaintext credential-file events",
+        "tags": ["endpointcreds"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "endpointcreds.events_ingest",
+          "roles": ["admin", "member"],
+          "scope": "run",
+          "service_token_allowed": true,
+          "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/endpointcreds.policy_list": {
+      "post": {
+        "description": "Returns the effective policy for each endpoint credential-file class (such as SSH private keys, downloaded cloud service-account keys, ~/.aws/credentials, kubeconfig, and .env files), merging saved administrator overrides with built-in defaults.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"endpointcreds_policy_list\".",
+        "operationId": "endpointcreds.policy_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "additionalProperties": false, "properties": {}, "type": "object" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "as_of": { "format": "date-time", "type": "string" },
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "credential_class": {
+                                "enum": [
+                                  "ssh_private_key",
+                                  "cloud_sa_key",
+                                  "aws_credentials",
+                                  "kubeconfig",
+                                  "docker_auth",
+                                  "dotenv",
+                                  "git_credentials",
+                                  "netrc",
+                                  "npmrc",
+                                  "db_password_file",
+                                  "cloud_user_creds",
+                                  "cli_token"
+                                ],
+                                "type": "string"
+                              },
+                              "due_days": { "maximum": 180, "minimum": 1, "type": "integer" },
+                              "guide_url": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "mode": {
+                                "enum": ["disabled", "report_only", "enforce_notify"],
+                                "type": "string"
+                              },
+                              "overridden": { "type": "boolean" },
+                              "remediation_summary": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "reminder_days": { "maximum": 90, "minimum": 0, "type": "integer" },
+                              "updated_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "credential_class",
+                              "mode",
+                              "due_days",
+                              "reminder_days",
+                              "remediation_summary",
+                              "guide_url",
+                              "overridden",
+                              "updated_at"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": ["as_of", "items"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "List endpoint plaintext credential-file policies",
+        "tags": ["endpointcreds"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "endpointcreds_policy_list",
+          "name": "endpointcreds.policy_list",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/endpointcreds.policy_upsert": {
+      "post": {
+        "description": "Sets report_only, enforce_notify, or disabled mode, due-date days, reminder lead days, remediation summary, and optional HTTPS guide URL for one endpoint credential class. enforce_notify only sets due dates: no notification is sent and reminder_days is stored but not acted on. An open case takes a changed mode at its next created or modified event. A disabled class skips those events, so its open cases keep their mode and due date. Omitted optional fields inherit the saved override or built-in class default; pass guide_url: null to clear a saved link. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "endpointcreds.policy_upsert",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential_class": {
+                    "enum": [
+                      "ssh_private_key",
+                      "cloud_sa_key",
+                      "aws_credentials",
+                      "kubeconfig",
+                      "docker_auth",
+                      "dotenv",
+                      "git_credentials",
+                      "netrc",
+                      "npmrc",
+                      "db_password_file",
+                      "cloud_user_creds",
+                      "cli_token"
+                    ],
+                    "type": "string"
+                  },
+                  "due_days": { "maximum": 180, "minimum": 1, "type": "integer" },
+                  "guide_url": {
+                    "anyOf": [
+                      { "maxLength": 400, "minLength": 12, "type": "string" },
+                      { "type": "null" }
+                    ]
+                  },
+                  "mode": {
+                    "enum": ["disabled", "report_only", "enforce_notify"],
+                    "type": "string"
+                  },
+                  "remediation_summary": { "maxLength": 500, "minLength": 3, "type": "string" },
+                  "reminder_days": { "maximum": 90, "minimum": 0, "type": "integer" }
+                },
+                "required": ["credential_class", "mode"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "credential_class": {
+                          "enum": [
+                            "ssh_private_key",
+                            "cloud_sa_key",
+                            "aws_credentials",
+                            "kubeconfig",
+                            "docker_auth",
+                            "dotenv",
+                            "git_credentials",
+                            "netrc",
+                            "npmrc",
+                            "db_password_file",
+                            "cloud_user_creds",
+                            "cli_token"
+                          ],
+                          "type": "string"
+                        },
+                        "due_days": { "maximum": 180, "minimum": 1, "type": "integer" },
+                        "guide_url": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "mode": {
+                          "enum": ["disabled", "report_only", "enforce_notify"],
+                          "type": "string"
+                        },
+                        "remediation_summary": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "reminder_days": { "maximum": 90, "minimum": 0, "type": "integer" },
+                        "updated_at": { "format": "date-time", "type": "string" },
+                        "updated_by": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "credential_class",
+                        "mode",
+                        "due_days",
+                        "reminder_days",
+                        "remediation_summary",
+                        "guide_url",
+                        "updated_by",
+                        "updated_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Configure an endpoint credential-file hygiene policy",
+        "tags": ["endpointcreds"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "endpointcreds.policy_upsert",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
+          "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/endpointcreds.weekly_summary": {
+      "post": {
+        "description": "Computes an upper-inclusive 7-day (window_start, now] vs prior-7-day (prior_window_start, window_start] rollup of distinct machines and credential files written across all endpoint credential classes alongside open and overdue case counts.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"endpointcreds_weekly_summary\".",
+        "operationId": "endpointcreds.weekly_summary",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "additionalProperties": false, "properties": {}, "type": "object" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "as_of": { "format": "date-time", "type": "string" },
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "credential_class": {
+                                "enum": [
+                                  "ssh_private_key",
+                                  "cloud_sa_key",
+                                  "aws_credentials",
+                                  "kubeconfig",
+                                  "docker_auth",
+                                  "dotenv",
+                                  "git_credentials",
+                                  "netrc",
+                                  "npmrc",
+                                  "db_password_file",
+                                  "cloud_user_creds",
+                                  "cli_token"
+                                ],
+                                "type": "string"
+                              },
+                              "files_7d": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "files_delta": {
+                                "maximum": 9007199254740991,
+                                "minimum": -9007199254740991,
+                                "type": "integer"
+                              },
+                              "files_prev_7d": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "machines_7d": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "machines_delta": {
+                                "maximum": 9007199254740991,
+                                "minimum": -9007199254740991,
+                                "type": "integer"
+                              },
+                              "machines_prev_7d": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "mode": {
+                                "enum": ["disabled", "report_only", "enforce_notify"],
+                                "type": "string"
+                              },
+                              "open_cases": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "overdue_cases": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "credential_class",
+                              "mode",
+                              "machines_7d",
+                              "files_7d",
+                              "machines_prev_7d",
+                              "files_prev_7d",
+                              "machines_delta",
+                              "files_delta",
+                              "open_cases",
+                              "overdue_cases"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "prior_window_start": { "format": "date-time", "type": "string" },
+                        "window_start": { "format": "date-time", "type": "string" }
+                      },
+                      "required": ["as_of", "window_start", "prior_window_start", "items"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Summarize weekly endpoint credential-file hygiene trends",
+        "tags": ["endpointcreds"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "endpointcreds_weekly_summary",
+          "name": "endpointcreds.weekly_summary",
           "roles": ["admin", "member"],
           "scope": "read",
           "service_token_allowed": true,
@@ -88447,7 +89513,7 @@
           "methods": ["initialize", "tools/list", "tools/call"],
           "protocol_version": "2025-11-25",
           "stateless": true,
-          "tool_count": 224,
+          "tool_count": 227,
           "transport": "streamable-http"
         }
       }

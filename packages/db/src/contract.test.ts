@@ -4827,6 +4827,100 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0095 atomically, enforces endpoint credential checks, and keeps events append-only', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0095_endpoint_credential_hygiene.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0095_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0096_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0096_rollback_test.sql');
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        const violates = (code: string) => ({ code });
+
+        // Reject reminder_days > due_days and non-HTTPS or whitespace guide_url.
+        await expect(
+          owner`
+            insert into endpoint_credential_policies
+              (credential_class, mode, due_days, reminder_days, remediation_summary)
+            values ('cloud_sa_key', 'enforce_notify', 5, 10, 'Revoke key')`
+        ).rejects.toMatchObject(violates('23514'));
+        await expect(
+          owner`
+            insert into endpoint_credential_policies
+              (credential_class, mode, due_days, reminder_days, remediation_summary, guide_url)
+            values ('cloud_sa_key', 'enforce_notify', 7, 2, 'Revoke key', 'https://docs.example.com/\nbad')`
+        ).rejects.toMatchObject(violates('23514'));
+
+        // Reject duplicate open case on same (machine_key, path_hash) and closed_manual without actor/reason.
+        const hash = 'a'.repeat(64);
+        await owner`
+          insert into endpoint_credential_cases
+            (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
+             first_seen_at, last_write_at, last_event_at)
+          values ('laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, 'open',
+                  'enforce_notify', now(), now(), now())`;
+        await expect(
+          owner`
+            insert into endpoint_credential_cases
+              (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
+               first_seen_at, last_write_at, last_event_at)
+            values ('laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, 'open',
+                    'enforce_notify', now(), now(), now())`
+        ).rejects.toMatchObject(violates('23505'));
+        await expect(
+          owner`
+            insert into endpoint_credential_cases
+              (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
+               first_seen_at, last_write_at, last_event_at, closed_at)
+            values ('laptop-02', 'ssh_private_key', '~/.ssh/id_rsa', ${hash}, ${hash}, 'closed_manual',
+                    'enforce_notify', now(), now(), now(), now())`
+        ).rejects.toMatchObject(violates('23514'));
+
+        // Reject duplicate (source, event_id) on append-only events table.
+        await owner`
+          insert into endpoint_credential_events
+            (source, event_id, event_kind, machine_key, credential_class, normalized_path, path_hash, exact_path_hash, observed_at)
+          values ('edr:acme', 'evt-1', 'created', 'laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, now())`;
+        await expect(
+          owner`
+            insert into endpoint_credential_events
+              (source, event_id, event_kind, machine_key, credential_class, normalized_path, path_hash, exact_path_hash, observed_at)
+            values ('edr:acme', 'evt-1', 'created', 'laptop-02', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, now())`
+        ).rejects.toMatchObject(violates('23505'));
+
+        // Least privilege: endpoint_credential_events has INSERT,SELECT only (no UPDATE/DELETE/TRUNCATE); scanner has zero grants.
+        const privileges = await owner<{ role: string; name: string; held: string }[]>`
+          select r.role, t.name, string_agg(p.name, ',' order by p.name) as held
+          from (values ('panoptes_app'), ('panoptes_scanner')) r(role)
+          cross join (values
+            ('endpoint_credential_policies'),
+            ('endpoint_credential_cases'),
+            ('endpoint_credential_events')
+          ) t(name)
+          cross join (values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) p(name)
+          where has_table_privilege(r.role, 'public.' || t.name, p.name)
+          group by 1, 2 order by 1, 2`;
+        expect([...privileges]).toEqual(
+          (
+            [
+              ['endpoint_credential_cases', 'INSERT,SELECT,UPDATE'],
+              ['endpoint_credential_events', 'INSERT,SELECT'],
+              ['endpoint_credential_policies', 'INSERT,SELECT,UPDATE'],
+            ] as const
+          ).map(([name, held]) => ({ role: 'panoptes_app', name, held }))
+        );
+      });
+    }));
+
   it('deletes a prerequisite step alone and keeps accounts that forensic records name as the actor', () =>
     withTestDb(async (owner) => {
       const account = async (name: string) => {
@@ -4880,6 +4974,22 @@ describe('database contract', () => {
         await expect(owner`delete from accounts where id = ${id}`).rejects.toMatchObject({
           code: '23503',
         });
+    }));
+
+  it('keeps an account that a manually closed endpoint credential case names', () =>
+    withTestDb(async (owner) => {
+      const [closer] = await owner<{ id: string }[]>`
+        insert into accounts (email, display_name, role)
+        values ('closer@example.test', 'Closer', 'admin') returning id`;
+      await owner`
+        insert into endpoint_credential_cases
+          (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
+           first_seen_at, last_write_at, last_event_at, closed_at, closed_by, close_reason)
+        values ('laptop-01', 'netrc', '~/.netrc', ${'a'.repeat(64)}, ${'a'.repeat(64)}, 'closed_manual',
+                'report_only', now(), now(), now(), now(), ${closer!.id}, 'Laptop wiped')`;
+      await expect(owner`delete from accounts where id = ${closer!.id}`).rejects.toMatchObject({
+        code: '23503',
+      });
     }));
 
   it('removes a failed isolated database and preserves the original callback error', async () => {

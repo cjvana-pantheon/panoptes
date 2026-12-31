@@ -192,6 +192,9 @@ export const tables = [
   'case_evidence_preservations',
   'case_asset_holds',
   'case_containment_steps',
+  'endpoint_credential_policies',
+  'endpoint_credential_cases',
+  'endpoint_credential_events',
 ];
 export const sequences = [
   'audit_log',
