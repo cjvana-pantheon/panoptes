@@ -106,10 +106,56 @@ The [local reader](provider-sync.md#storage-and-recovery) has separate limits. T
     busy tenants can therefore still miss some late entries. Entries that arrive on time are not
     affected.
   - An entry whose `user_name` or `user_agent` is not text is stored without that value.
+- CloudTrail has 20 seconds and up to 20 requests, and starts at most two a second, the most AWS
+  allows for an account and Region. The other AWS reads share eight seconds and twelve requests.
+  - The worker asks for write events only. When there are more than it can page through, it reads a
+    shorter window from the checkpoint, down to one minute.
+  - If one minute holds more than the requests or the time can read, the worker keeps the newest
+    events it read, moves on and stores a high severity **log_gap** event with the start and end of the part it did
+    not read. The worker does not read that part again, and no built-in rule raises an alert for the
+    event. A flood of calls can hide others in the same minute, so look that part up in CloudTrail.
+  - The checkpoint stays at least seven minutes behind, because events reach CloudTrail late.
+  - If CloudTrail does not answer or limits requests, the checkpoint stays, the events that were
+    read are kept and the other checks still run. The feed shows **Needs attention** with the rate
+    limit message for every such failure. A **log_unread** event gives the reason when it was not a
+    rate limit. A key without permission for CloudTrail stops the whole read.
+  - While CloudTrail fails and the checkpoint does not move, the feed does not count as updated, so
+    the [stale feed notice](inbox.md) is sent after 30 minutes. A log that needs more than about nine
+    seconds for one page is treated the same way.
+  - A call AWS refused is stored as denied, and one that failed as a failure, with the caller's IP
+    address. If the CloudTrail record cannot be read, the event is stored as a failure and marked
+    `record_unreadable`.
+  - AWS hides the user name of a failed console sign-in when no such user exists. The worker stores
+    that sign-in as anonymous with its IP address, so attempts on unknown names are not counted for
+    any account.
+  - Each feed reads one Region. AWS can record console sign-ins in other Regions, depending on the
+    user type and the sign-in address, so add a target for each Region you use.
+- Entra directory audits and sign-ins have 25 seconds and up to five requests each, at most five in
+  ten seconds. The audits can use the first half of that time and the sign-ins the rest. Shorter
+  windows, **log_gap** and **log_unread** events, the seven minutes and the stale feed notice work as
+  they do for CloudTrail, but a log is treated as down when a page takes more than about six seconds.
+  - Both logs share one checkpoint, which stays at the log that was read less far. If one fails, the
+    rows of the other are kept and the network checks still run. The feed shows **Needs attention**.
+  - A sign-in log that keeps failing holds the audits back too, once the checkpoint is six hours old.
+  - If the tenant has no licence or permission for the sign-in log, the audits still move the
+    checkpoint. The check **Entra ID sign-in log can be read** shows as skipped.
+- AWS security groups and Azure network security groups fail their check when any inbound rule lets
+  every address reach SSH, RDP, PostgreSQL, MySQL, Redis, MongoDB, Elasticsearch or SQL Server. A
+  port range or a rule for all traffic counts.
+  - AWS prefix lists are not read. A group that opens one of these ports to a prefix list shows a
+    warning, not a pass, and its exposure is unknown. A rule that names another security group does
+    not count as open.
+  - An Azure deny rule with a higher priority is not weighed, so the result means that a rule allows
+    the traffic, not that it gets through.
+  - If the worker cannot read every group, or may not list them, the account shows **Collected in
+    part**.
+- An S3 bucket with no public access block of its own fails its check. The account's own block can
+  still protect the bucket and is not read, so its exposure shows as unknown.
 - While the checkpoint is more than ten minutes behind, a successful feed is eligible again
   in one minute, unless the provider refused a request. Compare the checkpoint with the current
   time across polls. If the gap stays level or grows, check the feed volume, retention and provider
-  limits. A full one-minute window leaves the checkpoint in place and records a capacity error.
+  limits. A full one-minute window leaves the checkpoint in place and records a capacity error,
+  except for CloudTrail and Entra, which move on and store a **log_gap** event.
 - A GitHub status is the provider's report about a request. Netlify supplies a snapshot of the
   current published deployment. A rollback can restore an earlier commit. The observed owner
   of the deployment may differ from the person selecting the rollback. Changes between snapshots

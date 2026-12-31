@@ -65,6 +65,11 @@ export interface ProviderCollectionResult {
   readonly cloudSnapshot?: CloudAccountSnapshot;
   /** How long a provider that refused part of the read asked to be left alone. The rest is kept. */
   readonly retryAfterMs?: number;
+  /**
+   * New rows of a log could not be read. The feed only counts as updated if `through` still moved.
+   * Not for a checkpoint that waits for late rows when all new ones were read, as in Auth0.
+   */
+  readonly logUnread?: boolean;
 }
 
 export interface ProviderHealthResult {
