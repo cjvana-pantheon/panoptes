@@ -766,7 +766,8 @@ export const inventoryMaintenanceWindowSimulate = defineCapability({
     'whole or not at all, a group that needs no window always fits unless held, and dependencies ' +
     'are not modeled. Active forensic asset holds surface in held_resources_count, ' +
     'held_resource_uids, and held_groups, and held groups are withheld from fitting in scenarios ' +
-    'and included in unpatched_groups. A percentage is null when there is nothing to measure.',
+    'and included in unpatched_groups. owner_team never hides a hold on a group it selects. A ' +
+    'percentage is null when there is nothing to measure.',
   scope: 'read',
   write: false,
   repeatableRead: true,
@@ -819,7 +820,11 @@ export const inventoryMaintenanceWindowSimulate = defineCapability({
       left join cloud_resource_metadata m on m.cloud_resource_id = cr.id
       where h.released_at is null
         and (h.expires_at is null or h.expires_at > ${now})
-        and (${input.owner_team ?? null}::text is null or m.owner_team = ${input.owner_team ?? null})
+        and (
+          ${input.owner_team ?? null}::text is null
+          or m.owner_team = ${input.owner_team ?? null}
+          or coalesce(h.resource_group, m.resource_group) = any(${profiles.map((p) => p.group_key)}::text[])
+        )
       order by h.resource_uid asc`;
     const heldUids = [...new Set(heldRows.map((r) => r.resource_uid))];
     const heldGroups = [
