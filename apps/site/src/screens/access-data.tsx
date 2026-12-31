@@ -26,7 +26,7 @@ import {
 } from '../ui.js';
 import { outside, useAction } from './workflow-ui.js';
 import { isValidIdentifier } from './form-validation.js';
-import { KpiStrip, StatusPill } from './parity-ui.js';
+import { KpiStrip, StatusPill, kpi } from './parity-ui.js';
 import './parity.css';
 
 const PRINCIPAL_KINDS = [
@@ -246,6 +246,7 @@ export function AccessDataScreen(): ReactNode {
     });
   }
 
+  const overlyPermissive = summary.data?.overly_permissive_count ?? 0;
   const dspmCounts = dspm.data?.counts ?? [];
   const totalClassified = dspmCounts.reduce((sum, c) => sum + c.total, 0);
   const publicSensitive = dspmCounts
@@ -279,20 +280,28 @@ export function AccessDataScreen(): ReactNode {
       <KpiStrip
         label="Access and data posture summary"
         items={[
-          { term: 'CIEM entries', value: summary.data?.total_entries ?? 0 },
+          { term: 'CIEM entries', ...kpi(summary.data !== null, summary.data?.total_entries) },
           {
             term: 'Overly permissive',
-            value: summary.data?.overly_permissive_count ?? 0,
-            tone: (summary.data?.overly_permissive_count ?? 0) > 0 ? 'stop' : 'go',
+            ...kpi(summary.data !== null, overlyPermissive, overlyPermissive > 0 ? 'stop' : 'go'),
           },
-          { term: 'Classified resources', value: totalClassified },
+          { term: 'Classified resources', ...kpi(dspm.data !== null, totalClassified) },
           {
             term: 'Public sensitive',
-            value: publicSensitive,
-            tone: publicSensitive > 0 ? 'stop' : 'go',
+            ...kpi(dspm.data !== null, publicSensitive, publicSensitive > 0 ? 'stop' : 'go'),
           },
         ]}
       />
+
+      {summary.error ? (
+        <ErrorNotice
+          code={summary.error}
+          surface="page"
+          capability="ciem.summary"
+          analytics={analytics}
+          internalMessage="CIEM totals could not be loaded. Select Refresh to try again."
+        />
+      ) : null}
 
       <div className="parity-segments" role="group" aria-label="Access and data views">
         <button type="button" aria-pressed={view === 'ciem'} onClick={() => setView('ciem')}>

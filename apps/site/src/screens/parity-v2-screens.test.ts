@@ -857,7 +857,8 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
 
     const repoHtml = makeAppWrapper('admin', 'Inventory', createElement(RepositoriesScreen));
     expect(repoHtml).toContain('Scanner engines (14)');
-    expect(repoHtml).toContain('0 / 14');
+    // This render has no engine data yet, so the summary must not count zero enabled engines.
+    expect(repoHtml).toContain('<dt>Scanner engines</dt><dd data-tone="neutral">-</dd>');
     expect(repoHtml).toContain('SBOM &amp; CBOM');
 
     // Degraded code.scan jobs MUST render Degraded coverage (never green Done/Complete) with
@@ -1496,7 +1497,7 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
   it('renders upgraded Attack paths and AI posture screens cleanly', () => {
     const apHtml = makeAppWrapper('admin', 'Inventory', createElement(AttackPathsScreen));
     expect(apHtml).toContain('<h1>Attack paths</h1>');
-    expect(apHtml).toContain('Crown-jewel paths');
+    expect(apHtml).toContain('Findings reaching crown jewels');
     expect(apHtml).toContain('MITRE &amp; CTEM hub');
 
     const aiHtml = makeAppWrapper('admin', 'Posture', createElement(AiPostureScreen));

@@ -28,7 +28,9 @@ import { isRepoName, isValidBranchName } from './form-validation.js';
 import {
   KpiStrip,
   StatusPill,
+  type Tone,
   downloadTextFile,
+  kpi,
   loadAllRepos,
   onSelectableRowKeyDown,
 } from './parity-ui.js';
@@ -101,6 +103,39 @@ const supplyItemSchema = z.object({
   latest: outside.nullable(),
   risk_read: z.boolean(),
 });
+
+// Why the scanner could not read a package version from its registry, in words.
+const SUPPLY_NOT_RUN: Record<string, string> = {
+  unreachable: 'Registry unreachable',
+  http_error: 'Registry returned an error',
+  too_large: 'Registry answer too large',
+  malformed: 'Registry answer not readable',
+  // Removed from the registry, or private and never in the public one.
+  not_found: 'Not found in the registry',
+  rate_limited: 'Rate limited',
+};
+
+/**
+ * The badges for one registry row. A failed read keeps whatever facts an earlier read stored, so
+ * it shows as Not run beside them. Only a completed read with no flags is Clean.
+ */
+export function supplyFlags(
+  item: Pick<
+    z.output<typeof supplyItemSchema>,
+    'outcome' | 'not_run_class' | 'yanked' | 'removed' | 'deprecated' | 'install_script'
+  >
+): { flags: { text: string; tone: Tone }[]; reason: string | null } {
+  const unread = item.outcome !== 'ok';
+  const cls = unread ? item.not_run_class : null;
+  const flags: { text: string; tone: Tone }[] = [];
+  if (unread) flags.push({ text: 'Not run', tone: cls ? 'warn' : 'neutral' });
+  if (item.yanked) flags.push({ text: 'Yanked', tone: 'stop' });
+  if (item.removed) flags.push({ text: label(item.removed), tone: 'stop' });
+  if (item.deprecated) flags.push({ text: 'Deprecated', tone: 'warn' });
+  if (item.install_script) flags.push({ text: 'Install script', tone: 'warn' });
+  if (flags.length === 0) flags.push({ text: 'Clean', tone: 'go' });
+  return { flags, reason: cls ? (SUPPLY_NOT_RUN[cls] ?? label(cls)) : null };
+}
 
 const sbomResultSchema = z.object({
   repo: z.string(),
@@ -262,19 +297,25 @@ export function AdvisoriesScreen(): ReactNode {
           <KpiStrip
             label="Advisory summary"
             items={[
-              { term: 'Advisories shown', value: intelItems.length },
+              { term: 'Advisories shown', ...kpi(intel.data !== null, intelItems.length) },
               {
                 term: 'CISA KEV',
-                value: intelItems.filter((a) => a.kev || a.exploited).length,
-                tone: intelItems.some((a) => a.kev || a.exploited) ? 'stop' : 'neutral',
+                ...kpi(
+                  intel.data !== null,
+                  intelItems.filter((a) => a.kev || a.exploited).length,
+                  intelItems.some((a) => a.kev || a.exploited) ? 'stop' : 'neutral'
+                ),
               },
               {
                 term: 'Open matches',
-                value: intelItems.reduce((sum, a) => sum + a.matches.open, 0),
+                ...kpi(
+                  intel.data !== null,
+                  intelItems.reduce((sum, a) => sum + a.matches.open, 0)
+                ),
               },
               {
                 term: 'Exploit available',
-                value: intelItems.filter((a) => a.exploit_available).length,
+                ...kpi(intel.data !== null, intelItems.filter((a) => a.exploit_available).length),
               },
             ]}
           />
@@ -604,45 +645,46 @@ export function AdvisoriesScreen(): ReactNode {
                 empty={!supply.loading && (supply.data?.items.length ?? 0) === 0}
                 emptyText="No cached supply chain package facts match these filters."
               />
-              {(supply.data?.items ?? []).map((item) => (
-                <tr key={`${item.ecosystem}:${item.package.text}:${item.version.text}`}>
-                  <DataCell label="Package" className={TD}>
-                    <div className="font-mono text-xs font-medium text-ink">
-                      <Text value={item.package} />
-                    </div>
-                    <div className="font-mono text-xs text-muted">{item.ecosystem}</div>
-                  </DataCell>
-                  <DataCell label="Version" className={TD + ' font-mono text-xs'}>
-                    <Text value={item.version} />
-                    {item.latest ? (
-                      <div className="text-muted">
-                        latest <Text value={item.latest} />
+              {(supply.data?.items ?? []).map((item) => {
+                const { flags, reason } = supplyFlags(item);
+                return (
+                  <tr key={`${item.ecosystem}:${item.package.text}:${item.version.text}`}>
+                    <DataCell label="Package" className={TD}>
+                      <div className="font-mono text-xs font-medium text-ink">
+                        <Text value={item.package} />
                       </div>
-                    ) : null}
-                  </DataCell>
-                  <DataCell label="Flags" className={TD}>
-                    <div className="flex flex-wrap gap-1">
-                      {item.yanked ? <StatusPill tone="stop">Yanked</StatusPill> : null}
-                      {item.removed ? (
-                        <StatusPill tone="stop">{label(item.removed)}</StatusPill>
+                      <div className="font-mono text-xs text-muted">{item.ecosystem}</div>
+                    </DataCell>
+                    <DataCell label="Version" className={TD + ' font-mono text-xs'}>
+                      <Text value={item.version} />
+                      {item.latest ? (
+                        <div className="text-muted">
+                          latest <Text value={item.latest} />
+                        </div>
                       ) : null}
-                      {item.deprecated ? <StatusPill tone="warn">Deprecated</StatusPill> : null}
-                      {item.install_script ? (
-                        <StatusPill tone="warn">Install script</StatusPill>
-                      ) : null}
-                      {!item.yanked && !item.removed && !item.deprecated && !item.install_script ? (
-                        <StatusPill tone="go">Clean</StatusPill>
-                      ) : null}
-                    </div>
-                  </DataCell>
-                  <DataCell label="Licence" className={TD + ' font-mono text-xs text-muted'}>
-                    {item.licence ? <Text value={item.licence} /> : '-'}
-                  </DataCell>
-                  <DataCell label="Checked" className={TD + ' whitespace-nowrap text-xs'}>
-                    {formatTime(item.checked_at)}
-                  </DataCell>
-                </tr>
-              ))}
+                    </DataCell>
+                    <DataCell label="Flags" className={TD}>
+                      <div className="flex flex-col items-start gap-1">
+                        <div className="flex flex-wrap gap-1">
+                          {flags.map((flag) => (
+                            <StatusPill key={flag.text} tone={flag.tone}>
+                              {flag.text}
+                            </StatusPill>
+                          ))}
+                        </div>
+                        {reason ? <span className="text-xs text-muted">{reason}</span> : null}
+                      </div>
+                    </DataCell>
+                    <DataCell label="Licence" className={TD + ' font-mono text-xs text-muted'}>
+                      {item.licence ? <Text value={item.licence} /> : '-'}
+                    </DataCell>
+                    <DataCell label="Checked" className={TD + ' whitespace-nowrap text-xs'}>
+                      {item.outcome === 'ok' ? null : 'Tried '}
+                      {formatTime(item.checked_at)}
+                    </DataCell>
+                  </tr>
+                );
+              })}
             </tbody>
           </TableFrame>
 

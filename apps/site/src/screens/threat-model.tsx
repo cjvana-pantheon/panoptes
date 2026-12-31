@@ -38,6 +38,7 @@ import {
   StatusPill,
   type Tone,
   downloadTextFile,
+  kpi,
   loadAllRepos,
   safeJsonParse,
 } from './parity-ui.js';
@@ -406,6 +407,12 @@ export function ThreatModelScreen(): ReactNode {
   const guardrailEvaluated = guardrailChecks.filter((c) => c.status !== 'not_run').length;
 
   const slaBreachedCount = ctemItems.filter((item) => item.sla_breached).length;
+  const ctemCount = kpi(
+    ctemLoad.data !== null,
+    ctemItems.length,
+    slaBreachedCount > 0 ? 'stop' : 'neutral'
+  );
+  const briefCount = kpi(modelsLoad.data !== null, snapshots.length);
 
   function reloadAll(): void {
     mitreLoad.reload();
@@ -545,12 +552,8 @@ export function ThreatModelScreen(): ReactNode {
             value: mitre ? mitre.blind_spot_techniques : 'Not run',
             tone: mitre && mitre.blind_spot_techniques > 0 ? 'stop' : 'neutral',
           },
-          {
-            term: 'CTEM priorities',
-            value: ctemItems.length,
-            tone: slaBreachedCount > 0 ? 'stop' : 'neutral',
-          },
-          { term: 'STRIDE briefs', value: snapshots.length },
+          { term: 'CTEM priorities', ...ctemCount },
+          { term: 'STRIDE briefs', ...briefCount },
           {
             term: 'LLM/MCP guardrails',
             value:
@@ -567,10 +570,10 @@ export function ThreatModelScreen(): ReactNode {
           MITRE ATT&amp;CK matrix
         </button>
         <button type="button" aria-pressed={view === 'ctem'} onClick={() => setView('ctem')}>
-          CTEM blast-radius ({ctemItems.length})
+          CTEM blast-radius ({ctemCount.value})
         </button>
         <button type="button" aria-pressed={view === 'stride'} onClick={() => setView('stride')}>
-          STRIDE &amp; tabletop ({snapshots.length})
+          STRIDE &amp; tabletop ({briefCount.value})
         </button>
         <button
           type="button"
@@ -1091,7 +1094,16 @@ export function ThreatModelScreen(): ReactNode {
               <TableState
                 columns={4}
                 loading={modelsLoad.loading && guardrailChecks.length === 0}
-                error={null}
+                error={
+                  modelsLoad.error && !notWired && guardrailChecks.length === 0 ? (
+                    <ErrorNotice
+                      code={modelsLoad.error}
+                      surface="page"
+                      capability={PARITY_V2_CAPABILITIES.threatModelList}
+                      analytics={analytics}
+                    />
+                  ) : null
+                }
                 empty={!modelsLoad.loading && guardrailChecks.length === 0}
                 emptyText="No OWASP LLM / MCP guardrail audit results recorded yet. Choose Run guardrail audit to evaluate Panoptes and repository AI surfaces."
               />

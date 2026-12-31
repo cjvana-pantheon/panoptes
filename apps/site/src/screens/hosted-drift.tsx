@@ -26,7 +26,7 @@ import {
 } from '../ui.js';
 import { outside, useAction } from './workflow-ui.js';
 import { isValidIdentifier, isValidPublicHttpsUrl } from './form-validation.js';
-import { KpiStrip, StatusPill, safeJsonParse } from './parity-ui.js';
+import { KpiStrip, StatusPill, kpi, safeJsonParse } from './parity-ui.js';
 import {
   type MonitorSourceStatus,
   desktopFeedCheckResponseSchema,
@@ -167,7 +167,13 @@ export function HostedDriftScreen(): ReactNode {
   const desktopOkCount = desktopFeedItems.filter((feed) => feed.last_status === 'ok').length;
   const multiEnvSources = monitorSources.data?.sources ?? [];
   const configuredMultiSources = multiEnvSources.filter((src) => src.configured);
-  const sourcesKpi = monitorSourcesKpi(configuredMultiSources, catalog.data, label);
+  // With no configured source, the older single catalog decides between its outcome and Off.
+  const monitorState = monitorSourcesKpi(configuredMultiSources, catalog.data, label);
+  const sourcesKpi = kpi(
+    monitorSources.data !== null && (configuredMultiSources.length > 0 || catalog.data !== null),
+    monitorState.value,
+    monitorState.tone
+  );
 
   function triggerDesktopCheck(appKey?: string): void {
     const key = appKey ?? '__all__';
@@ -306,24 +312,24 @@ export function HostedDriftScreen(): ReactNode {
       <KpiStrip
         label="Hosted drift and sources summary"
         items={[
-          { term: 'Baselines', value: baselineItems.length },
-          { term: 'Drifted', value: driftedCount, tone: driftedCount > 0 ? 'stop' : 'go' },
+          { term: 'Baselines', ...kpi(baselines.data !== null, baselineItems.length) },
+          {
+            term: 'Drifted',
+            ...kpi(baselines.data !== null, driftedCount, driftedCount > 0 ? 'stop' : 'go'),
+          },
           {
             term: 'Desktop feeds',
-            value:
+            ...kpi(
+              desktopFeeds.data !== null,
               desktopFeedItems.length > 0 ? `${desktopOkCount}/${desktopFeedItems.length} OK` : '0',
-            tone:
               desktopDriftedCount > 0
                 ? 'stop'
                 : desktopOkCount > 0 && desktopOkCount === desktopFeedItems.length
                   ? 'go'
-                  : 'neutral',
+                  : 'neutral'
+            ),
           },
-          {
-            term: 'Monitor sources',
-            value: sourcesKpi.value,
-            tone: sourcesKpi.tone,
-          },
+          { term: 'Monitor sources', ...sourcesKpi },
         ]}
       />
 
@@ -798,8 +804,8 @@ export function HostedDriftScreen(): ReactNode {
                 <TableState
                   columns={4}
                   loading={sources.loading && sources.data === null}
-                  error={null}
-                  empty={!sources.loading && (sources.data?.telemetry.length ?? 0) === 0}
+                  error={sources.error ? 'Telemetry sources could not be loaded.' : null}
+                  empty={sources.data?.telemetry.length === 0}
                   emptyText="No OpenTelemetry service activity in the last 24 hours."
                 />
                 {(sources.data?.telemetry ?? []).map((item) => (

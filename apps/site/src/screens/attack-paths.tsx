@@ -44,7 +44,9 @@ import {
   type PathStep,
   StatusPill,
   SteppedAttackPath,
+  type Tone,
   edgeVerb,
+  kpi,
   nodeKindLabel,
   onSelectableRowKeyDown,
   safeJsonParse,
@@ -87,10 +89,6 @@ const chainSummarySchema = z.object({
   title: outside,
   severity: z.enum(SEVERITIES),
   score: z.number(),
-  ctem_score: z.number().nullable().optional(),
-  blast_radius_nodes: z.int().nullable().optional(),
-  reachable_crown_jewels: z.int().nullable().optional(),
-  sla_breached: z.boolean().optional(),
   status: z.enum(CHAIN_STATUSES),
   repo: z.string(),
   branch: z.string(),
@@ -167,6 +165,28 @@ const markResultSchema = z.object({
 });
 
 type ChainDetail = z.infer<typeof chainDetailSchema>;
+
+export const crownJewelsSummarySchema = z.object({
+  counts: z.object({
+    scored_open_findings: z.int(),
+    findings_reaching_crown_jewels: z.int(),
+    sla_breached_findings: z.int(),
+  }),
+});
+type ScoreCounts = z.infer<typeof crownJewelsSummarySchema>['counts'];
+
+/**
+ * A count of scored findings. Scores exist only after an administrator recomputes them on MITRE &
+ * threat model, so with none stored the count is unknown, not zero.
+ */
+export function scoredKpi(
+  counts: ScoreCounts | undefined,
+  field: 'findings_reaching_crown_jewels' | 'sla_breached_findings'
+): { value: ReactNode; tone: Tone } {
+  if (counts?.scored_open_findings === 0) return { value: 'Not scored', tone: 'neutral' };
+  const count = counts?.[field] ?? 0;
+  return kpi(counts !== undefined, count, count > 0 ? 'stop' : 'neutral');
+}
 
 function parseQualifiedNode(raw: string): { kind: string; text: string } {
   const colon = raw.indexOf(':');
@@ -341,9 +361,16 @@ export function AttackPathsScreen(): ReactNode {
   );
   const ctemLoad = useLoad(
     () =>
-      api
-        .call(PARITY_V2_CAPABILITIES.ctemPrioritiesList, { limit: 100 }, ctemPrioritiesListSchema)
-        .catch(() => ({ items: [] as CtemPriorityItem[] })),
+      api.call(PARITY_V2_CAPABILITIES.ctemPrioritiesList, { limit: 100 }, ctemPrioritiesListSchema),
+    account.id
+  );
+  const crownJewels = useLoad(
+    () =>
+      api.call(
+        PARITY_V2_CAPABILITIES.ctemCrownJewelsSummary,
+        { top_findings_limit: 1 },
+        crownJewelsSummarySchema
+      ),
     account.id
   );
   const ctemByFinding = new Map(
@@ -432,21 +459,22 @@ export function AttackPathsScreen(): ReactNode {
 
   const criticalChains = chainItems.filter((c) => c.severity === 'critical').length;
   const confirmedChains = chainItems.filter((c) => c.live_state === 'confirmed').length;
-  const crownJewelChains = chainItems.filter((c) => (c.reachable_crown_jewels ?? 0) > 0).length;
-  const slaBreachedChains =
-    chainItems.filter((c) => c.sla_breached === true).length +
-    (ctemLoad.data?.items ?? []).filter((item) => item.sla_breached).length;
+  const chainCount = kpi(chains.data !== null, chainItems.length);
+  const criticalCount = kpi(
+    chains.data !== null,
+    criticalChains,
+    criticalChains > 0 ? 'stop' : 'neutral'
+  );
+  const confirmedCount = kpi(
+    chains.data !== null,
+    confirmedChains,
+    confirmedChains > 0 ? 'stop' : 'neutral'
+  );
 
   const detailCtem =
     chainDetail.data?.findings
       .map((f) => ctemByFinding.get(f.id))
       .find((entry): entry is CtemPriorityItem => entry !== undefined) ?? null;
-  const effectiveBlastRadius =
-    chainDetail.data?.blast_radius_nodes ?? detailCtem?.blast_radius_nodes ?? null;
-  const effectiveCrownJewels =
-    chainDetail.data?.reachable_crown_jewels ?? detailCtem?.reachable_crown_jewels ?? null;
-  const effectiveCtemScore = chainDetail.data?.ctem_score ?? detailCtem?.composite_score ?? null;
-  const effectiveSlaBreached = chainDetail.data?.sla_breached ?? detailCtem?.sla_breached ?? false;
 
   const activeChainSteps = useMemo(
     () => (chainDetail.data ? parseChainSteps(chainDetail.data) : []),
@@ -470,7 +498,7 @@ export function AttackPathsScreen(): ReactNode {
     <div className="parity-page">
       <PrintBriefingHeader
         title="Attack paths & graph topology"
-        subtitle={`${chainItems.length} chains shown, ${criticalChains} critical, ${confirmedChains} live confirmed`}
+        subtitle={`${chainCount.value} chains shown, ${criticalCount.value} critical, ${confirmedCount.value} live confirmed`}
       />
       <ScreenHeader title="Attack paths">
         <Link
@@ -485,6 +513,7 @@ export function AttackPathsScreen(): ReactNode {
           onClick={() => {
             chains.reload();
             ctemLoad.reload();
+            crownJewels.reload();
             if (mode === 'chains') chainDetail.reload();
             if (mode === 'graph') {
               graphNodes.reload();
@@ -501,30 +530,29 @@ export function AttackPathsScreen(): ReactNode {
       <KpiStrip
         label="Attack path summary"
         items={[
-          { term: 'Chains shown', value: chainItems.length },
+          { term: 'Chains shown', ...chainCount },
+          { term: 'Critical', ...criticalCount },
+          { term: 'Live confirmed', ...confirmedCount },
           {
-            term: 'Critical',
-            value: criticalChains,
-            tone: criticalChains > 0 ? 'stop' : 'neutral',
+            term: 'Findings reaching crown jewels',
+            ...scoredKpi(crownJewels.data?.counts, 'findings_reaching_crown_jewels'),
           },
           {
-            term: 'Live confirmed',
-            value: confirmedChains,
-            tone: confirmedChains > 0 ? 'stop' : 'neutral',
-          },
-          {
-            term: 'Crown-jewel paths',
-            value: crownJewelChains,
-            tone: crownJewelChains > 0 ? 'stop' : 'neutral',
-          },
-          {
-            term: 'SLA breaches',
-            value: slaBreachedChains,
-            tone: slaBreachedChains > 0 ? 'stop' : 'neutral',
+            term: 'Findings past SLA',
+            ...scoredKpi(crownJewels.data?.counts, 'sla_breached_findings'),
           },
           { term: 'Mode', value: mode === 'chains' ? 'Attack paths' : 'Graph explorer' },
         ]}
       />
+      {crownJewels.error ? (
+        <ErrorNotice
+          code={crownJewels.error}
+          surface="page"
+          capability={PARITY_V2_CAPABILITIES.ctemCrownJewelsSummary}
+          analytics={analytics}
+          internalMessage="Crown-jewel and SLA counts could not be loaded. Select Refresh to try again."
+        />
+      ) : null}
 
       <ChokepointsPanel />
 
@@ -539,6 +567,11 @@ export function AttackPathsScreen(): ReactNode {
 
       <AttackPathsVisualGraph
         graph={mode === 'chains' ? chainVisualGraph : neighborVisualGraph}
+        loaded={
+          mode === 'chains'
+            ? chains.data !== null || chainDetail.data !== null
+            : neighbors.data !== null || (graphNodes.data !== null && activeNodeId === null)
+        }
         mode={mode}
         onSelectChain={(chainId) => {
           setSelectedChainId(chainId);
@@ -703,15 +736,7 @@ export function AttackPathsScreen(): ReactNode {
                         </div>
                       </DataCell>
                       <DataCell label="Score" className={TD + ' font-mono text-xs'}>
-                        <div>{chain.score.toFixed(1)}</div>
-                        {chain.ctem_score !== null && chain.ctem_score !== undefined ? (
-                          <div className="text-muted">CTEM {chain.ctem_score.toFixed(0)}</div>
-                        ) : null}
-                        {chain.sla_breached ? (
-                          <div className="mt-0.5">
-                            <StatusPill tone="stop">SLA breached</StatusPill>
-                          </div>
-                        ) : null}
+                        {chain.score.toFixed(1)}
                       </DataCell>
                       <DataCell label="Severity" className={TD}>
                         <Mark value={chain.severity} />
@@ -765,23 +790,34 @@ export function AttackPathsScreen(): ReactNode {
                   <StatusPill tone={liveTone(chainDetail.data.live_state)}>
                     Live: {label(chainDetail.data.live_state)}
                   </StatusPill>
-                  {effectiveCtemScore !== null ? (
-                    <StatusPill tone={effectiveCtemScore >= 80 ? 'stop' : 'warn'}>
-                      CTEM {effectiveCtemScore.toFixed(1)}
-                    </StatusPill>
-                  ) : null}
-                  {effectiveBlastRadius !== null ? (
-                    <StatusPill>Blast radius: {effectiveBlastRadius} nodes</StatusPill>
-                  ) : null}
-                  {effectiveCrownJewels !== null && effectiveCrownJewels > 0 ? (
-                    <StatusPill tone="stop">{effectiveCrownJewels} crown jewels</StatusPill>
-                  ) : null}
-                  {effectiveSlaBreached ? (
-                    <StatusPill tone="stop" dot>
-                      SLA breached
-                    </StatusPill>
+                  {detailCtem ? (
+                    <>
+                      <StatusPill tone={detailCtem.composite_score >= 80 ? 'stop' : 'warn'}>
+                        CTEM {detailCtem.composite_score.toFixed(1)}
+                      </StatusPill>
+                      <StatusPill>Blast radius: {detailCtem.blast_radius_nodes} nodes</StatusPill>
+                      {detailCtem.reachable_crown_jewels > 0 ? (
+                        <StatusPill tone="stop">
+                          {detailCtem.reachable_crown_jewels} crown jewels
+                        </StatusPill>
+                      ) : null}
+                      {detailCtem.sla_breached ? (
+                        <StatusPill tone="stop" dot>
+                          SLA breached
+                        </StatusPill>
+                      ) : null}
+                    </>
                   ) : null}
                 </div>
+                {ctemLoad.error ? (
+                  <ErrorNotice
+                    code={ctemLoad.error}
+                    surface="page"
+                    capability={PARITY_V2_CAPABILITIES.ctemPrioritiesList}
+                    analytics={analytics}
+                    internalMessage="CTEM scores for this path could not be loaded. Select Refresh to try again."
+                  />
+                ) : null}
                 <h3 className="text-base font-medium text-ink [overflow-wrap:anywhere]">
                   <Text value={chainDetail.data.title} />
                 </h3>

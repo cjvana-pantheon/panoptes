@@ -30,7 +30,7 @@ import { SessionCookieBlockedError } from './errors.js';
 import { fetchAuthMethods } from './auth-api.js';
 import { localMetrics } from './analytics.js';
 import { createUsage, UsageScreen, UsageSharing, type Usage } from './usage.js';
-import { navigate, usePathname } from './navigation.js';
+import { keptPage, navigate, openSignin, returnPath, usePathname } from './navigation.js';
 import {
   accessProblem,
   accountChanged,
@@ -907,6 +907,22 @@ export function App({
   const [retry, setRetry] = useState(0);
   const pending = useRef<{ promise: Promise<Account>; fromExchange: boolean } | null>(null);
   const initialToken = useRef(cloudflareAccess ? null : token);
+  // The page to reopen if the session survives a change in another tab. Held in memory only, so a
+  // sign-out there leaves nothing behind.
+  const interrupted = useRef<string | null>(null);
+  const lastAccount = useRef<Pick<Account, 'id' | 'role'> | null>(null);
+  const enter = useCallback((account: Account) => {
+    const next = interrupted.current ?? keptPage();
+    // Someone else on this tab, or the same person with another role, starts at Rundown and not on
+    // the previous page.
+    const last = lastAccount.current;
+    const unchanged = last === null || (last.id === account.id && last.role === account.role);
+    interrupted.current = null;
+    lastAccount.current = account;
+    setSession(account);
+    if (window.location.pathname === '/signin')
+      navigate(unchanged ? returnPath(next, account.role === 'admin') : '/', { replace: true });
+  }, []);
   const invalidate = useCallback(
     (problem: AccessProblem) => {
       usage.stop();
@@ -918,11 +934,15 @@ export function App({
         return;
       }
       setReason(problem === 'expired' ? 'expired' : null);
-      navigate('/signin', { replace: true });
       if (problem === 'expired') {
+        interrupted.current = null;
+        openSignin({ keepPage: true });
         setSession(null);
         return;
       }
+      const { pathname: page } = window.location;
+      if (page !== '/signin') interrupted.current = page;
+      openSignin({ keepPage: false });
       setSession('checking');
       setRetry((n) => n + 1);
     },
@@ -965,9 +985,8 @@ export function App({
         if (here && pending.current === entry) {
           initialToken.current = null;
           pending.current = null;
-          setSession(account);
+          enter(account);
           if (entry.fromExchange) accountChanged();
-          if (window.location.pathname === '/signin') navigate('/', { replace: true });
         }
       },
       (err) => {
@@ -981,7 +1000,7 @@ export function App({
           pending.current = null;
           setSession(null);
           setReason(err.reason);
-          navigate('/signin', { replace: true });
+          openSignin({ keepPage: true });
           return;
         }
         if (errorCodeOf(err) === 'internal') {
@@ -990,15 +1009,16 @@ export function App({
         }
         initialToken.current = null;
         pending.current = null;
+        interrupted.current = null;
         setSession(null);
         setReason(entry.fromExchange ? 'failed' : null);
-        navigate('/signin', { replace: true });
+        openSignin({ keepPage: true });
       }
     );
     return () => {
       here = false;
     };
-  }, [api, cloudflareAccess, invalidate, token, retry]);
+  }, [api, cloudflareAccess, enter, invalidate, token, retry]);
   useEffect(() => {
     if (typeof session === 'string' || !session) {
       const name =
@@ -1051,8 +1071,7 @@ export function App({
         onSignedIn={(signedInAccount) => {
           accountChanged();
           setReason(null);
-          setSession(signedInAccount);
-          if (window.location.pathname === '/signin') navigate('/', { replace: true });
+          enter(signedInAccount);
         }}
       />
     );
@@ -1069,7 +1088,7 @@ export function App({
     accountChanged();
     setReason(null);
     setSession(null);
-    navigate('/signin', { replace: true });
+    openSignin({ keepPage: false });
   };
   return (
     <AppContext.Provider value={{ account: session, analytics, api, cloudflareAccess }}>

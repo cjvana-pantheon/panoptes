@@ -22,7 +22,7 @@ import {
   useApp,
 } from '../ui.js';
 import { outside, useAction } from './workflow-ui.js';
-import { KpiStrip, StatusPill, safeJsonParse } from './parity-ui.js';
+import { KpiStrip, StatusPill, kpi, safeJsonParse } from './parity-ui.js';
 import { isValidDomainName, normalizeDomainInput } from './form-validation.js';
 import './parity.css';
 
@@ -104,6 +104,8 @@ export function DomainsScreen(): ReactNode {
 
   const domainItems = domains.data?.items ?? [];
   const hostItems = hosts.data?.items ?? [];
+  const domainCount = kpi(domains.data !== null, domainItems.length);
+  const hostCount = kpi(hosts.data !== null, hostItems.length);
   const unwatchedHosts = hostItems.filter((h) => !h.watched && !h.dismissed_at).length;
 
   function addDomain(event: FormEvent): void {
@@ -223,26 +225,28 @@ export function DomainsScreen(): ReactNode {
       <KpiStrip
         label="External surface summary"
         items={[
-          { term: 'Watched domains', value: domainItems.length },
-          { term: 'Discovered hosts', value: hostItems.length },
+          { term: 'Watched domains', ...domainCount },
+          { term: 'Discovered hosts', ...hostCount },
           {
             term: 'Needs triage',
-            value: unwatchedHosts,
-            tone: unwatchedHosts > 0 ? 'warn' : 'neutral',
+            ...kpi(hosts.data !== null, unwatchedHosts, unwatchedHosts > 0 ? 'warn' : 'neutral'),
           },
           {
             term: 'Open findings',
-            value: domainItems.reduce((sum, d) => sum + openFindingCount(d.open_findings), 0),
+            ...kpi(
+              domains.data !== null,
+              domainItems.reduce((sum, d) => sum + openFindingCount(d.open_findings), 0)
+            ),
           },
         ]}
       />
 
       <div className="parity-segments" role="group" aria-label="Domains views">
         <button type="button" aria-pressed={view === 'domains'} onClick={() => setView('domains')}>
-          Watched domains ({domainItems.length})
+          Watched domains ({domainCount.value})
         </button>
         <button type="button" aria-pressed={view === 'hosts'} onClick={() => setView('hosts')}>
-          Discovered hosts ({hostItems.length})
+          Discovered hosts ({hostCount.value})
         </button>
       </div>
 
