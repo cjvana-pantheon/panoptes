@@ -269,6 +269,33 @@ describe('log rule matches open a case', () => {
       ]);
     }));
 
+  it('tells the inbox about one GKE request that lists every secret', () =>
+    withRuntimeTestDb(async (db) => {
+      const listSecrets = (principalEmail: string, callerSuppliedUserAgent: string) => ({
+        timestamp: at(-1).toISOString(),
+        resource: { type: 'k8s_cluster', labels: { cluster_name: 'ledger-demo' } },
+        protoPayload: {
+          serviceName: 'k8s.io',
+          methodName: 'io.k8s.core.v1.secrets.list',
+          resourceName: 'core/v1/secrets',
+          authenticationInfo: { principalEmail },
+          requestMetadata: { callerIp: '192.0.2.50', callerSuppliedUserAgent },
+          status: {},
+        },
+      });
+      await ingestSiem(db, NOW, [
+        listSecrets('system:kube-controller-manager', 'kube-controller-manager/v1.36.0'),
+      ]);
+      expect(await openCases(db)).toEqual([]);
+      await ingestSiem(db, NOW, [listSecrets('ops@northwind.example', 'kubectl/v1.36.0')]);
+      expect((await openCases(db))[0]!.evidence).toMatchObject([
+        { rule_key: 'siem:k8s_secret_list_read', group_keys: ['ops@northwind.example'] },
+      ]);
+      expect(await db`select kind, severity from inbox_notices`).toEqual([
+        { kind: 'case_opened', severity: 'high' },
+      ]);
+    }));
+
   it('opens another case once the first one is closed', () =>
     withRuntimeTestDb(async (db) => {
       await ingestSiem(db, NOW, [adminBinding(at(-1), 'one')]);

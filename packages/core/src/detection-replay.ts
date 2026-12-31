@@ -2,7 +2,7 @@
 //
 // Executes 10 strictly defensive, inert synthetic Northwind Ledger / example.com
 // purple-team scenarios simultaneously through:
-//   1. High-volume SIEM parsers (parseSiemBatch) + all 20 built-in correlation rules,
+//   1. High-volume SIEM parsers (parseSiemBatch) + all built-in correlation rules,
 //   2. eBPF Kernel EDR normalizer (normalizeEdrEvent) + lineage + all 22 EDR rules,
 //   3. 48-feature behavioral extraction + panoptes-behavioral-v2.0.0 deep ensemble + counterfactuals,
 //   4. Cross-layer attack-story correlation (correlateCrossLayerAttackStory), and
@@ -1877,7 +1877,7 @@ function runSingleScenario(scenario: PurpleTeamScenario): DetectionReplayScenari
   const edrDetections = evaluateEdrEvents(normalizedEdr);
   const edrMatchedRules = [...new Set(edrDetections.map((d) => d.rule_id))].sort();
 
-  // 2. SIEM parsing (parseSiemBatch) + bridged EDR detections + 20 built-in correlation rules
+  // 2. SIEM parsing (parseSiemBatch) + bridged EDR detections + built-in correlation rules
   const siemBatch = parseSiemBatch(scenario.siem_lines);
   for (const rej of siemBatch.rejected) {
     notes.push(`SIEM line ${rej.index} rejected: ${rej.reason}`);

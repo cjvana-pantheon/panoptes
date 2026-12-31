@@ -6,6 +6,7 @@ import {
   runDetectionReplay,
 } from './detection-replay.js';
 import { BEHAVIORAL_MODEL_VERSION } from './behavioral-ml.js';
+import { BUILTIN_SIEM_RULES } from './siem.js';
 
 describe('Deterministic Cross-Layer Purple-Team Detection Replay & Regression Harness', () => {
   it('defines all 10 required strictly defensive synthetic Northwind Ledger scenarios', () => {
@@ -38,7 +39,7 @@ describe('Deterministic Cross-Layer Purple-Team Detection Replay & Regression Ha
     expect(report.total_scenarios).toBe(10);
     expect(report.attack_scenarios).toBe(8);
     expect(report.benign_scenarios).toBe(2);
-    expect(report.siem_rules_evaluated).toBe(20);
+    expect(report.siem_rules_evaluated).toBe(BUILTIN_SIEM_RULES.length);
     expect(report.edr_rules_evaluated).toBe(22);
     expect(report.true_positives).toBe(8);
     expect(report.false_negatives).toBe(0);

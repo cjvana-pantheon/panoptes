@@ -204,6 +204,137 @@ describe('SIEM capabilities', () => {
       expect(rules.items.some((r) => r.rule_key === 'custom:admin_probe')).toBe(true);
     }));
 
+  it('rejects a rule save when someone changed the rule since it was read', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const ctx = ctxFor(db, { kind: 'account', id: adminId, scopes: ['read', 'admin'] }, NOW);
+      const read = async (key: string) => {
+        const { items } = z
+          .object({ items: z.array(siemRuleViewSchema) })
+          .parse(await invokeWith(siemCapabilities, ctx, 'siem.rules_list', {}));
+        const rule = items.find((item) => item.rule_key === key)!;
+        return {
+          title: rule.title.text,
+          description: rule.description.text,
+          severity: rule.severity,
+          enabled: rule.enabled,
+          mitre_techniques: rule.mitre_techniques,
+          definition: JSON.parse(rule.definition.text) as Record<string, unknown>,
+        };
+      };
+      type Rule = Awaited<ReturnType<typeof read>>;
+      const save = (key: string, shown: Rule, change: Partial<Rule>) =>
+        invokeWith(siemCapabilities, ctx, 'siem.rule_save', {
+          rule_key: key,
+          ...shown,
+          ...change,
+          expected_rule: shown,
+        });
+
+      // The first rule has no row until someone saves it or it matches. The second is a sequence.
+      for (const key of ['siem:k8s_secret_list_read', 'siem:waf_probe_to_origin_5xx']) {
+        const shown = await read(key);
+        await save(key, shown, { enabled: false });
+        await expectCode(save(key, shown, { severity: 'low' }), 'conflict');
+        expect(await read(key)).toEqual({ ...shown, enabled: false });
+
+        // A match isn't a change to the rule.
+        await db`update siem_correlation_rules set hits_24h = 3, last_run_at = now(),
+                   updated_at = now() + interval '1 minute' where rule_key = ${key}`;
+        const current = await read(key);
+        await save(key, current, { severity: 'low' });
+        expect(await read(key)).toEqual({ ...current, severity: 'low' });
+        for (const change of [
+          { title: 'Renamed' },
+          { description: 'Described again' },
+          { mitre_techniques: ['T1000'] },
+          { definition: { ...current.definition, window_seconds: 61 } },
+        ]) {
+          await expectCode(
+            save(
+              key,
+              { ...current, severity: 'low', ...change },
+              { enabled: true, definition: current.definition }
+            ),
+            'conflict'
+          );
+        }
+      }
+    }));
+
+  it('checks the built-in version of a rule that nobody has saved yet', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const ctx = ctxFor(db, { kind: 'account', id: adminId, scopes: ['read', 'admin'] }, NOW);
+      const builtin = BUILTIN_SIEM_RULES.find((r) => r.rule_key === 'siem:k8s_secret_list_read')!;
+      const current = {
+        title: builtin.title,
+        description: builtin.description,
+        severity: builtin.severity,
+        enabled: builtin.enabled,
+        mitre_techniques: builtin.mitre_techniques,
+        definition: builtin.definition,
+      };
+      const pause = (rule_key: string, shown: Record<string, unknown>) =>
+        invokeWith(siemCapabilities, ctx, 'siem.rule_save', {
+          rule_key,
+          ...shown,
+          enabled: false,
+          expected_rule: shown,
+        });
+
+      // A page from before an upgrade shows the previous release's version of the rule.
+      for (const change of [
+        { title: 'Earlier title' },
+        { description: 'Earlier description.' },
+        { severity: 'low' },
+        { enabled: !builtin.enabled },
+        { mitre_techniques: ['T1000'] },
+        { definition: { mode: 'single', where: [{ field: 'action', equals: 'list:secrets' }] } },
+      ]) {
+        await expectCode(pause(builtin.rule_key, { ...current, ...change }), 'conflict');
+      }
+      await expectCode(pause('custom:never_saved', current), 'conflict');
+      expect(await db`select rule_key from siem_correlation_rules`).toHaveLength(0);
+
+      for (const { rule_key, builtin: _builtin, ...rule } of BUILTIN_SIEM_RULES) {
+        void _builtin;
+        await pause(rule_key, JSON.parse(JSON.stringify(rule)) as Record<string, unknown>);
+      }
+      const saved = await db`select enabled from siem_correlation_rules`;
+      expect(saved).toHaveLength(BUILTIN_SIEM_RULES.length);
+      expect(saved.every((row) => row.enabled === false)).toBe(true);
+    }));
+
+  it('pauses a rule whose definition is longer than 100,000 characters', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const ctx = ctxFor(db, { kind: 'account', id: adminId, scopes: ['read', 'admin'] }, NOW);
+      const names = Array.from({ length: 100 }, (_, i) => String(i).padStart(300, 'a'));
+      const shown = {
+        title: 'Watched accounts',
+        description: 'Matches a long list of accounts.',
+        severity: 'high',
+        enabled: true,
+        mitre_techniques: [],
+        definition: {
+          mode: 'single',
+          where: ['actor', 'target', 'host', 'user_agent'].map((field) => ({ field, in: names })),
+        },
+      };
+      const save = (extra: Record<string, unknown>) =>
+        invokeWith(siemCapabilities, ctx, 'siem.rule_save', {
+          rule_key: 'custom:watched_accounts',
+          ...shown,
+          ...extra,
+        });
+      expect(JSON.stringify(shown.definition).length).toBeGreaterThan(100_000);
+      await save({});
+      await save({ enabled: false, expected_rule: shown });
+      expect(await db`select enabled from siem_correlation_rules`).toEqual([{ enabled: false }]);
+      await expectCode(save({ severity: 'low', expected_rule: shown }), 'conflict');
+    }));
+
   it('ingests multi-format SIEM logs, updates rollups atomically, matches IOCs and rules, searches with partition pruning, and correlates cross-layer attack stories', () =>
     withRuntimeTestDb(async (db) => {
       const accountId = await insertAccount(db, { role: 'admin' });
