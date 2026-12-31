@@ -672,6 +672,28 @@ test('SIEM tab on /events renders seeded SIEM events, hourly rollups, IOCs, corr
   await expectNoAxeViolations(page, 'events-siem-rules');
   await fits(page);
 
+  const secretRule = rulesBody.getByRole('row').filter({ hasText: 'siem:k8s_secret_list_read' });
+  const openExclusions = secretRule.getByRole('button', { name: 'Exclusions' });
+  const exclusions = page.getByRole('dialog', { name: 'Exclusions' });
+  const accounts = exclusions.getByLabel('Accounts and programs');
+  const saveExclusions = exclusions.getByRole('button', { name: 'Save exclusions' });
+  const kept = 'system:apiserver kube-apiserver/';
+  const added = 'system:serviceaccount:cert-manager:* cert-manager/';
+  await openExclusions.click();
+  await expect(accounts).toHaveValue(/^system:apiserver kube-apiserver\/\n/);
+  await expectNoAxeViolations(page, 'events-siem-rule-exclusions');
+  await accounts.fill('* curl/');
+  await saveExclusions.click();
+  await expect(exclusions.getByRole('alert')).toHaveText('Check this line: * curl/');
+  await accounts.fill(`${kept}\n${added}`);
+  await saveExclusions.click();
+  await expect(exclusions).toBeHidden();
+  await openExclusions.click();
+  await expect(accounts).toHaveValue(`${kept}\n${added}`);
+  await exclusions.getByRole('button', { name: 'Cancel' }).click();
+  await expect(openExclusions).toBeFocused();
+  await expect(secretRule.getByText('Enabled', { exact: true })).toBeVisible();
+
   // 5. Cross-layer attack stories: verify unified SIEM + eBPF EDR kill-chain story renders.
   await siem.getByRole('button', { name: /Attack stories/i }).click();
   const story = siem.locator('article[aria-label="Correlated attack story"]').first();
@@ -684,4 +706,57 @@ test('SIEM tab on /events renders seeded SIEM events, hourly rollups, IOCs, corr
   await fits(page);
 
   assertCleanBrowser();
+});
+
+test('a rule changed by someone else is not overwritten from an open page', async ({
+  page,
+  desk,
+}) => {
+  await page.goto(desk.origin + '/events');
+  await page
+    .getByRole('group', { name: 'Event view' })
+    .getByRole('button', { name: 'SIEM', exact: true })
+    .click();
+  await page.getByRole('button', { name: /Correlation rules/i }).click();
+  const rule = page.getByRole('row').filter({ hasText: 'siem:k8s_secret_list_read' });
+  const open = rule.getByRole('button', { name: 'Exclusions' });
+  const dialog = page.getByRole('dialog', { name: 'Exclusions' });
+  const accounts = dialog.getByLabel('Accounts and programs');
+  const save = dialog.getByRole('button', { name: 'Save exclusions' });
+  const enabled = async () =>
+    (
+      await desk.app<{ enabled: boolean }[]>`
+        select enabled from siem_correlation_rules where rule_key = 'siem:k8s_secret_list_read'`
+    )[0]?.enabled;
+  const setEnabled = (value: boolean) =>
+    desk.app`update siem_correlation_rules set enabled = ${value}
+             where rule_key = 'siem:k8s_secret_list_read'`;
+
+  await open.click();
+  await accounts.fill('one a/');
+  await save.click();
+  await expect(dialog).toBeHidden();
+
+  await open.click();
+  await setEnabled(false);
+  await accounts.fill('two b/');
+  await save.click();
+  await expect(dialog.getByRole('alert')).toContainText('Someone changed this rule');
+  await expect(accounts).toHaveValue('two b/');
+  await expect(save).toBeDisabled();
+  expect(await enabled()).toBe(false);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(rule.getByText('Paused', { exact: true })).toBeVisible();
+
+  await open.click();
+  await expect(accounts).toHaveValue('one a/');
+  await accounts.fill('two b/');
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(await enabled()).toBe(false);
+
+  await setEnabled(true);
+  await rule.getByRole('button', { name: 'Enable' }).click();
+  await expect(page.getByText('This changed while you were working.')).toBeVisible();
+  await expect(rule.getByText('Enabled', { exact: true })).toBeVisible();
 });

@@ -4703,6 +4703,32 @@ describe('database contract', () => {
       });
     }));
 
+  it('starts unanswered reminders only for people who hear about new alerts or cases', () =>
+    Promise.all(
+      [
+        { off: ['alert', 'case_opened'], inbox: false },
+        { off: ['alert'], inbox: true },
+        { off: [], inbox: true },
+      ].map(({ off, inbox }) =>
+        withEmptyTestDb((owner) =>
+          temporaryDirectory(async (dir) => {
+            const step = '0093_detection_notices.sql';
+            const copy = async (name: string) =>
+              writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+            for (const name of await readdir(MIGRATIONS_DIR))
+              if (name.endsWith('.sql') && name < step) await copy(name);
+            await migrate(owner, dir);
+            await owner`update inbox_topics set inbox = false where kind = any(${off})`;
+            await copy(step);
+            expect(await migrate(owner, dir)).toEqual([step]);
+            expect(
+              await owner`select inbox, discord from inbox_topics where kind = 'unanswered'`
+            ).toEqual([{ inbox, discord: false }]);
+          })
+        )
+      )
+    ));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

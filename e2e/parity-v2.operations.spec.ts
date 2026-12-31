@@ -352,6 +352,13 @@ test('Upgraded Alert Sinks (/providers), Multi-LLM (/models), 7-Framework Scorec
   await sinkDialog.getByLabel('Sink name').fill('secops-linear-triage');
   await sinkDialog.getByLabel('Linear team ID').fill('TEAM-SEC-01');
   await sinkDialog.getByLabel('Linear API key').fill('lin_api_demo_1234567890abcdef');
+  const topics = sinkDialog.getByRole('group', { name: 'Subscribed topics' }).getByRole('checkbox');
+  for (const topic of await topics.all()) await topic.uncheck();
+  await sinkDialog.getByRole('button', { name: 'Save sink', exact: true }).click();
+  await expect(
+    sinkDialog.getByText('Select at least one alert topic before saving.')
+  ).toBeVisible();
+  await topics.first().check();
   await sinkDialog.getByRole('button', { name: 'Save sink', exact: true }).click();
   await expect(sinkDialog).toBeHidden();
   await expect(page.getByText('secops-linear-triage', { exact: true })).toBeVisible();

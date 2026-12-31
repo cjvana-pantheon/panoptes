@@ -835,7 +835,9 @@ function isCloudOrK8sAdminSiemEvent(ev: {
     return false;
   }
   if (ev.severity === 'high' || ev.severity === 'critical') return true;
-  const hay = `${ev.action} ${ev.category}`.toLowerCase();
+  // A category that only repeats the source type says nothing about this event.
+  const category = ev.category === ev.source_type ? '' : ev.category;
+  const hay = `${ev.action} ${category}`.toLowerCase();
   return CLOUD_K8S_ADMIN_TOKENS.some((tok) => hay.includes(tok));
 }
 
