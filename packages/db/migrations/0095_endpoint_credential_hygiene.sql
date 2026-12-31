@@ -90,6 +90,9 @@ create table endpoint_credential_cases (
 create unique index endpoint_credential_cases_open_uniq
   on endpoint_credential_cases (machine_key, path_hash)
   where status = 'open';
+create index endpoint_credential_cases_closed_idx
+  on endpoint_credential_cases (machine_key, path_hash, closed_at desc)
+  where status <> 'open';
 create index endpoint_credential_cases_status_due_idx
   on endpoint_credential_cases (status, due_at asc);
 create index endpoint_credential_cases_class_idx
@@ -140,6 +143,10 @@ create index endpoint_credential_events_window_idx
 create index endpoint_credential_events_deleted_idx
   on endpoint_credential_events (machine_key, path_hash, observed_at desc)
   where event_kind = 'deleted';
+-- Tells whether a machine has ever reported linux.
+create index endpoint_credential_events_linux_idx
+  on endpoint_credential_events (machine_key)
+  where os_family = 'linux';
 
 revoke all on
   endpoint_credential_policies,

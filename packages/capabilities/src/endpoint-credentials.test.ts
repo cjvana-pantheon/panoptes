@@ -819,15 +819,92 @@ describe('endpoint plaintext credential-file hygiene capabilities', () => {
   it('counts a file once in the weekly summary when its OS family became known later', () =>
     withRuntimeTestDb(async (db) => {
       const { ingest, weekly } = await desk(db);
-      const path = '/home/Dev/App/.env';
-      await ingest({ event_kind: 'created', path, at: ago(3) });
-      await ingest({ event_kind: 'modified', path, os_family: 'linux', at: ago(2) });
-      await ingest({ event_kind: 'created', path: '/home/dev/app/.env', at: ago(1) });
-      const { items } = await weekly();
-      expect(items.find((item) => item.credential_class === 'dotenv')).toMatchObject({
-        machines_7d: 1,
-        files_7d: 2,
+      const linux = { os_family: 'linux' };
+      const files = async (cls: string) =>
+        (await weekly()).items.find((item) => item.credential_class === cls)?.files_7d;
+      // The case is open when the family becomes known, already closed, or was never opened.
+      const [open, closed, never] = ['.env', '.netrc', '.npmrc'].map((f) => `/home/Dev/${f}`);
+      await ingest({ event_kind: 'created', path: open!, at: ago(6) });
+      await ingest({ event_kind: 'created', path: closed!, at: ago(5) });
+      await ingest({ event_kind: 'deleted', path: closed!, at: ago(4) });
+      await ingest({ event_kind: 'deleted', path: never!, at: ago(5) });
+      await ingest({ event_kind: 'created', path: never!, at: ago(6) });
+      for (const path of [open!, closed!, never!])
+        await ingest({ ...linux, event_kind: 'modified', path, at: ago(2) });
+      expect([await files('dotenv'), await files('netrc'), await files('npmrc')]).toEqual([
+        1, 1, 1,
+      ]);
+      // A file that differs in letter case is another one here.
+      await ingest({ ...linux, event_kind: 'created', path: '/home/dev/.env', at: ago(1) });
+      expect(await files('dotenv')).toBe(2);
+    }));
+
+  it('finds the case of the same path when a machine reports linux and another family', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, cases } = await desk(db);
+      const path = '/Users/Dev/.env';
+      const container = { os_family: 'linux', event_kind: 'created', path: '/srv/other/.env' };
+      for (const family of ['macos', 'windows']) {
+        const orders = [
+          [family, 'unknown'],
+          ['unknown', family],
+          [family, 'linux'],
+          ['linux', family],
+        ];
+        for (const [i, [first, second]] of orders.entries()) {
+          const on = { machine_key: `${family}-${i}` };
+          await ingest({ ...on, os_family: first, event_kind: 'created', path, at: ago(9) });
+          await ingest({ ...on, ...container, at: ago(8) });
+          const write = { ...on, os_family: second, event_kind: 'modified', path, at: ago(7) };
+          expect(await ingest(write)).toMatchObject({ inserted: 1, cases_opened: 0 });
+          const gone = { ...write, event_kind: 'deleted', at: ago(6) };
+          expect(await ingest(gone)).toMatchObject({ cases_closed_deleted: 1 });
+          const { items } = await cases({ ...on, status: 'open' });
+          expect(items.map((item) => item.normalized_path.text)).toEqual([container.path]);
+        }
+      }
+
+      // Two open cases can match a path on such a machine. The one with the same path is taken,
+      // whichever of the two hashes sorts first.
+      for (const user of ['Ada', 'Dev', 'Eve', 'Kim', 'Lee', 'Max']) {
+        const on = { machine_key: `two-${user}` };
+        const same = `/Users/${user}/.env`;
+        const folded = same.toLowerCase();
+        await ingest(
+          { ...on, os_family: 'macos', event_kind: 'created', path: folded, at: ago(5) },
+          { ...on, os_family: 'linux', event_kind: 'created', path: same, at: ago(5) }
+        );
+        await ingest({ ...on, os_family: 'macos', event_kind: 'deleted', path: same, at: ago(4) });
+        const { items } = await cases({ ...on, status: 'open' });
+        expect(items.map((item) => item.normalized_path.text)).toEqual([folded]);
+      }
+    }));
+
+  it('remembers that a machine runs linux after any stored event, and not after a skipped one', () =>
+    withRuntimeTestDb(async (db) => {
+      const { policy, ingest, cases } = await desk(db);
+      const [lower, upper] = ['/srv/app/.env', '/srv/App/.env'];
+      // A late linux write that opens no case is enough.
+      await ingest({ event_kind: 'deleted', path: upper, at: ago(5) });
+      await ingest({ os_family: 'linux', event_kind: 'created', path: upper, at: ago(6) });
+      await ingest({ event_kind: 'created', path: upper, at: ago(4) });
+      expect(await ingest({ event_kind: 'created', path: lower, at: ago(3) })).toMatchObject({
+        cases_opened: 1,
       });
+      await ingest({ event_kind: 'deleted', path: lower, at: ago(2) });
+      const { items } = await cases({ status: 'open' });
+      expect(items.map((item) => item.normalized_path.text)).toEqual([upper]);
+
+      // A write in a disabled class is not stored, so it changes no case either.
+      await policy('kubeconfig', 'disabled');
+      const on = { machine_key: 'laptop-02' };
+      await ingest({ ...on, event_kind: 'created', path: upper, at: ago(5) });
+      const skipped = { ...on, os_family: 'linux', event_kind: 'created', path: '/h/.kube/config' };
+      expect(await ingest({ ...skipped, at: ago(4) })).toMatchObject({
+        inserted: 0,
+        disabled_skipped: 1,
+      });
+      expect((await cases(on)).items.map((item) => item.os_family)).toEqual(['unknown']);
     }));
 
   it('does not close a case when a file with a space around its name is deleted', () =>

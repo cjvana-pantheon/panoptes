@@ -159,18 +159,22 @@ interface EventFile {
 
 /**
  * The rows of the case or event table about the file of an event. `osFamily` is the family of the
- * event, or linux when it names none and the machine has reported linux. Linux compares the exact
- * path, also with rows stored before the family was known. A row of another family folds case.
+ * event, or linux when it names none and the machine has reported linux. The same path always
+ * matches. Linux compares only that, also with rows stored before the family was known. The others
+ * fold case. A linux path also matches the folded one of macOS or Windows, because an open case
+ * holds that hash alone.
  */
 const sameFile = (db: TransactionSql, file: EventFile, osFamily: EndpointOsFamily) => db`
   machine_key = ${file.machine_key}
   and path_hash in (${file.exact_hash}, ${file.folded_hash})
-  and ${
-    osFamily === 'linux'
-      ? db`case when os_family in ('linux', 'unknown') then exact_path_hash else path_hash end
-             = ${file.exact_hash}`
-      : db`path_hash = ${file.folded_hash}`
-  }`;
+  and (
+    exact_path_hash = ${file.exact_hash}
+    or ${
+      osFamily === 'linux'
+        ? db`(os_family in ('macos', 'windows') and path_hash = ${file.exact_hash})`
+        : db`path_hash = ${file.folded_hash}`
+    }
+  )`;
 
 const effectivePolicyOutputSchema = z.object({
   credential_class: z.enum(ENDPOINT_CREDENTIAL_CLASSES),
@@ -350,6 +354,7 @@ export const endpointCredsEventsIngest = defineCapability({
 
     const prepared: PreparedEvent[] = [];
     let unclassified = 0;
+    let disabledSkipped = 0;
 
     for (const raw of input.events) {
       if (raw.observed_at.getUTCFullYear() < 1970) {
@@ -359,6 +364,10 @@ export const endpointCredsEventsIngest = defineCapability({
       const cls = raw.credential_class ?? classifyEndpointCredentialPath(raw.path);
       if (normalizedPath.trim() === '' || (cls === null && raw.event_kind !== 'deleted')) {
         unclassified += 1;
+        continue;
+      }
+      if (raw.event_kind !== 'deleted' && cls !== null && policies.get(cls)!.mode === 'disabled') {
+        disabledSkipped += 1;
         continue;
       }
       const pathKey = endpointPathKey(raw.path);
@@ -396,12 +405,11 @@ export const endpointCredsEventsIngest = defineCapability({
       prepared.filter((p) => p.os_family === 'linux').map((p) => p.machine_key)
     );
     for (const row of await ctx.db<{ machine_key: string }[]>`
-      select machine_key from endpoint_credential_cases
-      where machine_key = any(${machines}::text[]) and os_family = 'linux'
-      union
-      select machine_key from endpoint_credential_events
-      where machine_key = any(${machines}::text[]) and event_kind = 'deleted'
-        and os_family = 'linux'`)
+      select m.machine_key from unnest(${machines}::text[]) as m (machine_key)
+      where exists (
+        select 1 from endpoint_credential_events e
+        where e.machine_key = m.machine_key and e.os_family = 'linux'
+      )`)
       linuxMachines.add(row.machine_key);
     // Open cases from before the family was known now hold one file each, told apart by letter case.
     if (linuxMachines.size > 0)
@@ -413,20 +421,10 @@ export const endpointCredsEventsIngest = defineCapability({
 
     let inserted = 0;
     let duplicates = 0;
-    let disabledSkipped = 0;
     let casesOpened = 0;
     let casesClosedDeleted = 0;
 
     for (const ev of prepared) {
-      if (
-        ev.event_kind !== 'deleted' &&
-        ev.credential_class !== null &&
-        policies.get(ev.credential_class)!.mode === 'disabled'
-      ) {
-        disabledSkipped += 1;
-        continue;
-      }
-
       const [already] = await ctx.db<{ id: string }[]>`
         select id from endpoint_credential_events
         where source = ${input.source} and event_id = ${ev.event_id}`;
@@ -459,6 +457,7 @@ export const endpointCredsEventsIngest = defineCapability({
                    due_at
             from endpoint_credential_cases
             where ${sameFile(sp, ev, osFamily)} and status = 'open'
+            order by exact_path_hash = ${ev.exact_hash} desc
             limit 1
             for update`;
           const credentialClass = ev.credential_class ?? openCase?.credential_class;
@@ -747,12 +746,16 @@ export const endpointCredsWeeklySummary = defineCapability({
           files_prev_7d: number;
         }[]
       >`
-        with writes as (
-          -- The hash of the case, because events from before the OS family was known keep theirs.
+        with linux as (
+          select distinct machine_key from endpoint_credential_events where os_family = 'linux'
+        ), writes as (
+          -- Events from before their machine reported linux keep the hash that folds case.
           select e.credential_class, e.machine_key, e.observed_at,
-                 e.machine_key || ':' || coalesce(c.path_hash, e.path_hash) as file
+                 e.machine_key || ':' || case
+                   when e.os_family = 'unknown' and l.machine_key is not null then e.exact_path_hash
+                   else e.path_hash end as file
           from endpoint_credential_events e
-          left join endpoint_credential_cases c on c.id = e.case_id
+          left join linux l on l.machine_key = e.machine_key
           where e.event_kind in ('created', 'modified')
             and e.observed_at > ${priorWindowStart}
             and e.observed_at <= ${now}
