@@ -44,7 +44,7 @@ One **Unanswered work** notice counts everything high or critical that has waite
 
 It repeats every 4 hours while critical work was active in the last 24 hours, otherwise once a day. It stops when each case has an assignee or is closed, and each detection has another status. An assignee set by a workflow rule counts, so give those rules an owner who watches the queue.
 
-Existing sinks that already receive new alerts or new cases also receive reminders after the upgrade. Clear the topic to stop them. PagerDuty and Opsgenie keep one incident for all reminders. Jira and Linear sinks can't receive them, because each one would open a ticket.
+After the upgrade, the topic starts on in the team inbox, unless new alerts and new cases were both turned off there. Existing sinks that already receive new alerts or new cases also receive reminders. Clear the topic to stop them. PagerDuty and Opsgenie keep one incident for all reminders. Jira and Linear sinks can't receive them, because each one would open a ticket.
 
 ## Optional alert and ticketing sinks (6 supported destinations)
 

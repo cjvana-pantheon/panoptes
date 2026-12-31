@@ -392,6 +392,20 @@ describe('log rule matches open a case', () => {
       expect(await groups()).toEqual(keys);
     }));
 
+  it('stores the whole batch when a long name has a character across the cut', () =>
+    withRuntimeTestDb(async (db) => {
+      // One pair straddles the actor limit (300), the other the shortened group name (283).
+      const prefix = 'system:serviceaccount:demo:'.length;
+      const name = 'a'.repeat(282 - prefix) + '\u{1f600}' + 'b'.repeat(15) + '\u{1f600}';
+      await ingestSiem(db, NOW, [
+        adminBinding(at(-2), 'plain'),
+        adminBinding(at(-1), 'crafted', name),
+      ]);
+      expect(await db`select 1 from siem_events`).toHaveLength(2);
+      const [row] = await openCases(db);
+      expect(row?.evidence.flatMap((item) => item.group_keys)).toHaveLength(2);
+    }));
+
   it('lists what matched on the case page, once for each account', () =>
     withRuntimeTestDb(async (db) => {
       const reader = await insertAccount(db);
