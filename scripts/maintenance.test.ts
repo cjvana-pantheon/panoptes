@@ -1,6 +1,7 @@
-import { readFileSync, readdirSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { posix } from 'node:path';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { delimiter, join, posix } from 'node:path';
 import { parse, parseAllDocuments } from 'yaml';
 import { it, expect } from 'vitest';
 import { z } from 'zod';
@@ -240,7 +241,6 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   const nightlySource = read('.github/workflows/nightly.yml');
   expect(nightlySource).toContain('group: nightly-qualification');
   expect(nightlySource.match(/uses:\s+actions\/checkout@/g)?.length).toBe(6);
-  expect(nightlySource.match(/^\s+ref:\s+nightly$/gm)?.length).toBe(6);
   expect(nightlySource).toContain(
     'OPENGREP_VERSION=${{ needs.scanner-live-compat.outputs.opengrep }}'
   );
@@ -275,6 +275,105 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
 
   const pagesSource = read('.github/workflows/pages.yml');
   expect(pagesSource).not.toContain('continue-on-error: true');
+});
+
+it('tests, publishes and promotes one single commit in a nightly run', () => {
+  const job = z.object({
+    needs: z.union([z.string().transform((name) => [name]), z.array(z.string())]).default([]),
+    if: z.string().optional(),
+    permissions: z.record(z.string(), z.string()),
+    steps: z.array(
+      z.object({
+        uses: z.string().optional(),
+        run: z.string().optional(),
+        env: z.record(z.string(), z.unknown()).optional(),
+        with: z.record(z.string(), z.unknown()).optional(),
+      })
+    ),
+  });
+  const { jobs } = z
+    .object({ jobs: z.record(z.string(), job) })
+    .parse(parse(read('.github/workflows/nightly.yml')));
+
+  // A scheduled run belongs to main. It only starts a run on nightly, where GitHub gives every job
+  // the same commit.
+  const { 'start-on-nightly': start, ...onNightly } = jobs;
+  expect(start?.if).toBe("${{ github.ref != 'refs/heads/nightly' }}");
+  expect(start?.permissions).toEqual({ actions: 'write' });
+  expect(start?.steps.map(({ run }) => run).join('\n')).toContain('--ref nightly');
+  for (const [name, { needs, if: condition, steps }] of Object.entries(onNightly)) {
+    if (needs.length === 0) {
+      expect(condition, name).toBe("${{ github.ref == 'refs/heads/nightly' }}");
+    }
+    // With a branch name here, each job would start from whatever was pushed in the meantime.
+    for (const { with: options } of steps.filter(({ uses }) =>
+      uses?.startsWith('actions/checkout@')
+    )) {
+      expect(options, name).not.toHaveProperty('ref');
+    }
+  }
+
+  // Running an old run again must not put an older image back on the channel.
+  const tests = ['verify', 'e2e-and-recovery', 'buttonmash', 'scanner-live-compat'];
+  expect(jobs['still-current']?.needs.sort()).toEqual([...tests].sort());
+  expect(jobs['publish-nightly']?.needs).toEqual(
+    expect.arrayContaining(['still-current', ...tests])
+  );
+  expect(jobs['publish-nightly']?.if).toBe("${{ needs.still-current.outputs.answer == 'true' }}");
+  expect(jobs['promote-pr']?.needs).toContain('publish-nightly');
+  expect(jobs['promote-pr']?.steps.map(({ run }) => run).join('\n')).toContain(
+    '--commit "$GITHUB_SHA"'
+  );
+});
+
+it('compares the commit with the tip of nightly again in the job that publishes', () => {
+  const { jobs } = z
+    .object({
+      jobs: z.object({
+        'publish-nightly': z.object({
+          steps: z.array(
+            z.object({
+              run: z.string().optional(),
+              env: z.record(z.string(), z.unknown()).optional(),
+              if: z.string().optional(),
+              'continue-on-error': z.unknown().optional(),
+            })
+          ),
+        }),
+      }),
+    })
+    .parse(parse(read('.github/workflows/nightly.yml')));
+  const [first, ...later] = jobs['publish-nightly'].steps;
+  expect(first?.env).toEqual({ GH_TOKEN: '${{ github.token }}' });
+  expect(first).not.toHaveProperty('if');
+  expect(first).not.toHaveProperty('continue-on-error');
+  // A step without a condition does not run after a failure.
+  for (const step of later) expect(step).not.toHaveProperty('if');
+
+  // "Re-run failed jobs" keeps the commit and the answer of still-current from the first attempt.
+  const directory = mkdtempSync(join(tmpdir(), 'nightly-tip-'));
+  try {
+    const qualified = 'a'.repeat(40);
+    const publishWith = (gh: string) => {
+      writeFileSync(join(directory, 'gh'), `#!/bin/sh\n${gh}\n`, { mode: 0o755 });
+      return spawnSync('bash', ['-c', first?.run ?? ''], {
+        encoding: 'utf8',
+        timeout: 20_000,
+        env: {
+          PATH: `${directory}${delimiter}${process.env.PATH ?? ''}`,
+          GITHUB_REPOSITORY: 'example/panoptes',
+          GITHUB_SHA: qualified,
+        },
+      });
+    };
+    expect(publishWith(`echo ${qualified}`).status).toBe(0);
+    const moved = publishWith(`echo ${'b'.repeat(40)}`);
+    expect(moved.status).toBe(1);
+    expect(moved.stdout).toContain('::error title=Nothing published::');
+    expect(publishWith('exit 4').status).not.toBe(0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 it('ships written release notes with a major version', () => {

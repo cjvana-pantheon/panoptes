@@ -1,4 +1,6 @@
 export const PROMOTION_MARKER: string;
+type PromotionAction =
+  'created' | 'updated' | 'skipped_up_to_date' | 'skipped_moved_on' | 'dry_run' | 'manual_required';
 
 export function isPrCreationForbiddenError(status: number, json: unknown, text?: string): boolean;
 export function buildManualPromotionCommand(options: {
@@ -10,7 +12,8 @@ export function buildManualPromotionCommand(options: {
   bodyOut?: string;
 }): string;
 export function formatPromotionStepSummary(result: {
-  action: 'created' | 'updated' | 'skipped_up_to_date' | 'dry_run' | 'manual_required';
+  action: PromotionAction;
+  commit?: string;
   body: string;
   manualCommand?: string;
 }): string;
@@ -19,6 +22,7 @@ export function buildPromotionPrTitle(dateStamp: string): string;
 export function buildPromotionPrBody(options: {
   base?: string;
   head?: string;
+  commit?: string;
   commits?: readonly { sha: string; message: string }[];
   behindBy?: number;
   versions?: unknown;
@@ -33,6 +37,7 @@ export function reconcilePromotionPr(options: {
   token: string;
   base?: string;
   head?: string;
+  commit?: string;
   label?: string;
   versions?: unknown;
   buttonmash?: unknown;
@@ -44,7 +49,8 @@ export function reconcilePromotionPr(options: {
   dryRun?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<{
-  action: 'created' | 'updated' | 'skipped_up_to_date' | 'dry_run' | 'manual_required';
+  action: PromotionAction;
+  commit?: string;
   reason?: string;
   number?: number;
   url?: string;
