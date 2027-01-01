@@ -568,12 +568,14 @@ function stripUnicodeRegexTables(line: string): string {
   // Remove explicit `\uXXXX-\uYYYY` range pairs (both in regex literals and RegExp strings).
   let cleaned = line.replace(/\\u[0-9a-fA-F]{4}-\\u[0-9a-fA-F]{4}/g, '');
   // Remove bracketed regex character classes containing `\uXXXX` ranges or lists inside `/.../`.
-  cleaned = cleaned.replace(/\/(?:\\.|[^/\n]){1,600}\/[dgimsuvy]*/g, (match) =>
+  // A backslash is read with the character after it, or alone before the closing character: when it
+  // could be read both ways anywhere, each one would double the ways to read the line.
+  cleaned = cleaned.replace(/\/(?!\/)(?:\\.|[^/\\\n]){0,600}\\?\/[dgimsuvy]*/g, (match) =>
     match.includes('\\u') ? '//' : match
   );
   // Remove bracketed character classes inside `new RegExp(...)` / `RegExp(...)` strings.
   if (/\bRegExp\s*\(/.test(cleaned)) {
-    cleaned = cleaned.replace(/\[(?:\\.|[^\]\n]){1,600}\]/g, (match) =>
+    cleaned = cleaned.replace(/\[(?!\])(?:\\.|[^\]\\\n]){0,600}\\?\]/g, (match) =>
       match.includes('\\u') ? '[]' : match
     );
   }

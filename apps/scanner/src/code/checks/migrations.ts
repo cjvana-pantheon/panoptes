@@ -288,8 +288,9 @@ const RE = {
     /^grant\s+(.(?:(?!\son\s).)*)\s+on\s+(.(?:(?!\sto\s).)*)\s+to\s+(.+?)(?:\s+with\s+grant\s+option)?(?:\s+granted\s+by\s+\S+)?$/i,
   revoke:
     /^revoke\s+(?:grant\s+option\s+for\s+)?(.(?:(?!\son\s).)*)\s+on\s+(.(?:(?!\sfrom\s).)*)\s+from\s+(.+?)(?:\s+granted\s+by\s+\S+)?(?:\s+(?:cascade|restrict))?$/i,
+  // Each list ends at the first words that can follow it, for the same reason.
   alterDefault:
-    /^alter\s+default\s+privileges\s+(?:for\s+(?:role|user)\s+(.+?)\s+)?(?:in\s+schema\s+(.+?)\s+)?(grant|revoke)\s+(?:grant\s+option\s+for\s+)?(.+?)\s+on\s+(tables|functions|routines|sequences|types|schemas)\s+(?:to|from)\s+(.+?)(?:\s+with\s+grant\s+option)?(?:\s+(?:cascade|restrict))?$/i,
+    /^alter\s+default\s+privileges\s+(?:for\s+(?:role|user)\s+(.(?:(?!\s(?:in\s+schema|grant|revoke)\s).)*)\s+)?(?:in\s+schema\s+(.(?:(?!\s(?:grant|revoke)\s).)*)\s+)?(grant|revoke)\s+(?:grant\s+option\s+for\s+)?(.(?:(?!\son\s+(?:tables|functions|routines|sequences|types|schemas)\s+(?:to|from)\s).)*)\s+on\s+(tables|functions|routines|sequences|types|schemas)\s+(?:to|from)\s+(.+?)(?:\s+with\s+grant\s+option)?(?:\s+(?:cascade|restrict))?$/i,
   createFunction: new RegExp(
     String.raw`^create\s+(?:or\s+replace\s+)?(?:function|procedure)\s+(${QNAME})\s*\(`,
     'i'

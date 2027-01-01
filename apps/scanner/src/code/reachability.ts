@@ -1303,10 +1303,18 @@ export function extractGoImports(text: string): RawImportHit[] {
   return extractGoImportsAndSymbols(text).hits;
 }
 
-const RUST_USE_STMT_RE =
-  /(?:^|[;{}])\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+(?:::\s*)?([A-Za-z_][A-Za-z0-9_]*)([^;]{0,600});/gm;
-const RUST_EXTERN_CRATE_RE =
-  /(?:^|[;{}])\s*(?:pub(?:\s*\([^)]*\))?\s+)?extern\s+crate\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b/gm;
+// A statement starts on its own line or after `;`, `{` or `}`. From a line start only blanks of that
+// line are read, so a run of empty lines is not read again from each of them. A visibility such as
+// `pub(in crate::ledger)` holds none of `(;{}`, so an open one ends at the next statement.
+const RUST_STATEMENT_START = String.raw`(?:^[^\S\n\r\u2028\u2029]*|[;{}]\s*)(?:pub(?:\s*\([^();{}]*\))?\s+)?`;
+const RUST_USE_STMT_RE = new RegExp(
+  String.raw`${RUST_STATEMENT_START}use\s+(?:::\s*)?([A-Za-z_][A-Za-z0-9_]*)([^;]{0,600});`,
+  'gm'
+);
+const RUST_EXTERN_CRATE_RE = new RegExp(
+  String.raw`${RUST_STATEMENT_START}extern\s+crate\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b`,
+  'gm'
+);
 const RUST_QUALIFIED_PATH_RE = /\b([A-Za-z_][A-Za-z0-9_]*)((?:::[A-Za-z_][A-Za-z0-9_]*){1,4})/g;
 
 function extractRustImportsAndSymbols(text: string): ExtractedImportsAndSymbols {

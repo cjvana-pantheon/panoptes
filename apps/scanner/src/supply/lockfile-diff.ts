@@ -1753,143 +1753,122 @@ function diffWorkflowPackages(
   const beforePool = [...beforePkgs];
   const afterPool = [...afterPkgs];
 
-  // 1. Remove exact unchanged matches (same action name + same ref + same comment).
+  // Each step takes the first entry with the same key that is still free, through an index: a
+  // workflow can use one action many times.
   const matchedBefore = new Set<number>();
   const matchedAfter = new Set<number>();
-  for (let ai = 0; ai < afterPool.length; ai += 1) {
-    const a = afterPool[ai];
-    if (a === undefined) continue;
-    for (let bi = 0; bi < beforePool.length; bi += 1) {
-      if (matchedBefore.has(bi)) continue;
-      const b = beforePool[bi];
-      if (b === undefined) continue;
-      if (
-        b.name.toLowerCase() === a.name.toLowerCase() &&
-        exactSignature(b) === exactSignature(a)
-      ) {
-        matchedBefore.add(bi);
-        matchedAfter.add(ai);
-        break;
-      }
-    }
+  const nameOf = (pkg: LockedPackage): string => pkg.name.toLowerCase();
+
+  // 1. Remove exact unchanged matches (same action name + same ref + same comment).
+  const takeUnchanged = lowestUnused(
+    beforePool,
+    matchedBefore,
+    (pkg) => `${nameOf(pkg)}\0${exactSignature(pkg)}`
+  );
+  for (const [ai, a] of afterPool.entries()) {
+    if (takeUnchanged(a) !== undefined) matchedAfter.add(ai);
   }
 
   // 2. Pair same action `owner/repo[/subpath]` with changed ref / SHA / tag.
-  for (let ai = 0; ai < afterPool.length; ai += 1) {
+  const takeSameName = lowestUnused(beforePool, matchedBefore, nameOf);
+  for (const [ai, a] of afterPool.entries()) {
     if (matchedAfter.has(ai)) continue;
-    const a = afterPool[ai];
-    if (a === undefined) continue;
-    for (let bi = 0; bi < beforePool.length; bi += 1) {
-      if (matchedBefore.has(bi)) continue;
-      const b = beforePool[bi];
-      if (b === undefined) continue;
-      if (b.name.toLowerCase() !== a.name.toLowerCase()) continue;
-      matchedBefore.add(bi);
-      matchedAfter.add(ai);
+    const b = takeSameName(a);
+    if (b === undefined) continue;
+    matchedAfter.add(ai);
 
-      const bAct = b.action;
-      const aAct = a.action;
-      const sameTagDifferentSha =
-        bAct !== undefined &&
-        aAct !== undefined &&
-        bAct.pinnedBySha &&
-        aAct.pinnedBySha &&
-        bAct.ref.toLowerCase() !== aAct.ref.toLowerCase() &&
-        bAct.versionComment !== null &&
-        bAct.versionComment === aAct.versionComment;
+    const bAct = b.action;
+    const aAct = a.action;
+    const sameTagDifferentSha =
+      bAct !== undefined &&
+      aAct !== undefined &&
+      bAct.pinnedBySha &&
+      aAct.pinnedBySha &&
+      bAct.ref.toLowerCase() !== aAct.ref.toLowerCase() &&
+      bAct.versionComment !== null &&
+      bAct.versionComment === aAct.versionComment;
 
-      const shaMutatedWithoutTag =
-        bAct !== undefined &&
-        aAct !== undefined &&
-        bAct.pinnedBySha &&
-        aAct.pinnedBySha &&
-        bAct.ref.toLowerCase() !== aAct.ref.toLowerCase() &&
-        aAct.versionComment === null;
+    const shaMutatedWithoutTag =
+      bAct !== undefined &&
+      aAct !== undefined &&
+      bAct.pinnedBySha &&
+      aAct.pinnedBySha &&
+      bAct.ref.toLowerCase() !== aAct.ref.toLowerCase() &&
+      aAct.versionComment === null;
 
-      const integrityChanged = !sameIntegrity(b, a);
-      const cmp =
-        bAct?.versionComment !== null &&
-        aAct?.versionComment !== null &&
-        bAct !== undefined &&
-        aAct !== undefined
-          ? compareSemver(bAct.versionComment, aAct.versionComment)
-          : compareSemver(b.version, a.version);
+    const integrityChanged = !sameIntegrity(b, a);
+    const cmp =
+      bAct?.versionComment !== null &&
+      aAct?.versionComment !== null &&
+      bAct !== undefined &&
+      aAct !== undefined
+        ? compareSemver(bAct.versionComment, aAct.versionComment)
+        : compareSemver(b.version, a.version);
 
-      let kind: DeltaKind = 'source_changed';
-      let semverJump: SemverJumpKind = 'git_or_url';
-      if (sameTagDifferentSha) {
-        kind = 'integrity_changed_same_version';
-        semverJump = 'same_version';
-      } else if (shaMutatedWithoutTag) {
-        kind = 'source_changed';
-        semverJump = 'git_or_url';
-      } else if (cmp !== null && cmp !== 0) {
-        kind = cmp < 0 ? 'upgraded' : 'downgraded';
-        semverJump = classifySemverJump(
-          bAct?.versionComment ?? b.version,
-          aAct?.versionComment ?? a.version,
-          false
-        );
-      }
-
-      const actionTagPrecision = classifyActionVersionComment(
-        aAct?.versionComment ?? bAct?.versionComment
+    let kind: DeltaKind = 'source_changed';
+    let semverJump: SemverJumpKind = 'git_or_url';
+    if (sameTagDifferentSha) {
+      kind = 'integrity_changed_same_version';
+      semverJump = 'same_version';
+    } else if (shaMutatedWithoutTag) {
+      kind = 'source_changed';
+      semverJump = 'git_or_url';
+    } else if (cmp !== null && cmp !== 0) {
+      kind = cmp < 0 ? 'upgraded' : 'downgraded';
+      semverJump = classifySemverJump(
+        bAct?.versionComment ?? b.version,
+        aAct?.versionComment ?? a.version,
+        false
       );
-
-      deltas.push({
-        ecosystem: 'github-actions',
-        lockfileKind: 'github-workflow',
-        file,
-        name: a.name,
-        kind,
-        semverJump,
-        before: b,
-        after: a,
-        integrityChanged,
-        sourceChanged: bAct?.ref !== aAct?.ref,
-        installScriptAddedInLockfile: false,
-        peerOrTransitiveChanged: false,
-        actionTagPrecision,
-      });
-      break;
     }
+
+    const actionTagPrecision = classifyActionVersionComment(
+      aAct?.versionComment ?? bAct?.versionComment
+    );
+
+    deltas.push({
+      ecosystem: 'github-actions',
+      lockfileKind: 'github-workflow',
+      file,
+      name: a.name,
+      kind,
+      semverJump,
+      before: b,
+      after: a,
+      integrityChanged,
+      sourceChanged: bAct?.ref !== aAct?.ref,
+      installScriptAddedInLockfile: false,
+      peerOrTransitiveChanged: false,
+      actionTagPrecision,
+    });
   }
 
   // 3. Detect owner transfer / fork hijack: same repo name (and optional subpath), different owner!
-  for (let ai = 0; ai < afterPool.length; ai += 1) {
-    if (matchedAfter.has(ai)) continue;
-    const a = afterPool[ai];
-    if (a === undefined || a.action === undefined) continue;
-    for (let bi = 0; bi < beforePool.length; bi += 1) {
-      if (matchedBefore.has(bi)) continue;
-      const b = beforePool[bi];
-      if (b === undefined || b.action === undefined) continue;
-      if (
-        b.action.repo.toLowerCase() === a.action.repo.toLowerCase() &&
-        b.action.subpath === a.action.subpath &&
-        b.action.owner.toLowerCase() !== a.action.owner.toLowerCase()
-      ) {
-        matchedBefore.add(bi);
-        matchedAfter.add(ai);
-        deltas.push({
-          ecosystem: 'github-actions',
-          lockfileKind: 'github-workflow',
-          file,
-          name: a.name,
-          kind: 'source_changed',
-          semverJump: 'git_or_url',
-          before: b,
-          after: a,
-          integrityChanged: !sameIntegrity(b, a),
-          sourceChanged: true,
-          installScriptAddedInLockfile: false,
-          peerOrTransitiveChanged: false,
-          actionOwnerChanged: true,
-          actionPreviousOwner: b.action.owner,
-        });
-        break;
-      }
-    }
+  // With the same owner the name would be the same too, and step 2 leaves no such pair.
+  const takeSameRepo = lowestUnused(beforePool, matchedBefore, (pkg) =>
+    JSON.stringify([pkg.action?.repo.toLowerCase(), pkg.action?.subpath])
+  );
+  for (const [ai, a] of afterPool.entries()) {
+    if (matchedAfter.has(ai) || a.action === undefined) continue;
+    const b = takeSameRepo(a);
+    if (b?.action === undefined) continue;
+    matchedAfter.add(ai);
+    deltas.push({
+      ecosystem: 'github-actions',
+      lockfileKind: 'github-workflow',
+      file,
+      name: a.name,
+      kind: 'source_changed',
+      semverJump: 'git_or_url',
+      before: b,
+      after: a,
+      integrityChanged: !sameIntegrity(b, a),
+      sourceChanged: true,
+      installScriptAddedInLockfile: false,
+      peerOrTransitiveChanged: false,
+      actionOwnerChanged: true,
+      actionPreviousOwner: b.action.owner,
+    });
   }
 
   // 4. Remaining newly added or removed actions.

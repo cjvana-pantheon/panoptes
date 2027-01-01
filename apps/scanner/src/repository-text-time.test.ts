@@ -6,14 +6,15 @@ import { describe, expect, it } from 'vitest';
 import { readMigrations } from './code/checks/migrations.js';
 import { checkWorkflowText } from './code/checks/workflows.js';
 import { markFor } from './code/marks.js';
-import { extractGoImports, extractPythonImports } from './code/reachability.js';
+import { extractGoImports, extractPythonImports, extractRustImports } from './code/reachability.js';
 import {
   parseLikelyRequirements,
   parseRequirements,
   parseRustToolchain,
   parseYarnLock,
 } from './inventory/parse.js';
-import { parseLockfile } from './supply/lockfile-diff.js';
+import { extractCapabilitiesFromFiles } from './supply/capabilities.js';
+import { diffLockfiles, parseLockfile } from './supply/lockfile-diff.js';
 
 const MOST_SECONDS = 5;
 const SIZE = 300_000;
@@ -44,6 +45,15 @@ const migration = (sql: string) =>
     paths: ['supabase/migrations/1_ledger.sql'],
     read: () => Promise.resolve(`${sql};\ncreate table public.ledger (id int);`),
   });
+const pins = (version: number, count = 6_000): string =>
+  `jobs:\n  build:\n    steps:\n${Array.from(
+    { length: count },
+    (_, index) => `      - uses: acme/ledger@v${version}.${index}.0\n`
+  ).join('')}`;
+const signsOf = (content: string): string[] =>
+  extractCapabilitiesFromFiles([{ path: 'index.js', content }]).evidence.map(
+    (sign) => sign.indicator
+  );
 
 const CASES: [name: string, read: () => unknown, expected: unknown][] = [
   [
@@ -153,6 +163,41 @@ const CASES: [name: string, read: () => unknown, expected: unknown][] = [
     async () => (await migration(`revoke select${many(' on a')}`)).tables.size,
     1,
   ],
+  [
+    'default privileges with no object kind',
+    async () =>
+      (
+        await migration(
+          `alter default privileges for role a${many(' in schema b', SIZE / 15)}${many(' grant c', SIZE / 15)}`
+        )
+      ).counts.defaultsNotFollowed,
+    0,
+  ],
+  [
+    'Rust imports after many empty lines',
+    () => extractRustImports(`${many('\n')}use acme::Ledger;`),
+    [{ pkg: 'acme', line: SIZE + 1 }],
+  ],
+  ...(
+    [
+      ['never close', ''],
+      ['close at the end', ')'],
+    ] as const
+  ).map(([what, end]): [string, () => unknown, unknown] => [
+    `Rust visibilities that ${what}`,
+    () => extractRustImports(`use acme::Ledger;\n${many(';pub(')}${end}`),
+    [{ pkg: 'acme', line: 1 }],
+  ]),
+  [
+    'a workflow that changes one action many times',
+    () =>
+      diffLockfiles('github-workflow', pins(1), pins(2), '.github/workflows/ci.yml').filter(
+        (delta) => delta.kind === 'upgraded'
+      ).length,
+    6_000,
+  ],
+  ['a slash before many escapes', () => signsOf(`/${'\\u'.repeat(32)}`), []],
+  ['a class of many escapes', () => signsOf(`RegExp("[${'\\u'.repeat(32)}`), []],
   [
     'a line of many scan marks',
     () => markFor([`${many('// nosemgrep ', 6 * SIZE)}${LINE_SEPARATOR}x`], 1),
