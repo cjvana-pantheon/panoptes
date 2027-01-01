@@ -20,6 +20,7 @@ import {
 import {
   parseSiemQuery,
   siemAccountExclusion,
+  siemAddressExclusion,
   type SiemIocType,
   type SiemOutcome,
   type SiemQueryClause,
@@ -28,6 +29,7 @@ import {
   type SiemSourceType,
   type SiemWafAction,
 } from '@panoptes/core/siem';
+import { normalizeIpAddress, parseCidr } from '@panoptes/core/edr';
 import { type FormEvent, type ReactNode, useId, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import { errorCodeOf } from '../api.js';
@@ -73,6 +75,8 @@ export const SIEM_SOURCE_TYPES = [
   'k8s_audit',
   'dns_query',
   'scm_audit',
+  'network_flow',
+  'vault_audit',
   'ebpf_edr',
   'app_activity',
   'custom',
@@ -411,6 +415,10 @@ export function siemSourceTypeLabel(sourceType: string): string {
       return 'DNS Query';
     case 'scm_audit':
       return 'SCM Audit';
+    case 'network_flow':
+      return 'Network Flow';
+    case 'vault_audit':
+      return 'Vault Audit';
     case 'ebpf_edr':
       return 'eBPF EDR';
     case 'app_activity':
@@ -796,6 +804,29 @@ function readExclusionLine(line: string): { account: string; program: string | u
     : { account: text.slice(0, space), program: text.slice(space + 1) };
 }
 
+/** Looks like an address or a network, such as `10.0.8.*`, `10.0.8.1:443` or `fd00::/129`. */
+const ADDRESS_LIKE =
+  /^(?:\d{1,3}(?:\.(?:\d{1,3}|\*)){2,3}(?::\d+)?|(?=.*::)\[?[0-9a-f:.]+\]?(?:%[\w.-]+)?(?::\d+)?)(?:\/\d*)?$/i;
+
+/** The conditions for a line, or null when it is no exclusion or would ignore everyone. */
+function exclusionForLine(line: string): SiemRuleCondition[] | null {
+  const { account, program } = readExclusionLine(line);
+  const network = parseCidr(account);
+  const address = normalizeIpAddress(account);
+  if (network || address) {
+    // `10.0.8.5/24` covers 256 addresses, which the line doesn't show.
+    const shown = network ? network.canonical === account : true;
+    return program === undefined && shown && network?.prefix !== 0
+      ? siemAddressExclusion(address ?? account)
+      : null;
+  }
+  if (ADDRESS_LIKE.test(account)) return null;
+  if (!account || account === '*' || account.length > 300 || (program?.length ?? 0) > 300) {
+    return null;
+  }
+  return siemAccountExclusion(account, program);
+}
+
 /** One line per exclusion, or null when a line can't say exactly what one of them does. */
 export function ruleExclusionLines(definitionText: string): string[] | null {
   const rule = parseExcludableRule(definitionText);
@@ -804,20 +835,16 @@ export function ruleExclusionLines(definitionText: string): string[] | null {
   for (const group of rule.except ?? []) {
     const actor = group.find((c) => c.field === 'actor');
     const program = group.find((c) => c.field === 'user_agent')?.prefix;
-    const account =
-      typeof actor?.prefix === 'string' ? `${actor.prefix}*` : (actor?.equals ?? undefined);
-    if (typeof account !== 'string' || (program !== undefined && typeof program !== 'string')) {
+    const client =
+      typeof actor?.prefix === 'string'
+        ? `${actor.prefix}*`
+        : (actor?.equals ?? group.find((c) => c.field === 'src_ip')?.cidr);
+    if (typeof client !== 'string' || (program !== undefined && typeof program !== 'string')) {
       return null;
     }
-    const line = program === undefined ? account : `${account} ${program}`;
-    const read = readExclusionLine(line);
-    if (
-      !read.account ||
-      /[\r\n]/.test(line) ||
-      !sameConditions(group, siemAccountExclusion(read.account, read.program))
-    ) {
-      return null;
-    }
+    const line = program === undefined ? client : `${client} ${program}`;
+    const conditions = exclusionForLine(line);
+    if (/[\r\n]/.test(line) || !conditions || !sameConditions(group, conditions)) return null;
     lines.push(line);
   }
   return lines;
@@ -839,11 +866,16 @@ export function withExclusionLines(
   }
   const except: SiemRuleCondition[][] = [];
   for (const line of lines) {
-    const { account, program } = readExclusionLine(line);
-    if (account === '*' || account.length > 300 || (program?.length ?? 0) > 300) {
-      return { ok: false, error: `Check this line: ${line.slice(0, 80)}` };
+    const conditions = exclusionForLine(line);
+    if (!conditions) {
+      const network = parseCidr(line);
+      const hint =
+        network && network.prefix !== 0 && network.canonical !== line
+          ? ` That network is ${network.canonical}.`
+          : '';
+      return { ok: false, error: `Check this line: ${line.slice(0, 80)}${hint}` };
     }
-    except.push(siemAccountExclusion(account, program));
+    except.push(conditions);
   }
   const { except: _previous, ...rest } = rule;
   void _previous;
@@ -3351,12 +3383,12 @@ export function SiemWorkspace(): ReactNode {
               <p className="text-xs text-muted">
                 This rule ignores an account only when it uses the program next to it. The same
                 account used from another program still matches. Without a program, the rule ignores
-                everything the account does.
+                everything the account does. It ignores everything from an address.
               </p>
               <Field
-                label="Accounts and programs"
+                label="Accounts, programs and addresses"
                 htmlFor={exclusionLinesId}
-                hint="One per line: the account as the event shows it, a space, then how its user agent starts. End an account with * to match every account that starts that way."
+                hint="One per line: the account as the event shows it, a space, then how its user agent starts. End an account with * to match every account that starts that way. For a client without an account, enter its address or network, such as 10.0.8.0/24."
               >
                 <textarea
                   id={exclusionLinesId}

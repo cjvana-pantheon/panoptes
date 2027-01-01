@@ -1294,6 +1294,8 @@ export async function runBehavioralAnalysis(
                  http_path, http_status, waf_action, user_agent, tags, indicators, attrs, raw_digest
           from public.siem_events
           where observed_at >= ${since} and observed_at <= ${now}
+            -- Flow logs name no account and would fill the limit. Only known bad addresses matter.
+            and (source_type <> 'network_flow' or tags && '{ioc_hit}')
           order by observed_at desc, id desc
           limit ${CROSS_LAYER_SIEM_LIMIT}
         ) recent_siem

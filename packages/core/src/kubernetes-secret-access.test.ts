@@ -29,7 +29,7 @@ const native = (read: Read = {}) => ({
   verb: read.verb ?? 'list',
   user: { username: 'user' in read ? read.user : API_SERVICE },
   ...(read.as ? { impersonatedUser: { username: read.as } } : {}),
-  sourceIPs: ['192.0.2.50'],
+  sourceIPs: ['10.0.2.50'],
   userAgent: read.agent ?? 'kubectl/v1.36.0',
   objectRef: {
     resource: read.resource ?? 'secrets',
@@ -51,7 +51,7 @@ const gke = (method: string, path: string, payload: Record<string, unknown> = {}
     methodName: method,
     resourceName: path,
     authenticationInfo: { principalEmail: 'ops@northwind.example' },
-    requestMetadata: { callerIp: '192.0.2.50', callerSuppliedUserAgent: 'kubectl/v1.36.0' },
+    requestMetadata: { callerIp: '10.0.2.50', callerSuppliedUserAgent: 'kubectl/v1.36.0' },
     status: {},
     ...payload,
   },
@@ -100,7 +100,7 @@ describe('one request that reads many Kubernetes secrets', () => {
           principalSubject: 'principal://iam.googleapis.com/pools/demo/subject/ci',
           authoritySelector: controller,
         },
-        requestMetadata: { callerIp: '192.0.2.50', callerSuppliedUserAgent: agent },
+        requestMetadata: { callerIp: '10.0.2.50', callerSuppliedUserAgent: agent },
       }),
     ],
     [
@@ -110,7 +110,7 @@ describe('one request that reads many Kubernetes secrets', () => {
           principalEmail: 'ops@northwind.example',
           authoritySelector: controller,
         },
-        requestMetadata: { callerIp: '192.0.2.50', callerSuppliedUserAgent: agent },
+        requestMetadata: { callerIp: '10.0.2.50', callerSuppliedUserAgent: agent },
       }),
     ],
   ])('alerts on %s', (_name, record) => {
@@ -151,7 +151,7 @@ describe('one request that reads many Kubernetes secrets', () => {
       'GKE, the controller manager',
       gke('io.k8s.core.v1.secrets.list', 'core/v1/secrets', {
         authenticationInfo: { principalEmail: controller },
-        requestMetadata: { callerIp: '192.0.2.50', callerSuppliedUserAgent: agent },
+        requestMetadata: { callerIp: '10.0.2.50', callerSuppliedUserAgent: agent },
       }),
     ],
     [

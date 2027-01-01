@@ -265,6 +265,8 @@ export const SIEM_INGEST_FORMATS = [
   'k8s_audit',
   'dns_query',
   'scm_audit',
+  'network_flow',
+  'vault_audit',
 ] as const;
 
 export const siemIngestInputSchema = z.strictObject({
@@ -2386,7 +2388,8 @@ async function loadCorrelatedAttackStories(
     where observed_at >= ${since}
       and (
         severity in ('medium', 'high', 'critical')
-        or outcome in ('blocked', 'denied')
+        -- A firewall refuses strangers all day, which would push out everything else.
+        or (outcome in ('blocked', 'denied') and source_type <> 'network_flow')
       )
     order by observed_at desc
     limit 1000`;

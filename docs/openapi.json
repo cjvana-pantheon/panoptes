@@ -73411,7 +73411,9 @@
                       "waf_http",
                       "k8s_audit",
                       "dns_query",
-                      "scm_audit"
+                      "scm_audit",
+                      "network_flow",
+                      "vault_audit"
                     ],
                     "type": "string"
                   },
@@ -75210,6 +75212,8 @@
                       "k8s_audit",
                       "dns_query",
                       "scm_audit",
+                      "network_flow",
+                      "vault_audit",
                       "ebpf_edr",
                       "app_activity",
                       "custom"
@@ -75381,6 +75385,8 @@
                                   "k8s_audit",
                                   "dns_query",
                                   "scm_audit",
+                                  "network_flow",
+                                  "vault_audit",
                                   "ebpf_edr",
                                   "app_activity",
                                   "custom"
@@ -75561,6 +75567,8 @@
                       "k8s_audit",
                       "dns_query",
                       "scm_audit",
+                      "network_flow",
+                      "vault_audit",
                       "ebpf_edr",
                       "app_activity",
                       "custom"
@@ -75642,6 +75650,8 @@
                                   "k8s_audit",
                                   "dns_query",
                                   "scm_audit",
+                                  "network_flow",
+                                  "vault_audit",
                                   "ebpf_edr",
                                   "app_activity",
                                   "custom"
@@ -91004,7 +91014,9 @@
                 "waf_http",
                 "k8s_audit",
                 "dns_query",
-                "scm_audit"
+                "scm_audit",
+                "network_flow",
+                "vault_audit"
               ],
               "type": "string"
             }
@@ -91035,7 +91047,9 @@
                           "waf_http",
                           "k8s_audit",
                           "dns_query",
-                          "scm_audit"
+                          "scm_audit",
+                          "network_flow",
+                          "vault_audit"
                         ],
                         "type": "string"
                       },

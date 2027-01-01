@@ -32,6 +32,8 @@ export const SIEM_SOURCE_TYPES = [
   'k8s_audit',
   'dns_query',
   'scm_audit',
+  'network_flow',
+  'vault_audit',
   'ebpf_edr',
   'app_activity',
   'custom',
@@ -47,6 +49,8 @@ export const SIEM_PARSER_FORMATS = [
   'k8s_audit',
   'dns_query',
   'scm_audit',
+  'network_flow',
+  'vault_audit',
 ] as const;
 export type SiemParserFormat = (typeof SIEM_PARSER_FORMATS)[number];
 
@@ -339,6 +343,24 @@ function uniqueBounded(
   return out;
 }
 
+/** Private, shared, loopback and link-local addresses: a client here, not one on the internet. */
+const INTERNAL_NETWORKS = [
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  '100.64.0.0/10',
+  '127.0.0.0/8',
+  '169.254.0.0/16',
+  'fc00::/7',
+  'fe80::/10',
+  '::1/128',
+];
+const INTERNAL_CIDRS = INTERNAL_NETWORKS.map(parseCidr).filter((cidr) => cidr !== null);
+
+function isInternalAddress(ip: string): boolean {
+  return INTERNAL_CIDRS.some((cidr) => ipMatchesCidr(ip, cidr));
+}
+
 const WAF_SENSITIVE_PROBE_SEGMENTS: readonly string[] = [
   '/.env',
   '/.git',
@@ -439,6 +461,25 @@ function requestHasShellCommand(request: string): boolean {
   );
 }
 
+/** Whether a path in lower case is the Jenkins script console, for the server or for one agent. */
+function isJenkinsScriptConsole(path: string): boolean {
+  const names = (path.split('?', 1)[0] ?? '')
+    .split('/')
+    .map((name) => name.split(';', 1)[0] ?? '')
+    .filter((name) => name !== '' && name !== '.');
+  const last = names.at(-1);
+  if (last === 'scripttext') return true;
+  const parent = names.at(-2);
+  // `script` is an ordinary name, so it counts only where Jenkins has its console.
+  return (
+    last === 'script' &&
+    (parent === undefined ||
+      parent === 'manage' ||
+      parent === 'jenkins' ||
+      names.at(-3) === 'computer')
+  );
+}
+
 /** Linear-time HTTP attack-signal classifier for WAF telemetry tagging (zero backtracking regexes). */
 function classifyHttpAttackTags(path: string | undefined, userAgent: string | undefined): string[] {
   const tags: string[] = [];
@@ -483,6 +524,7 @@ function classifyHttpAttackTags(path: string | undefined, userAgent: string | un
   ) {
     tags.push('ssrf', 'attack');
   }
+  if (variants.some(isJenkinsScriptConsole)) tags.push('ci_script_console');
   if (requestHasShellCommand(boundedPath)) {
     tags.push('shell_command', 'rce', 'attack');
   } else if (
@@ -757,6 +799,25 @@ function looksLikeDnsQueryText(line: string): boolean {
 // 3. Auto-Format Detector & 8 Linear-Time SIEM Parsers
 // ---------------------------------------------------------------------------
 
+function isFlowRecord(obj: Record<string, unknown>): boolean {
+  const connection = isRecord(obj.jsonPayload) ? obj.jsonPayload.connection : undefined;
+  return isRecord(connection)
+    ? typeof connection.src_ip === 'string' && typeof connection.dest_ip === 'string'
+    : typeof obj.srcaddr === 'string' && typeof obj.dstaddr === 'string';
+}
+
+/** The default AWS format: version, account, interface, then eleven more fields. */
+function looksLikeAwsFlowLine(line: string): boolean {
+  const fields = line.slice(0, 512).split(' ');
+  return (
+    fields.length === 14 &&
+    /^[0-9]{1,2}$/.test(fields[0] ?? '') &&
+    // A regional NAT gateway has no interface.
+    ((fields[2] ?? '').startsWith('eni-') || fields[2] === '-') &&
+    ['OK', 'NODATA', 'SKIPDATA'].includes(fields[13] ?? '')
+  );
+}
+
 /** Detects SIEM wire format in O(n) linear time without backtracking regexes. */
 export function detectSiemFormat(rawLine: string): SiemParserFormat | null {
   if (typeof rawLine !== 'string') return null;
@@ -837,6 +898,7 @@ export function detectSiemFormat(rawLine: string): SiemParserFormat | null {
     ) {
       return 'scm_audit';
     }
+    if (isFlowRecord(parsed)) return 'network_flow';
     if (
       typeof parsed.RayID === 'string' ||
       typeof parsed.webaclId === 'string' ||
@@ -847,6 +909,12 @@ export function detectSiemFormat(rawLine: string): SiemParserFormat | null {
         (parsed.remote_addr !== undefined || parsed.status !== undefined))
     ) {
       return 'waf_http';
+    }
+    if (
+      isVaultAuditRecord(parsed) ||
+      (isRecord(parsed.jsonPayload) && isVaultAuditRecord(parsed.jsonPayload))
+    ) {
+      return 'vault_audit';
     }
     return null;
   }
@@ -859,6 +927,7 @@ export function detectSiemFormat(rawLine: string): SiemParserFormat | null {
   }
 
   if (looksLikeDnsQueryText(trimmed)) return 'dns_query';
+  if (looksLikeAwsFlowLine(trimmed)) return 'network_flow';
   if (looksLikeClfLine(trimmed)) return 'waf_http';
   if (looksLikeRfc3164(trimmed) || looksLikeRfc3339Syslog(trimmed)) return 'syslog';
 
@@ -1272,6 +1341,7 @@ function extractSyslogAuthSignals(msg: string): {
   } else if (
     lower.includes('accepted publickey') ||
     lower.includes('accepted password') ||
+    lower.includes('accepted keyboard-interactive') ||
     lower.includes('session opened')
   ) {
     action = 'auth_succeeded';
@@ -1522,6 +1592,28 @@ function parseSyslogLine(rawLine: string, options: SiemParseOptions): SiemParseL
   };
 }
 
+function awsPartition(region: unknown): string {
+  if (typeof region !== 'string') return 'aws';
+  if (region.startsWith('us-gov-')) return 'aws-us-gov';
+  return region.startsWith('cn-') ? 'aws-cn' : 'aws';
+}
+
+/**
+ * The IAM user behind a console sign-in, named the same whether it failed or not. A failed one has
+ * no ARN, and doesn't say under which path IAM keeps the user.
+ */
+function awsConsoleUser(
+  userId: Record<string, unknown> | undefined,
+  region: unknown
+): string | undefined {
+  const accountId = cleanText(userId?.accountId, 20) ?? '';
+  const userName = cleanText(userId?.userName, 200) ?? '';
+  if (userId?.type !== 'IAMUser' || !/^[0-9]{12}$/.test(accountId)) return undefined;
+  return /^[\w+=,.@-]+$/.test(userName)
+    ? `${awsPartition(region)}:${accountId}:${userName}`
+    : undefined;
+}
+
 function parseCloudAuditObject(
   obj: Record<string, unknown>,
   rawLine: string,
@@ -1640,6 +1732,9 @@ function parseCloudAuditObject(
     // How AWS records a request without credentials, such as one to a public bucket.
     if (userId?.accountId === 'anonymous') attrs.anonymous_caller = true;
     if (errorCode) attrs.error_code = errorCode;
+    const consoleUser =
+      eventName === 'ConsoleLogin' ? awsConsoleUser(userId, obj.awsRegion) : undefined;
+    if (consoleUser) attrs.console_user = consoleUser;
 
     return {
       ok: true,
@@ -3019,6 +3114,210 @@ export function parseDnsQueryLine(
   return { ok: false, reason: 'Unrecognized dns_query log format.' };
 }
 
+const DATABASE_PORTS = [
+  1433, 1521, 3306, 5432, 5984, 6379, 8086, 9042, 9200, 9300, 11211, 26257, 27017, 27018,
+];
+/** Ports above 1023 that servers listen on. A NAT gateway can give a client one of them too. */
+const SERVICE_PORTS = new Set([
+  ...DATABASE_PORTS,
+  2049,
+  2375,
+  2376,
+  2379,
+  2380,
+  3389,
+  5601,
+  5672,
+  5900,
+  5985,
+  5986,
+  6443,
+  8080,
+  8200,
+  8443,
+  9092,
+  10250,
+  10255,
+]);
+const CLIENT_PORT_MIN = 32_768;
+
+/** Whether a one-way record carries the answers of a server, going by its two ports. */
+function isFlowReply(srcPort: number | undefined, destPort: number | undefined): boolean {
+  if (srcPort === undefined || destPort === undefined) return false;
+  const [fromService, toService] = [srcPort, destPort].map(
+    (port) => (port > 0 && port < 1024) || SERVICE_PORTS.has(port)
+  );
+  if (fromService !== toService) return fromService === true;
+  return srcPort > 0 && srcPort < CLIENT_PORT_MIN && destPort >= CLIENT_PORT_MIN;
+}
+
+const IP_PROTOCOLS: Readonly<Record<string, string>> = {
+  '1': 'icmp',
+  '6': 'tcp',
+  '17': 'udp',
+  '58': 'icmpv6',
+};
+
+function wholeNumber(value: unknown, max: number): number | undefined {
+  const n = typeof value === 'string' && /^[0-9]{1,16}$/.test(value) ? Number(value) : value;
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= max ? n : undefined;
+}
+
+interface FlowRecord {
+  readonly provider: 'gcp_vpc_flow' | 'gcp_firewall' | 'aws_vpc_flow';
+  readonly time: unknown;
+  readonly srcIp: unknown;
+  readonly destIp: unknown;
+  readonly srcPort: unknown;
+  readonly destPort: unknown;
+  readonly protocol: unknown;
+  readonly bytes?: unknown;
+  readonly refused: boolean;
+  /** The source is known to be the side that connected. */
+  readonly sourceIsClient?: boolean;
+  readonly srcHost?: unknown;
+  readonly destHost?: unknown;
+}
+
+const FIREWALL_DISPOSITIONS = new Set<unknown>(['ALLOWED', 'DENIED', 'INTERCEPTED']);
+
+function readFlowRecord(line: string): FlowRecord | string {
+  if (!line.startsWith('{')) {
+    const fields = line.split(' ');
+    if (!looksLikeAwsFlowLine(line)) return 'Not a flow log line in the default AWS format.';
+    if (fields[13] !== 'OK') return 'This flow log interval has no traffic.';
+    return {
+      provider: 'aws_vpc_flow',
+      time: fields[10],
+      srcIp: fields[3],
+      destIp: fields[4],
+      srcPort: fields[5],
+      destPort: fields[6],
+      protocol: fields[7],
+      bytes: fields[9],
+      refused: fields[12] === 'REJECT',
+    };
+  }
+  let obj: unknown;
+  try {
+    obj = JSON.parse(line);
+  } catch {
+    return 'Malformed JSON for network_flow SIEM event.';
+  }
+  if (!isRecord(obj) || !isFlowRecord(obj)) return 'Unrecognized network_flow JSON structure.';
+  const payload = isRecord(obj.jsonPayload) ? obj.jsonPayload : undefined;
+  if (!payload || !isRecord(payload.connection)) {
+    return {
+      provider: 'aws_vpc_flow',
+      time: obj.start,
+      srcIp: obj.srcaddr,
+      destIp: obj.dstaddr,
+      srcPort: obj.srcport,
+      destPort: obj.dstport,
+      protocol: obj.protocol,
+      bytes: obj.bytes,
+      refused: obj.action === 'REJECT',
+    };
+  }
+  const vmName = (value: unknown) => (isRecord(value) ? value.vm_name : undefined);
+  const { connection } = payload;
+  const isFirewall = FIREWALL_DISPOSITIONS.has(payload.disposition);
+  const inbound = isRecord(payload.rule_details) && payload.rule_details.direction === 'INGRESS';
+  return {
+    provider: isFirewall ? 'gcp_firewall' : 'gcp_vpc_flow',
+    time: payload.start_time ?? obj.timestamp,
+    srcIp: connection.src_ip,
+    destIp: connection.dest_ip,
+    srcPort: connection.src_port,
+    destPort: connection.dest_port,
+    protocol: connection.protocol,
+    bytes: payload.bytes_sent,
+    refused: payload.disposition === 'DENIED' || payload.disposition === 'DROPPED',
+    // With TCP connection logging, Google names the direction of the connection.
+    sourceIsClient: isFirewall || typeof payload.connection_direction === 'string',
+    // A firewall log names the machine that the rule applies to, and the one at the other end.
+    srcHost: vmName(
+      isFirewall ? (inbound ? payload.remote_instance : payload.instance) : payload.src_instance
+    ),
+    destHost: vmName(
+      isFirewall ? (inbound ? payload.instance : payload.remote_instance) : payload.dest_instance
+    ),
+  };
+}
+
+/**
+ * Parses Google Cloud VPC flow and firewall logs, and AWS VPC flow logs. A flow log has one record
+ * for each direction. Both become an event from the client to the server, so `src_ip` is always the
+ * side that connected, and the byte count says which way the data went.
+ */
+function parseNetworkFlowLine(rawLine: string, options: SiemParseOptions): SiemParseLineResult {
+  const trimmed = rawLine.trim();
+  const flow = readFlowRecord(trimmed);
+  if (typeof flow === 'string') return { ok: false, reason: flow };
+
+  const observedAt = parseTimestampIso(flow.time) ?? parseTimestampIso(options.defaultTimestamp);
+  if (!observedAt) return { ok: false, reason: 'Network flow record has no valid time.' };
+  const from = {
+    ip: normalizeIpAddress(cleanText(flow.srcIp, 64) ?? ''),
+    port: wholeNumber(flow.srcPort, 65_535),
+    host: cleanText(flow.srcHost, 255),
+  };
+  const to = {
+    ip: normalizeIpAddress(cleanText(flow.destIp, 64) ?? ''),
+    port: wholeNumber(flow.destPort, 65_535),
+    host: cleanText(flow.destHost, 255),
+  };
+  if (from.ip === null || to.ip === null) {
+    return { ok: false, reason: 'Network flow record has no valid addresses.' };
+  }
+
+  const isReply = !flow.sourceIsClient && isFlowReply(from.port, to.port);
+  const [client, server] = isReply ? [to, from] : [from, to];
+  const clientIp = isReply ? to.ip : from.ip;
+  const serverIp = isReply ? from.ip : to.ip;
+  const path = !isInternalAddress(clientIp)
+    ? isInternalAddress(serverIp)
+      ? 'flow_from_outside'
+      : undefined
+    : isInternalAddress(serverIp)
+      ? 'flow_internal'
+      : 'flow_to_outside';
+
+  const protocol = String(wholeNumber(flow.protocol, 255) ?? '');
+  const bytes = wholeNumber(flow.bytes, Number.MAX_SAFE_INTEGER);
+  const attrs: Record<string, unknown> = {
+    ...(client.port !== undefined ? { src_port: client.port } : {}),
+    ...(server.port !== undefined ? { dest_port: server.port } : {}),
+    ...(protocol ? { protocol: IP_PROTOCOLS[protocol] ?? protocol } : {}),
+    ...(bytes !== undefined ? { [isReply ? 'bytes_to_client' : 'bytes_to_server']: bytes } : {}),
+    ...(client.host ? { src_host: client.host } : {}),
+  };
+  const sourceName = cleanText(options.defaultSourceName, 120) ?? flow.provider;
+  const address = serverIp.includes(':') ? `[${serverIp}]` : serverIp;
+
+  return {
+    ok: true,
+    event: siemEventInputSchema.parse({
+      observed_at: observedAt,
+      source_type: 'network_flow',
+      source_name: sourceName,
+      category: 'network_flow',
+      action: flow.refused ? 'connection_refused' : 'connection',
+      outcome: flow.refused ? 'blocked' : 'success',
+      severity: 'info',
+      host: server.host,
+      target: server.port === undefined ? address : `${address}:${server.port}`,
+      src_ip: clientIp,
+      dest_ip: serverIp,
+      tags: uniqueBounded(['network_flow', flow.provider, path], SIEM_MAX_TAGS, 64),
+      indicators: [...new Set([clientIp, serverIp])],
+      mitre_techniques: [],
+      attrs,
+      raw_digest: buildDigest('network_flow', sourceName, trimmed),
+    }),
+  };
+}
+
 /** Everyday GitHub Actions events, which weaken nothing. Turning a workflow off isn't one. */
 const ROUTINE_WORKFLOW_ACTIONS = new Set([
   'workflows.approve_workflow_job',
@@ -3188,6 +3487,9 @@ export function parseScmAuditLine(
     actionLower.includes('deploy_key') ||
     actionLower.includes('public_key.create') ||
     actionLower.includes('ssh_key_created') ||
+    actionLower.includes('add_ssh_key') ||
+    actionLower.includes('deploy_token') ||
+    actionLower.includes('group_access_token') ||
     actionLower.includes('personal_access_token') ||
     actionLower.includes('project_access_token') ||
     actionLower.includes('oauth_application');
@@ -3279,7 +3581,549 @@ export function parseScmAuditLine(
   };
 }
 
-/** Parses one raw SIEM line (OCSF, CEF, Syslog, Cloud Audit, WAF/HTTP, K8s Audit, DNS Query, or SCM Audit) in O(n) linear time. */
+const VAULT_MACHINE_AUTH_METHODS = new Set([
+  'cert',
+  'approle',
+  'kubernetes',
+  'aws',
+  'gcp',
+  'azure',
+]);
+
+const VAULT_HUMAN_AUTH_METHODS = new Set([
+  'userpass',
+  'ldap',
+  'okta',
+  'oidc',
+  'github',
+  'radius',
+  'saml',
+  'kerberos',
+]);
+
+const VAULT_KNOWN_AUTH_PREFIXES = [
+  'cert',
+  'approle',
+  'kubernetes',
+  'aws',
+  'gcp',
+  'azure',
+  'jwt',
+  'oidc',
+  'userpass',
+  'ldap',
+  'okta',
+  'github',
+  'radius',
+  'saml',
+  'kerberos',
+  'token',
+] as const;
+
+const VAULT_CAPABILITY_PATHS = new Set([
+  'sys/capabilities',
+  'sys/capabilities-self',
+  'sys/capabilities-accessor',
+]);
+
+/** What Vault issued before 1.10. An upgraded server still accepts these. */
+const OLD_VAULT_TOKEN = /^[sbr]\.[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9]+)?$/;
+const VAULT_TOKEN_ENDPOINTS = new Set([
+  'lookup',
+  'lookup-accessor',
+  'renew',
+  'renew-accessor',
+  'revoke',
+  'revoke-accessor',
+  'revoke-orphan',
+]);
+
+/** Vault doesn't hash the path, and a client can put a token or an accessor in it. */
+function hideVaultTokens(path: string): string {
+  const names = path.split('/');
+  const endpoint = names.findIndex(
+    (name, i) =>
+      VAULT_TOKEN_ENDPOINTS.has(name) && names[i - 1] === 'token' && names[i - 2] === 'auth'
+  );
+  return names
+    .map((name, i) =>
+      (name !== '' && endpoint >= 0 && i > endpoint) || OLD_VAULT_TOKEN.test(name)
+        ? '[redacted]'
+        : name
+    )
+    .join('/');
+}
+
+function isVaultAuditRecord(obj: Record<string, unknown>): boolean {
+  if (obj.type !== 'request' && obj.type !== 'response') return false;
+  if (!isRecord(obj.request)) return false;
+  return typeof obj.request.path === 'string' && typeof obj.request.operation === 'string';
+}
+
+function unwrapVaultAuditObject(
+  obj: Record<string, unknown>
+): { entry: Record<string, unknown>; envelope?: Record<string, unknown> } | null {
+  if (isVaultAuditRecord(obj)) return { entry: obj };
+  if (isRecord(obj.jsonPayload) && isVaultAuditRecord(obj.jsonPayload)) {
+    return { entry: obj.jsonPayload, envelope: obj };
+  }
+  return null;
+}
+
+function stripLeadingSlashes(value: string): string {
+  let i = 0;
+  while (i < value.length && value.charCodeAt(i) === 0x2f) i += 1;
+  return i > 0 ? value.slice(i) : value;
+}
+
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f) end -= 1;
+  return end < value.length ? value.slice(0, end) : value;
+}
+
+function hasVaultRootPolicy(authObj: Record<string, unknown> | undefined): boolean {
+  if (!authObj) return false;
+  const lists = [authObj.policies, authObj.token_policies, authObj.identity_policies];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim().toLowerCase() === 'root') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isVaultLoginPath(
+  relativePath: string,
+  operation: string,
+  mountType: string | undefined,
+  mountClass: string | undefined,
+  mountPoint: string | undefined
+): boolean {
+  if (mountClass === 'secret' || mountType === 'kv' || mountType === 'generic') return false;
+  if (!relativePath.startsWith('auth/')) return false;
+  if (relativePath.startsWith('auth/token/')) return false;
+  const cleanPath = stripTrailingSlashes(relativePath);
+  const mount = mountPoint ? `${stripTrailingSlashes(stripLeadingSlashes(mountPoint))}/` : '';
+  const pathInMount =
+    mount && cleanPath.startsWith(mount) ? `/${cleanPath.slice(mount.length)}` : undefined;
+  // A role can have the name `login`, and a change to it isn't a sign-in.
+  const isLogin = pathInMount
+    ? `${pathInMount}/`.startsWith('/login/')
+    : cleanPath.endsWith('/login') || cleanPath.includes('/login/');
+  if ((operation === 'update' || operation === 'create') && isLogin) {
+    return true;
+  }
+  if (
+    (operation === 'read' || operation === 'update') &&
+    ['/oidc/callback', '/saml/callback'].some((end) =>
+      pathInMount ? pathInMount === end : cleanPath.endsWith(end)
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function buildVaultActionPath(relativePath: string, isAuthPath: boolean): string {
+  const cleanPath = stripTrailingSlashes(relativePath);
+  if (!isAuthPath) return cleanPath;
+  const loginSeg = cleanPath.indexOf('/login/');
+  if (loginSeg > 0) {
+    return cleanPath.slice(0, loginSeg + '/login'.length);
+  }
+  return cleanPath;
+}
+
+function authMethodFromDisplayName(displayName: string | undefined): string | undefined {
+  if (!displayName) return undefined;
+  const lower = displayName.toLowerCase();
+  if (lower === 'root' || lower === 'token' || lower.startsWith('token-')) return 'token';
+  for (const prefix of VAULT_KNOWN_AUTH_PREFIXES) {
+    if (lower === prefix || lower.startsWith(`${prefix}-`)) {
+      return prefix;
+    }
+  }
+  return undefined;
+}
+
+function authMethodFromMetadata(meta: Record<string, unknown> | undefined): string | undefined {
+  if (!meta) return undefined;
+  if (cleanText(meta.username, 200)) {
+    return cleanText(meta.org, 200) ? 'github' : undefined;
+  }
+  if (cleanText(meta.cert_name, 200) || cleanText(meta.common_name, 300)) return 'cert';
+  if (cleanText(meta.role_name, 200)) return 'approle';
+  if (
+    cleanText(meta.service_account_namespace, 200) ||
+    cleanText(meta.service_account_name, 200) ||
+    cleanText(meta.service_account_uid, 200)
+  ) {
+    return 'kubernetes';
+  }
+  if (
+    cleanText(meta.canonical_arn, 300) ||
+    cleanText(meta.client_user_id, 200) ||
+    cleanText(meta.ami_id, 200) ||
+    cleanText(meta.auth_type, 64) === 'ec2' ||
+    cleanText(meta.auth_type, 64) === 'iam'
+  ) {
+    return 'aws';
+  }
+  if (cleanText(meta.service_account_email, 300) || cleanText(meta.service_account_id, 200)) {
+    return 'gcp';
+  }
+  if (
+    cleanText(meta.subscription_id, 200) &&
+    (cleanText(meta.resource_group_name, 200) ||
+      cleanText(meta.vm_name, 200) ||
+      cleanText(meta.vmss_name, 200) ||
+      cleanText(meta.app_id, 200))
+  ) {
+    return 'azure';
+  }
+  return undefined;
+}
+
+function resolveVaultAuthMethod(
+  isLogin: boolean,
+  relativePath: string,
+  mountType: string | undefined,
+  displayName: string | undefined,
+  meta: Record<string, unknown> | undefined
+): string | undefined {
+  if (isLogin) {
+    if (relativePath.includes('/oidc/')) return 'oidc';
+    if (relativePath.includes('/saml/')) return 'saml';
+    if (mountType) return mountType === 'aws-ec2' ? 'aws' : mountType;
+    const parts = relativePath.split('/');
+    if (parts[0] === 'auth' && parts[1]) {
+      const candidate = parts[1].toLowerCase();
+      if ((VAULT_KNOWN_AUTH_PREFIXES as readonly string[]).includes(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  const fromDisplay = authMethodFromDisplayName(displayName);
+  if (fromDisplay && fromDisplay !== 'token') return fromDisplay;
+  return authMethodFromMetadata(meta) ?? fromDisplay;
+}
+
+function isVaultMachineIdentity(
+  authMethod: string | undefined,
+  meta: Record<string, unknown> | undefined,
+  isRootToken: boolean
+): boolean {
+  if (isRootToken || !authMethod) return false;
+  if (VAULT_HUMAN_AUTH_METHODS.has(authMethod)) return false;
+  if (VAULT_MACHINE_AUTH_METHODS.has(authMethod)) return true;
+  if (authMethod === 'jwt') {
+    const hasRole = Boolean(cleanText(meta?.role, 200));
+    const hasUsername = Boolean(cleanText(meta?.username, 200));
+    return hasRole && !hasUsername;
+  }
+  return false;
+}
+
+/** Each answer of a versioned mount under `config`, `metadata` or `subkeys` has one of these. */
+const VAULT_VERSIONED_MOUNT_FIELDS = ['cas_required', 'current_version', 'subkeys'];
+
+/**
+ * Only a versioned mount has endpoints such as `metadata`. On any other, a secret can have that
+ * name. Vault logs the field names of each answer, and those tell the two apart. Without them, a
+ * `generic` mount counts as unversioned, because it is nearly always an old one.
+ */
+function isVaultVersionedMountEndpoint(
+  mountType: string | undefined,
+  responseData: unknown
+): boolean {
+  if (!isRecord(responseData) || Object.keys(responseData).length === 0) {
+    return mountType !== 'generic';
+  }
+  return VAULT_VERSIONED_MOUNT_FIELDS.some((field) => Object.hasOwn(responseData, field));
+}
+
+function isVaultKvSecretRead(
+  relativePath: string,
+  operation: string,
+  mountType: string | undefined,
+  mountPoint: string | undefined,
+  responseData: unknown
+): boolean {
+  if (operation !== 'read') return false;
+  const isKvMount =
+    mountType === 'kv' ||
+    mountType === 'generic' ||
+    (mountType === undefined &&
+      (relativePath.startsWith('secret/') || relativePath.startsWith('kv/')));
+  if (!isKvMount) return false;
+
+  let subpath: string | undefined;
+  const cleanMount = mountPoint ? stripTrailingSlashes(stripLeadingSlashes(mountPoint)) : '';
+  if (cleanMount && relativePath.startsWith(`${cleanMount}/`)) {
+    subpath = relativePath.slice(cleanMount.length + 1);
+  } else {
+    const firstSlash = relativePath.indexOf('/');
+    if (firstSlash <= 0) return false;
+    subpath = relativePath.slice(firstSlash + 1);
+  }
+
+  subpath = stripLeadingSlashes(subpath);
+  if (subpath.length === 0) return false;
+  const cleanSub = stripTrailingSlashes(subpath);
+  if (cleanSub.length === 0) return false;
+
+  if (
+    cleanSub === 'config' ||
+    cleanSub === 'metadata' ||
+    cleanSub.startsWith('metadata/') ||
+    cleanSub === 'subkeys' ||
+    cleanSub.startsWith('subkeys/') ||
+    cleanSub === 'delete' ||
+    cleanSub.startsWith('delete/') ||
+    cleanSub === 'undelete' ||
+    cleanSub.startsWith('undelete/') ||
+    cleanSub === 'destroy' ||
+    cleanSub.startsWith('destroy/') ||
+    cleanSub === 'data'
+  ) {
+    return !isVaultVersionedMountEndpoint(mountType, responseData);
+  }
+  return true;
+}
+
+/**
+ * Vault answers many refused requests, failed logins among them, with a lone `error` in the response
+ * data and no error on the entry. This is the test that Vault itself uses.
+ */
+function isVaultErrorResponse(response: Record<string, unknown> | undefined): boolean {
+  if (!isRecord(response?.data) || !Object.hasOwn(response.data, 'error')) return false;
+  return Object.keys(response.data).every((key) => key === 'error' || key === 'data');
+}
+
+function parseVaultAuditObject(
+  obj: Record<string, unknown>,
+  rawLine: string,
+  options: SiemParseOptions
+): SiemParseLineResult {
+  const unwrapped = unwrapVaultAuditObject(obj);
+  if (!unwrapped) {
+    return { ok: false, reason: 'Unrecognized vault_audit JSON structure.' };
+  }
+  const { entry, envelope } = unwrapped;
+  const entryType = entry.type === 'response' ? 'response' : 'request';
+  const req = entry.request as Record<string, unknown>;
+  const resp = isRecord(entry.response) ? entry.response : undefined;
+
+  const observedAt =
+    parseTimestampIso(entry.time) ??
+    (envelope ? parseTimestampIso(envelope.timestamp) : null) ??
+    parseTimestampIso(options.defaultTimestamp);
+  if (!observedAt) {
+    return { ok: false, reason: 'Vault audit event missing valid timestamp.' };
+  }
+
+  const rawPath =
+    typeof req.path === 'string' ? cleanSecretScrubbed(hideVaultTokens(req.path), 500) : undefined;
+  const operation = cleanText(req.operation, 32)?.toLowerCase();
+  if (!rawPath || !operation) {
+    return { ok: false, reason: 'Vault audit event missing request.path or request.operation.' };
+  }
+
+  const nsObj = isRecord(req.namespace) ? req.namespace : undefined;
+  const rawNsPath = cleanText(nsObj?.path, 200);
+  const trimmedNsPath = rawNsPath ? stripTrailingSlashes(stripLeadingSlashes(rawNsPath)) : '';
+  const nonRootNs = trimmedNsPath.length > 0 && trimmedNsPath !== 'root' ? trimmedNsPath : '';
+  const vaultNamespace = nonRootNs || 'root';
+
+  const cleanPath = stripLeadingSlashes(rawPath);
+  if (cleanPath.length === 0) {
+    return { ok: false, reason: 'Vault audit event has empty request.path.' };
+  }
+  const relativePath =
+    nonRootNs && cleanPath.startsWith(`${nonRootNs}/`)
+      ? cleanPath.slice(nonRootNs.length + 1)
+      : cleanPath;
+  const target = cleanText(nonRootNs ? `${nonRootNs}/${relativePath}` : relativePath, 500);
+  if (!target) {
+    return { ok: false, reason: 'Vault audit event has empty target path.' };
+  }
+
+  const mountType =
+    cleanText(req.mount_type, 64)?.toLowerCase() ?? cleanText(resp?.mount_type, 64)?.toLowerCase();
+  const mountClass =
+    cleanText(req.mount_class, 32)?.toLowerCase() ??
+    cleanText(resp?.mount_class, 32)?.toLowerCase();
+  const rawMountPoint = cleanText(req.mount_point, 200) ?? cleanText(resp?.mount_point, 200);
+  const relMountPoint =
+    rawMountPoint && nonRootNs && stripLeadingSlashes(rawMountPoint).startsWith(`${nonRootNs}/`)
+      ? stripLeadingSlashes(rawMountPoint).slice(nonRootNs.length + 1)
+      : rawMountPoint;
+
+  const isLogin = isVaultLoginPath(relativePath, operation, mountType, mountClass, relMountPoint);
+  const actionPath = buildVaultActionPath(
+    relativePath,
+    relativePath.startsWith('auth/') || mountClass === 'auth'
+  );
+  const action = cleanText(`${operation}:${actionPath}`, 120) ?? operation;
+
+  const topAuth =
+    isRecord(entry.auth) && Object.keys(entry.auth).length > 0 ? entry.auth : undefined;
+  const respAuth =
+    resp && isRecord(resp.auth) && Object.keys(resp.auth).length > 0 ? resp.auth : undefined;
+  const effectiveAuth = isLogin ? (respAuth ?? topAuth) : (topAuth ?? respAuth);
+  const meta =
+    effectiveAuth && isRecord(effectiveAuth.metadata) ? effectiveAuth.metadata : undefined;
+  const displayName = cleanText(effectiveAuth?.display_name, 300);
+  const isRootToken = hasVaultRootPolicy(effectiveAuth) || hasVaultRootPolicy(topAuth);
+  const authMethod = resolveVaultAuthMethod(isLogin, relativePath, mountType, displayName, meta);
+  const machineIdentity = isVaultMachineIdentity(authMethod, meta, isRootToken);
+
+  let actor: string | undefined;
+  if (isRootToken) {
+    actor = 'root';
+  } else if (authMethod === 'cert') {
+    // `cert_name` is the role, which many certificates can share.
+    const role = cleanText(meta?.cert_name, 200) ?? displayName;
+    const certificate =
+      cleanText(meta?.subject_key_id, 90) ??
+      cleanText(meta?.serial_number, 90) ??
+      cleanText(req.client_certificate_serial_number, 90);
+    actor =
+      cleanText(meta?.common_name, 300) ??
+      (role && certificate ? cleanText(`${role}/${certificate}`, 300) : (role ?? certificate));
+  } else if (authMethod === 'approle') {
+    actor = cleanText(meta?.role_name, 300) ?? displayName;
+  } else if (authMethod === 'kubernetes') {
+    const saNs = cleanText(meta?.service_account_namespace, 128);
+    const saName = cleanText(meta?.service_account_name, 128);
+    actor =
+      saNs && saName ? cleanText(`system:serviceaccount:${saNs}:${saName}`, 300) : displayName;
+  } else if (authMethod === 'gcp') {
+    actor = cleanText(meta?.service_account_email, 300) ?? displayName;
+  } else {
+    actor = displayName;
+  }
+
+  const rawRemoteAddr = cleanText(req.remote_address, 64);
+  const srcIp = rawRemoteAddr
+    ? (normalizeIpAddress(rawRemoteAddr) ?? stripIpPort(rawRemoteAddr))
+    : undefined;
+
+  const errorText =
+    typeof entry.error === 'string' ? cleanSecretScrubbed(entry.error, 500) : undefined;
+  const hasNonStringError =
+    entry.error !== undefined && entry.error !== null && typeof entry.error !== 'string';
+
+  let outcome: SiemOutcome;
+  if (entryType === 'request') {
+    outcome = 'logged';
+  } else if (!errorText && !hasNonStringError) {
+    outcome = isVaultErrorResponse(resp) ? 'failure' : 'success';
+  } else if (errorText && errorText.toLowerCase().includes('permission denied')) {
+    outcome = 'denied';
+  } else {
+    outcome = 'failure';
+  }
+
+  const tags: string[] = ['vault_audit'];
+  const mitre: string[] = [];
+  let severity: Severity = 'info';
+
+  const cleanRelPath = stripTrailingSlashes(relativePath);
+  // Vault Enterprise and OpenBao give this mount another type outside the root namespace.
+  const isSystemMount = mountType === undefined || ['system', 'ns_system'].includes(mountType);
+  // Vault logs each call twice (request and response); only responses carry rule tags.
+  if (entryType === 'response') {
+    if (outcome === 'denied') severity = 'medium';
+
+    if (isLogin) {
+      tags.push('vault_login');
+      if (authMethod === 'cert') {
+        tags.push('vault_cert_login');
+      }
+    }
+
+    if (isSystemMount && VAULT_CAPABILITY_PATHS.has(cleanRelPath)) {
+      tags.push('vault_capability_check');
+      if (machineIdentity) {
+        if (SEVERITY_RANK[severity] < SEVERITY_RANK.high) severity = 'high';
+        mitre.push('T1069');
+      }
+    }
+
+    if (isRootToken) {
+      tags.push('vault_root_token');
+      if (SEVERITY_RANK[severity] < SEVERITY_RANK.high) severity = 'high';
+      mitre.push('T1078');
+    }
+
+    if (isVaultKvSecretRead(relativePath, operation, mountType, relMountPoint, resp?.data)) {
+      tags.push('vault_secret_read');
+    }
+  }
+
+  // A device that is turned off logs the request, but no longer the response. Vault puts an error
+  // on the request when it refuses it. Only the root namespace has audit devices.
+  if (
+    (outcome === 'success' || (entryType === 'request' && !errorText && !hasNonStringError)) &&
+    operation === 'delete' &&
+    (mountType === undefined || mountType === 'system') &&
+    cleanRelPath.startsWith('sys/audit/')
+  ) {
+    tags.push('vault_audit_disabled', 'audit_tamper');
+    severity = 'critical';
+    mitre.push('T1562.008');
+  }
+
+  const attrs: Record<string, unknown> = {
+    vault_operation: operation,
+    vault_namespace: vaultNamespace,
+    vault_machine_identity: machineIdentity,
+  };
+  if (authMethod) attrs.vault_auth_method = authMethod;
+  if (mountType) attrs.vault_mount_type = mountType;
+
+  const envResource = envelope && isRecord(envelope.resource) ? envelope.resource : undefined;
+  const envLabels = envResource && isRecord(envResource.labels) ? envResource.labels : undefined;
+  const host =
+    cleanText(envLabels?.cluster_name, 255) ??
+    cleanText(envLabels?.instance_id, 255) ??
+    cleanText(entry.forwarded_from, 255);
+
+  const sourceName = cleanText(options.defaultSourceName, 120) ?? 'vault';
+
+  return {
+    ok: true,
+    event: siemEventInputSchema.parse({
+      observed_at: observedAt,
+      source_type: 'vault_audit',
+      source_name: sourceName,
+      category: 'vault_audit',
+      action,
+      outcome,
+      severity,
+      host,
+      actor,
+      target,
+      src_ip: srcIp,
+      message: cleanSecretScrubbed(
+        `vault ${entryType} ${action} ${target} by ${actor ?? 'unknown'} (${outcome})`,
+        2000
+      ),
+      tags: uniqueBounded(tags, SIEM_MAX_TAGS, 64),
+      indicators: uniqueBounded([srcIp], SIEM_MAX_INDICATORS, 256),
+      mitre_techniques: uniqueBounded(mitre, 24, 32),
+      attrs,
+      raw_digest: buildDigest('vault_audit', sourceName, rawLine),
+    }),
+  };
+}
+
+/** Parses one raw SIEM line in any of the supported formats in O(n) linear time. */
 export function parseSiemLine(
   rawLine: string,
   options: SiemParseOptions = {}
@@ -3300,6 +4144,7 @@ export function parseSiemLine(
   if (format === 'syslog') return parseSyslogLine(rawLine, options);
   if (format === 'dns_query') return parseDnsQueryLine(rawLine, options);
   if (format === 'scm_audit') return parseScmAuditLine(rawLine, options);
+  if (format === 'network_flow') return parseNetworkFlowLine(rawLine, options);
 
   const trimmed = rawLine.trim();
   if (format === 'waf_http' && !trimmed.startsWith('{')) {
@@ -3326,6 +4171,8 @@ export function parseSiemLine(
       return typeof parsed.verb !== 'string' && isRecord(parsed.protoPayload)
         ? parseCloudAuditObject(parsed, trimmed, options)
         : parseK8sAuditObject(parsed, trimmed, options);
+    case 'vault_audit':
+      return parseVaultAuditObject(parsed, trimmed, options);
   }
 }
 
@@ -4258,6 +5105,15 @@ export function siemAccountExclusion(account: string, program?: string): SiemRul
   ];
 }
 
+/** One `except` group for an expected client: an address, or a network such as `10.0.8.0/24`. */
+export function siemAddressExclusion(client: string): SiemRuleCondition[] {
+  const cidr = client.includes('/') ? client : `${client}/${client.includes(':') ? 128 : 32}`;
+  return [{ field: 'src_ip', cidr }];
+}
+
+/** Google's load balancers and health checks, which connect to every backend from these networks. */
+const GOOGLE_PROXY_NETWORKS = ['35.191.0.0/16', '130.211.0.0/22'];
+
 export const BUILTIN_SIEM_RULES: readonly SiemCorrelationRule[] = [
   {
     rule_key: 'siem:waf_probe_to_origin_5xx',
@@ -4587,6 +5443,252 @@ export const BUILTIN_SIEM_RULES: readonly SiemCorrelationRule[] = [
     },
   },
   {
+    rule_key: 'siem:internal_port_sweep',
+    title: 'One internal host reached the same port on many others',
+    description:
+      'Detects an internal address that contacts 20 or more internal hosts within 10 minutes on one port for remote access, cluster control or monitoring agents. ' +
+      'Refused connections count too.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1021', 'T1046'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'source_type', equals: 'network_flow' },
+        { field: 'tags', equals: 'flow_internal' },
+      ],
+      any_of: [
+        [
+          {
+            field: 'attrs.dest_port',
+            in: [
+              22, 135, 139, 445, 2375, 2376, 2379, 3389, 5900, 5985, 5986, 6443, 8200, 10250, 10255,
+            ],
+          },
+        ],
+        // Prometheus exporters listen here by default, and some of them run commands.
+        [
+          { field: 'attrs.dest_port', gte: 9100 },
+          { field: 'attrs.dest_port', lte: 9999 },
+        ],
+      ],
+      group_by: ['src_ip', 'attrs.dest_port'],
+      window_seconds: 600,
+      threshold: 20,
+      distinct_field: 'dest_ip',
+      distinct_threshold: 20,
+    },
+  },
+  {
+    rule_key: 'siem:outside_client_reads_many_databases',
+    title: 'One outside address received data from many databases',
+    description:
+      'Detects a public address that gets 10 KB or more in one flow from each of 5 or more internal servers within an hour, on the usual database and cache ports.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1213', 'T1048'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'source_type', equals: 'network_flow' },
+        { field: 'tags', equals: 'flow_from_outside' },
+        { field: 'attrs.bytes_to_client', gte: 10_000 },
+        { field: 'attrs.dest_port', in: DATABASE_PORTS },
+      ],
+      group_by: ['src_ip'],
+      window_seconds: 3600,
+      threshold: 5,
+      distinct_field: 'dest_ip',
+      distinct_threshold: 5,
+    },
+  },
+  {
+    rule_key: 'siem:outside_client_reads_many_ports',
+    title: 'One outside address received data from many different ports',
+    description:
+      'Detects a public address that gets 10 KB or more over TCP from each of 10 or more server ports within an hour, as when every database has a port of its own. ' +
+      'SSH, web ports and Google load balancers are left out.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1213', 'T1048'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'source_type', equals: 'network_flow' },
+        { field: 'tags', equals: 'flow_from_outside' },
+        { field: 'attrs.protocol', equals: 'tcp' },
+        { field: 'attrs.bytes_to_client', gte: 10_000 },
+        { field: 'attrs.dest_port', in: [22, 80, 443, 8080, 8443], negate: true },
+        { field: 'src_ip', cidr: GOOGLE_PROXY_NETWORKS, negate: true },
+      ],
+      group_by: ['src_ip'],
+      window_seconds: 3600,
+      threshold: 10,
+      distinct_field: 'attrs.dest_port',
+      distinct_threshold: 10,
+    },
+  },
+  {
+    rule_key: 'siem:sign_in_after_guessing',
+    title: 'Sign-in succeeded after many wrong passwords',
+    description:
+      'Detects 10 or more failed sign-ins to one account from one address, then a successful one from the same address, within 30 minutes.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1110.001', 'T1078'],
+    definition: {
+      mode: 'sequence',
+      group_by: ['src_ip', 'actor'],
+      window_seconds: 1800,
+      steps: [
+        {
+          where: [
+            { field: 'tags', equals: 'auth_failure' },
+            { field: 'attrs.console_user', exists: false },
+          ],
+          min_count: 10,
+        },
+        {
+          where: [
+            { field: 'tags', equals: 'auth' },
+            { field: 'outcome', equals: 'success' },
+            { field: 'attrs.console_user', exists: false },
+          ],
+          min_count: 1,
+        },
+      ],
+    },
+  },
+  {
+    // A failed console sign-in has another `actor` than a successful one, so this needs its own rule.
+    rule_key: 'siem:aws_sign_in_after_guessing',
+    title: 'AWS console sign-in succeeded after many wrong passwords',
+    description:
+      'Detects 10 or more failed AWS console sign-ins of one IAM user from one address, then a successful one from the same address, within 30 minutes.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1110.001', 'T1078.004'],
+    definition: {
+      mode: 'sequence',
+      group_by: ['src_ip', 'attrs.console_user'],
+      window_seconds: 1800,
+      steps: [
+        {
+          where: [
+            { field: 'action', equals: 'ConsoleLogin' },
+            { field: 'tags', equals: 'auth_failure' },
+          ],
+          min_count: 10,
+        },
+        {
+          where: [
+            { field: 'action', equals: 'ConsoleLogin' },
+            { field: 'outcome', equals: 'success' },
+          ],
+          min_count: 1,
+        },
+      ],
+    },
+  },
+  {
+    rule_key: 'siem:ssh_sign_in_to_many_accounts',
+    title: 'One address signed in to many accounts over SSH',
+    description:
+      'Detects successful SSH sign-ins to 20 or more accounts from one address within an hour.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1021.004', 'T1078'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'source_type', equals: 'syslog' },
+        { field: 'action', equals: 'auth_succeeded' },
+        { field: 'source_name', contains: 'sshd' },
+      ],
+      group_by: ['src_ip'],
+      window_seconds: 3600,
+      threshold: 20,
+      distinct_field: 'actor',
+      distinct_threshold: 20,
+    },
+  },
+  {
+    rule_key: 'siem:scm_access_key_burst',
+    title: 'One account added many keys or tokens',
+    description:
+      'Detects 5 or more SSH keys, deploy keys or access tokens that one source control account created within an hour.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1098.004', 'T1098.001'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'source_type', equals: 'scm_audit' },
+        { field: 'tags', equals: 'scm_deploy_key_or_token' },
+      ],
+      any_of: [
+        [{ field: 'action', contains: 'create' }],
+        [{ field: 'action', contains: 'added' }],
+        [{ field: 'action', contains: 'granted' }],
+        [{ field: 'action', equals: 'add_ssh_key' }],
+      ],
+      group_by: ['actor'],
+      window_seconds: 3600,
+      threshold: 5,
+    },
+  },
+  {
+    rule_key: 'siem:ci_script_console_used',
+    title: 'Jenkins script console answered a request',
+    description:
+      'Detects a successful POST to the Jenkins script console, which runs any code on the server. One match per address and hour.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1059', 'T1072'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'tags', equals: 'ci_script_console' },
+        { field: 'http_method', equals: 'POST' },
+        { field: 'http_status', gte: 200 },
+        { field: 'http_status', lt: 300 },
+        { field: 'outcome', in: ['blocked', 'denied'], negate: true },
+      ],
+      group_by: ['src_ip'],
+      window_seconds: 3600,
+      threshold: 1,
+    },
+  },
+  {
+    rule_key: 'siem:k8s_service_account_from_outside',
+    title: 'Kubernetes service account used from a public address',
+    description:
+      'Detects requests to the Kubernetes API that a service account makes from an address outside private networks. One match per account, address and hour.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1528', 'T1078.004'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'source_type', equals: 'k8s_audit' },
+        { field: 'actor', prefix: 'system:serviceaccount:', case_insensitive: false },
+        { field: 'src_ip', cidr: INTERNAL_NETWORKS, negate: true },
+      ],
+      group_by: ['actor', 'src_ip'],
+      window_seconds: 3600,
+      threshold: 1,
+    },
+  },
+  {
     rule_key: 'siem:waf_sqli_rce_block_spike',
     title: 'High-volume WAF SQLi, XSS, SSRF, or RCE exploit attempts from one IP',
     description:
@@ -4856,6 +5958,131 @@ export const BUILTIN_SIEM_RULES: readonly SiemCorrelationRule[] = [
           min_count: 1,
         },
       ],
+    },
+  },
+  {
+    rule_key: 'siem:vault_certificate_two_addresses',
+    title: 'Vault certificate used from two addresses',
+    description:
+      'Detects one Vault TLS certificate identity logging in from two or more distinct addresses within two hours. Request-only entries, failed logins, and other auth methods are left out.',
+    severity: 'critical',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1552.004', 'T1078'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'source_type', equals: 'vault_audit' },
+        { field: 'tags', equals: 'vault_cert_login' },
+        { field: 'outcome', equals: 'success' },
+      ],
+      group_by: ['actor'],
+      window_seconds: 7200,
+      threshold: 2,
+      distinct_field: 'src_ip',
+      distinct_threshold: 2,
+    },
+  },
+  {
+    rule_key: 'siem:vault_many_certificates_one_address',
+    title: 'Many Vault certificates logged in from one address',
+    description:
+      'Detects 10 or more distinct Vault TLS certificate identities logging in from one address within one hour. Failed logins, token renewals, and non-certificate auth methods are left out.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1552.004', 'T1078'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'source_type', equals: 'vault_audit' },
+        { field: 'tags', equals: 'vault_cert_login' },
+        { field: 'outcome', equals: 'success' },
+      ],
+      group_by: ['src_ip'],
+      window_seconds: 3600,
+      threshold: 10,
+      distinct_field: 'actor',
+      distinct_threshold: 10,
+    },
+  },
+  {
+    rule_key: 'siem:vault_machine_capability_check',
+    title: 'Vault machine identity checked token capabilities',
+    description:
+      'Detects a Vault machine identity calling sys/capabilities, sys/capabilities-self, or sys/capabilities-accessor. Human logins such as OIDC, LDAP, Okta, GitHub, and userpass are left out because the Vault web UI makes these calls.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1069'],
+    definition: {
+      mode: 'single',
+      where: [
+        { field: 'source_type', equals: 'vault_audit' },
+        { field: 'tags', equals: 'vault_capability_check' },
+        { field: 'attrs.vault_machine_identity', equals: true },
+      ],
+    },
+  },
+  {
+    rule_key: 'siem:vault_root_token_used',
+    title: 'Vault root token used',
+    description:
+      'Detects any completed Vault API response authenticated with a token holding the root policy. Request-only entries and non-root tokens are left out.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1078'],
+    definition: {
+      mode: 'single',
+      where: [
+        { field: 'source_type', equals: 'vault_audit' },
+        { field: 'tags', equals: 'vault_root_token' },
+      ],
+    },
+  },
+  {
+    rule_key: 'siem:vault_audit_device_disabled',
+    title: 'Vault audit device disabled',
+    description:
+      'Detects a delete on sys/audit/<name>, which turns off a Vault audit device, unless Vault refused it. ' +
+      'A device that is turned off never logs the result, so an allowed attempt that failed for another reason counts too. One match per device and hour.',
+    severity: 'critical',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1562.008'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'source_type', equals: 'vault_audit' },
+        { field: 'tags', equals: 'vault_audit_disabled' },
+      ],
+      group_by: ['source_name', 'target'],
+      window_seconds: 3600,
+      threshold: 1,
+    },
+  },
+  {
+    rule_key: 'siem:vault_bulk_secret_read',
+    title: 'Bulk Vault secret reads by one identity',
+    description:
+      'Detects one Vault identity reading 50 or more distinct KV or generic secrets within 10 minutes. Metadata listings, denied reads, and non-KV engines are left out.',
+    severity: 'high',
+    enabled: true,
+    builtin: true,
+    mitre_techniques: ['T1552'],
+    definition: {
+      mode: 'threshold',
+      where: [
+        { field: 'source_type', equals: 'vault_audit' },
+        { field: 'tags', equals: 'vault_secret_read' },
+        { field: 'outcome', equals: 'success' },
+      ],
+      group_by: ['actor'],
+      window_seconds: 600,
+      threshold: 50,
+      distinct_field: 'target',
+      distinct_threshold: 50,
     },
   },
   {
@@ -5778,27 +7005,11 @@ function isClientIocMatch(match: SiemIocMatch): boolean {
   );
 }
 
-/** Private, shared, loopback and link-local addresses: a client here, not one on the internet. */
-const INTERNAL_NETWORKS = [
-  '10.0.0.0/8',
-  '172.16.0.0/12',
-  '192.168.0.0/16',
-  '100.64.0.0/10',
-  '127.0.0.0/8',
-  '169.254.0.0/16',
-  'fc00::/7',
-  'fe80::/10',
-  '::1/128',
-];
-
 /** Without a direction or a client address, a record says nothing about an outsider. */
 function isFromOutside(event: NormalizedSiemEvent): boolean {
   const direction = event.attrs.connection_direction;
   if (direction !== undefined) return direction === 'inbound';
-  return (
-    event.src_ip !== undefined &&
-    !INTERNAL_NETWORKS.some((network) => matchIpField(event.src_ip, network))
-  );
+  return event.src_ip !== undefined && !isInternalAddress(event.src_ip);
 }
 
 /** OCSF HTTP Activity, or CEF with a request. A web firewall writes these, and so does a proxy. */

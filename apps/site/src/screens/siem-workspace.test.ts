@@ -599,12 +599,14 @@ describe('High-Volume Partitioned SIEM Workspace schemas, validators, and views'
     expect(md).toContain('Edge SQLi probe linked to container shell execution');
   });
 
-  it('supports all 11 SIEM_SOURCE_TYPES, 5 valid quick presets, DNS entropy/DGA badges, chart math, and kill-chain stages', () => {
-    expect(SIEM_SOURCE_TYPES).toHaveLength(11);
+  it('supports all 13 SIEM_SOURCE_TYPES, 5 valid quick presets, DNS entropy/DGA badges, chart math, and kill-chain stages', () => {
+    expect(SIEM_SOURCE_TYPES).toHaveLength(13);
     expect(SIEM_SOURCE_TYPES).toContain('dns_query');
     expect(SIEM_SOURCE_TYPES).toContain('scm_audit');
     expect(siemSourceTypeLabel('dns_query')).toBe('DNS Query');
     expect(siemSourceTypeLabel('scm_audit')).toBe('SCM Audit');
+    expect(siemSourceTypeLabel('network_flow')).toBe('Network Flow');
+    expect(siemSourceTypeLabel('vault_audit')).toBe('Vault Audit');
     expect(siemLayerLabel('waf_siem')).toBe('Edge/WAF');
     expect(siemLayerLabel('cloud_k8s_siem')).toBe('Cloud/SCM');
 
@@ -862,18 +864,69 @@ describe('High-Volume Partitioned SIEM Workspace schemas, validators, and views'
     expect(saved(added, ' \n')).toEqual(plain);
     expect(linesOf(plain)).toEqual([]);
 
+    const clients = saved(plain, '10.0.8.0/24\n10.0.0.4\nfd00::4\nci helm/\n');
+    expect(clients).toEqual({
+      ...plain,
+      except: [
+        [{ field: 'src_ip', cidr: '10.0.8.0/24' }],
+        [{ field: 'src_ip', cidr: '10.0.0.4/32' }],
+        [{ field: 'src_ip', cidr: 'fd00::4/128' }],
+        siemAccountExclusion('ci', 'helm/'),
+      ],
+    });
+    expect(linesOf(clients)).toEqual(['10.0.8.0/24', '10.0.0.4/32', 'fd00::4/128', 'ci helm/']);
+    expect(saved(clients, (linesOf(clients) ?? []).join('\n'))).toEqual(clients);
+
     for (const lines of [
       '*',
       '* curl/',
+      '0.0.0.0/0',
+      '::/0',
+      '10.0.0.4 curl/',
+      '10.0.8.0/33',
+      '10.0.8.256',
+      '10.0.8.*',
+      '10.0.8',
+      'fd00::/129',
+      'fd00:::4',
+      '10.0.8.1:443',
+      'fd00::1%eth0',
+      '[fd00::1]:443',
+      '::ffff:10.0.0.5/97',
       'a'.repeat(301),
       `ci ${'a'.repeat(301)}`,
       Array.from({ length: 101 }, (_, i) => `account-${i}`).join('\n'),
     ]) {
       expect(withExclusionLines(JSON.stringify(plain), lines).ok).toBe(false);
     }
+    expect(withExclusionLines(JSON.stringify(plain), '10.0.8.5/24')).toEqual({
+      ok: false,
+      error: 'Check this line: 10.0.8.5/24 That network is 10.0.8.0/24.',
+    });
+    expect(linesOf(saved(plain, '[fd00::4]\n::ffff:10.0.0.4\nbuild:2026:ci x/'))).toEqual([
+      'fd00::4/128',
+      '10.0.0.4/32',
+      'build:2026:ci x/',
+    ]);
+    for (const account of [
+      '1.0/deploy-bot',
+      '2026.1/ci-runner',
+      './runner',
+      '123.456',
+      'aa:bb:cc:dd:ee:ff',
+      'db:fe:01/worker',
+      'demo-ca/3f:a1:07',
+      'std::runner',
+    ]) {
+      expect(linesOf(saved(plain, account))).toEqual([account]);
+    }
     for (const unclear of [
       { mode: 'sequence', group_by: ['actor'], window_seconds: 60, steps: [] },
-      { ...plain, except: [[{ field: 'src_ip', cidr: '192.0.2.0/24' }]] },
+      { ...plain, except: [[{ field: 'src_ip', cidr: ['192.0.2.0/24', '10.0.0.0/8'] }]] },
+      { ...plain, except: [[{ field: 'dest_ip', cidr: '192.0.2.0/24' }]] },
+      { ...plain, except: [[{ field: 'src_ip', cidr: '192.0.2.0/24', negate: true }]] },
+      { ...plain, except: [[{ field: 'src_ip', cidr: '0.0.0.0/0' }]] },
+      { ...plain, except: [siemAccountExclusion('192.0.2.5')] },
       { ...plain, except: [[{ field: 'actor', equals: 'ci' }]] },
       { ...plain, except: [[...siemAccountExclusion('ci'), { field: 'host', equals: 'a' }]] },
       { ...plain, except: [siemAccountExclusion('NT AUTHORITY\\SYSTEM')] },

@@ -236,7 +236,7 @@ const adminBinding = (observedAt: Date, id: string, user = 'api-service') => ({
   requestReceivedTimestamp: observedAt.toISOString(),
   verb: 'create',
   user: { username: `system:serviceaccount:demo:${user}` },
-  sourceIPs: ['192.0.2.50'],
+  sourceIPs: ['10.0.2.50'],
   objectRef: { resource: 'clusterrolebindings', name: `cluster-admin-${id}` },
   responseStatus: { code: 201 },
 });
@@ -279,7 +279,7 @@ describe('log rule matches open a case', () => {
           methodName: 'io.k8s.core.v1.secrets.list',
           resourceName: 'core/v1/secrets',
           authenticationInfo: { principalEmail },
-          requestMetadata: { callerIp: '192.0.2.50', callerSuppliedUserAgent },
+          requestMetadata: { callerIp: '10.0.2.50', callerSuppliedUserAgent },
           status: {},
         },
       });

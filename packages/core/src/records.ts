@@ -180,6 +180,8 @@ const SIEM_SOURCE_TYPES_V2 = [
   'app_activity',
   'dns_query',
   'scm_audit',
+  'network_flow',
+  'vault_audit',
   'custom',
 ] as const;
 

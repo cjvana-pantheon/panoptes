@@ -7,7 +7,7 @@ Panoptes includes four tightly integrated, strictly defensive, deterministic-fir
 1. **Local Zero-Egress Behavioral ML and Pattern Intelligence (`panoptes-behavioral-v2.0.0`)** -- Sub-millisecond, `$0.00` local 3-member diverse calibrated neural ensemble + benign-only denoising autoencoder and 24-dim latent Mahalanobis OOD detector with epistemic uncertainty (Jensen-Shannon divergence), exact analytical feature attributions, counterfactual "what would normalize this?" explanations, live operator feedback calibration precision scorecard, live cross-layer telemetry fusion, Spectral DFT/FFT beaconing, EWMA acceleration, Markov kill-chain surprise, and multi-actor campaign correlation.
 2. **Smart Multi-Vendor WAF Mitigations and Paired Root-Cause Remediation Follow-Ups** -- Deterministic temporary perimeter rule suggestions across 7 native WAF providers (Cloudflare, AWS WAFv2, ModSecurity/CRS, NGINX, Google Cloud Armor, Fastly VCL, and Envoy / Istio, plus `other`), deterministic dry-run payload and bypass simulation, multi-finding rule consolidation, copyable Jira / GitHub / Linear root-cause remediation tickets and 4-step post-fix WAF retirement runbooks, explicitly framed as **Temporary Mitigations (never remediations)** and atomically paired with tracked root-cause fixes.
 3. **Opt-In Linux eBPF CO-RE Kernel EDR (`sensor/ebpf/`)** -- Strictly read-only, MIT-licensed Linux eBPF sensor (12 tracepoints, `CAP_BPF`/`CAP_PERFMON` only, Seccomp `RuntimeDefault`, in-agent sliding-window burst deduplication, plus Cilium Tetragon, Falco, Linux `auditd`, `/proc`, and `osquery` adapters and companion manifests under `charts/panoptes/examples/`) with 22 deterministic kernel rules, process lineage reconstruction, and runtime-to-finding correlation.
-4. **High-Volume Partitioned PostgreSQL SIEM (`POST /v1/siem/ingest`)** -- Native Node 24 `Content-Encoding: zstd` and `gzip` bomb-capped ingest with memory-bounded per-token `429` rate limiting, linear-time zero-ReDoS parsing across 8 log formats (including DNS Query with Shannon-entropy tunneling/DGA scoring and SCM Audit), native daily UTC range partitions with a mandatory 7-day retention floor, atomic hourly rollups, IOC matching, 23 declarative zero-regex correlation rules, safe linear-time structured SIEM query language (`parseSiemQuery`), and cross-layer attack stories with one-click case promotion (`siem.story_promote`).
+4. **High-Volume Partitioned PostgreSQL SIEM (`POST /v1/siem/ingest`)** -- Native Node 24 `Content-Encoding: zstd` and `gzip` bomb-capped ingest with memory-bounded per-token `429` rate limiting, linear-time zero-ReDoS parsing across 10 log formats (including DNS Query with Shannon-entropy tunneling/DGA scoring and SCM Audit), native daily UTC range partitions with a mandatory 7-day retention floor, atomic hourly rollups, IOC matching, 38 declarative zero-regex correlation rules, safe linear-time structured SIEM query language (`parseSiemQuery`), and cross-layer attack stories with one-click case promotion (`siem.story_promote`).
 
 Every telemetry collector, scanner engine, and external integration starts **off** by default. All four subsystems run 100% deterministically with zero external LLM calls, zero cloud egress, and explicit human ownership over triage and closure decisions.
 
@@ -248,19 +248,21 @@ Panoptes includes an optional, MIT-licensed, strictly defensive, read-only Linux
 
 Panoptes includes a native high-volume SIEM ingestion and correlation pipeline built on PostgreSQL declarative range partitioning without requiring a separate JVM search cluster.
 
-### Ingestion endpoint and 8 zero-ReDoS parsers
+### Ingestion endpoint and 10 zero-ReDoS parsers
 
 - **Endpoint:** `POST /v1/siem/ingest` (collector or `run`-scoped non-CI Bearer token; served on standalone desks and the separated private client listener `PANOPTES_ACCESS_CLIENT_PORT`, blocked on gateway public browser listeners).
 - **Wire limits, compression, and rate limiting:** Accepts `application/json`, `application/x-ndjson`, `application/ndjson`, and `text/plain` with optional native Node 24 **`Content-Encoding: zstd`** or **`gzip`** (stacked encodings rejected). Enforces a strict **10 MiB** cap before and after decompression (with a 16 MiB Zstd window ceiling, blocking decompression bombs with HTTP `413`), at most **10,000 records** per batch, and memory-bounded per-token LRU token-bucket rate limiting (`429` + `Retry-After`, default burst `120` req with `120 req/min` refill per token, capped at `2,048` active keys).
-- **8 linear-time zero-ReDoS parsers** (`format=auto|ocsf|cef|syslog|cloud_audit|waf_http|k8s_audit|dns_query|scm_audit` in `packages/core/src/siem.ts`):
+- **10 linear-time zero-ReDoS parsers** (`format=auto|ocsf|cef|syslog|cloud_audit|waf_http|k8s_audit|dns_query|scm_audit|network_flow|vault_audit` in `packages/core/src/siem.ts`):
   1. **OCSF (`ocsf`)** -- Open Cybersecurity Schema Framework JSON records. An Authentication logon (class 3002) counts as a sign-in. Its actor is the account in `user`, or `actor.user` when `user` names nobody. A record that the source denied (`action_id` 2) or blocked, dropped, reset or rejected (`disposition_id` 2, 6, 21 or 25) gets the outcome `denied` or `blocked`, whatever its status says.
   2. **ArcSight CEF (`cef`)** -- Common Event Format key-value lines with escape handling. An `act` that says blocked, dropped, reset or rejected gives the outcome `blocked`.
   3. **RFC 5424 / RFC 3164 Syslog (`syslog`)** -- Structured and traditional syslog lines. The traditional form can start with `Dec 31 23:59:58` or with an RFC 3339 time such as `2026-12-31T23:59:58.123456+00:00`. Without a `<PRI>` prefix, an RFC 3339 line also needs a host and a `tag:` or `tag[pid]:`, unless you set `format=syslog`. A time without a year gets the latest year that puts it no more than 7 days after the line arrived. Lines that `sshd` writes about a client that never signed in get the outcome `denied`. Only failed passwords and unknown users count towards the brute force rules.
-  4. **Cloud Audit (`cloud_audit`)** -- AWS CloudTrail (`{ "Records": [...] }` or individual records), GCP Audit Logs, and Azure Activity logs. The outcome of an AWS `ConsoleLogin` or `CheckMfa` comes from `responseElements`, because a failed sign-in has no `errorCode`. Microsoft Entra sign-in logs aren't supported.
+  4. **Cloud Audit (`cloud_audit`)** -- AWS CloudTrail (`{ "Records": [...] }` or individual records), GCP Audit Logs, and Azure Activity logs. The outcome of an AWS `ConsoleLogin` or `CheckMfa` comes from `responseElements`, because a failed sign-in has no `errorCode`. A failed sign-in of an IAM user has no ARN either, so its `actor` is only the user name. `attrs.console_user`, such as `aws:000000000000:alice`, is the same for both. Microsoft Entra sign-in logs aren't supported.
   5. **WAF / HTTP Edge (`waf_http`)** -- Cloudflare, AWS WAFv2, ModSecurity, NGINX, Cloud Armor, Fastly VCL, and Envoy HTTP/WAF logs (directly powering live `mitigations.telemetry` hit verification).
   6. **Kubernetes Audit (`k8s_audit`)** -- Kubernetes API server `audit.k8s.io/v1` events, and the same events from GKE, which arrive as Google Cloud Audit entries with the service name `k8s.io`. Other Google Cloud entries stay `cloud_audit`. Earlier releases stored the GKE events as `cloud_audit` too, with actions such as `io.k8s.core.v1.secrets.list`. When you upgrade, change custom rules that match those values to `k8s_audit` and actions such as `list:secrets`.
   7. **DNS Query (`dns_query`)** -- Structured DNS resolver logs with deterministic linear-time Shannon-entropy subdomain tunneling and DGA/NXDOMAIN scoring. IPv6 reverse lookups (one hex digit per label under `ip6.arpa`) aren't scored.
   8. **SCM Audit (`scm_audit`)** -- GitHub and GitLab audit log events (including branch protection removal, direct pushes, workflow changes, and repository permission edits). Workflow runs, approvals, pins and runner status events are stored as `info` with the tag `scm_workflow_activity`. Turning on secret scanning or push protection is `info` too, with the tag `scm_secret_protection_enabled`.
+  9. **Network Flow (`network_flow`)** -- Google Cloud VPC flow and firewall logs, and AWS VPC flow logs in the default text format or as JSON with the AWS field names. Flow logs have one record for each direction. Both become an event from the client to the server: `src_ip` is the side that connected, `attrs.dest_port` is the service port, and the size is in `attrs.bytes_to_client` or `attrs.bytes_to_server`. Without TCP connection logging, the ports decide which side is the server. The tag `flow_internal`, `flow_from_outside` or `flow_to_outside` says where the client and the server are. Only private, shared, loopback and link-local addresses count as internal, so public IPv6 addresses inside a VPC count as outside. AWS intervals without traffic are refused with a reason. AWS text lines in a custom format aren't supported; send those as JSON.
+  10. **Vault Audit (`vault_audit`)** -- HashiCorp Vault and OpenBao JSON audit log entries, either direct or wrapped in a Google Cloud Logging entry under `jsonPayload`. Only `response` entries set the outcome and carry rule tags, because Vault logs each call twice. Turning off an audit device counts on the `request` entry too: the device that is turned off never logs the response. A certificate without a common name is shown as its role and key ID. Tokens, accessors, wrapping info, headers, and request or response `data` are never stored.
 
 ### Watch Kubernetes secrets
 
@@ -292,6 +294,81 @@ A canary is a fake secret that nothing uses, so any read of it is worth a look.
 
 A request that lists every secret, or covers every namespace, doesn't match the canary's full name. The `siem:k8s_secret_list_read` rule covers that. For a canary in another system, match the name its logs use, such as the full resource name in `target` for Google Secret Manager.
 
+### Watch Vault
+
+Six rules watch HashiCorp Vault and OpenBao audit logs:
+
+- `siem:vault_certificate_two_addresses` matches one TLS certificate identity logging in successfully from two or more addresses within two hours.
+- `siem:vault_many_certificates_one_address` matches 10 or more distinct TLS certificate identities logging in successfully from one address within one hour.
+- `siem:vault_machine_capability_check` matches a machine identity calling `sys/capabilities`, `sys/capabilities-self`, or `sys/capabilities-accessor`. Human logins (`userpass`, `ldap`, `okta`, `oidc`, `github`) are left out because the Vault web UI makes these calls.
+- `siem:vault_root_token_used` matches any completed API response authenticated with a token that holds the `root` policy.
+- `siem:vault_audit_device_disabled` matches a `delete` on `sys/audit/<name>` that Vault didn't refuse, once per device and hour. An allowed attempt on a device that doesn't exist matches too, because the device that is turned off never logs the result.
+- `siem:vault_bulk_secret_read` matches one identity reading 50 or more distinct KV or generic secrets within 10 minutes. Metadata listings, denied reads, and non-KV engines are left out.
+
+What to know before you use them:
+
+- **Turn on an audit device and ship the JSON lines.** Enable a Vault `file` or `socket` audit device (without `log_raw`), or collect Vault's JSON audit output through Google Cloud Logging (`jsonPayload`). Forward those lines as NDJSON or JSON to `POST /v1/siem/ingest`. The rules only see what arrives there.
+- **Expect some matches on the first day.** A TLS certificate shared by several machines triggers `siem:vault_certificate_two_addresses`. Several machines behind one NAT address trigger `siem:vault_many_certificates_one_address`. External Secrets Operator or Terraform reading many secrets in a run triggers `siem:vault_bulk_secret_read`. Review each match, then have an administrator add expected accounts or addresses to the rule's exclusions.
+- **Know the limits.** A stolen certificate used from its own machine's address looks normal to `siem:vault_certificate_two_addresses`. That rule also needs both logins to happen within two hours, so an infrequent certificate used hours apart from two addresses will not match.
+
+### Watch for stolen access
+
+These rules look for someone who already has a working key, password or token, so nothing fails and no exploit shows up.
+
+| Rule                                       | Matches                                                                                                                                        | Needs                          |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `siem:internal_port_sweep`                 | One internal host contacts 20 others within 10 minutes on the same port for remote access, cluster control or monitoring agents (9100 to 9999) | Network flow logs              |
+| `siem:outside_client_reads_many_databases` | One public address gets 10 KB or more from each of 5 servers within an hour, on the usual database and cache ports                             | Network flow logs              |
+| `siem:outside_client_reads_many_ports`     | The same from 10 different ports, as when every database has a port of its own                                                                 | Network flow logs              |
+| `siem:sign_in_after_guessing`              | 10 failed sign-ins to one account, then a successful one from the same address                                                                 | SSH or OCSF sign-in logs       |
+| `siem:aws_sign_in_after_guessing`          | The same for an IAM user and the AWS console                                                                                                   | AWS CloudTrail                 |
+| `siem:ssh_sign_in_to_many_accounts`        | One address signs in to 20 accounts over SSH within an hour                                                                                    | SSH server logs                |
+| `siem:k8s_service_account_from_outside`    | A Kubernetes service account is used from a public address                                                                                     | Kubernetes audit logs          |
+| `siem:scm_access_key_burst`                | One account creates 5 SSH keys, deploy keys or tokens within an hour                                                                           | GitHub or GitLab audit logs    |
+| `siem:ci_script_console_used`              | The Jenkins script console answers a POST                                                                                                      | Web server logs of the CI host |
+
+What to know before you use them:
+
+- **Filter flow logs before you send them.** A large network writes millions of records an hour. This Cloud Logging filter for a log sink keeps the ones that the rules read:
+
+  ```text
+  (
+    log_id("compute.googleapis.com/vpc_flows")
+    OR log_id("networkmanagement.googleapis.com/vpc_flows")
+    OR log_id("compute.googleapis.com/firewall")
+  )
+  AND (
+    jsonPayload.connection.dest_port=(22 OR 135 OR 139 OR 445 OR 2375 OR 2376 OR 2379 OR 3389 OR 5900 OR 5985 OR 5986 OR 6443 OR 8200 OR 10250 OR 10255)
+    OR (jsonPayload.connection.dest_port>=9100 AND jsonPayload.connection.dest_port<=9999)
+    OR jsonPayload.connection.src_port=(22 OR 135 OR 139 OR 445 OR 2375 OR 2376 OR 2379 OR 3389 OR 5900 OR 5985 OR 5986 OR 6443 OR 8200 OR 10250 OR 10255)
+    OR (jsonPayload.connection.src_port>=9100 AND jsonPayload.connection.src_port<=9999)
+    OR (
+      jsonPayload.reporter="SRC"
+      AND (
+        jsonPayload.connection.src_port=(1433 OR 1521 OR 3306 OR 5432 OR 5984 OR 6379 OR 8086 OR 9042 OR 9200 OR 9300 OR 11211 OR 26257 OR 27017 OR 27018)
+        OR (
+          jsonPayload.connection.dest_port>=1024
+          AND NOT jsonPayload.connection.src_port=(22 OR 80 OR 443 OR 8080 OR 8443)
+        )
+      )
+      AND NOT ip_in_net(jsonPayload.connection.dest_ip, "10.0.0.0/8")
+      AND NOT ip_in_net(jsonPayload.connection.dest_ip, "172.16.0.0/12")
+      AND NOT ip_in_net(jsonPayload.connection.dest_ip, "192.168.0.0/16")
+      AND NOT ip_in_net(jsonPayload.connection.dest_ip, "100.64.0.0/10")
+      AND NOT ip_in_net(jsonPayload.connection.dest_ip, "fc00::/7")
+    )
+  )
+  ```
+
+- **Turn on firewall logs as well.** Flow logs leave out what an inbound firewall rule refused, so a sweep that is blocked shows up only there.
+- **Without the direction, ports decide which side is the server.** Google Cloud names it only with TCP connection logging, and the AWS records don't. A client port below 32768 or a server port above it can be read the wrong way round, which hides a download or shows an upload as one. Check both addresses in the case.
+- **Flow logs are sampled.** Google Cloud keeps half of the records by default, and AWS groups up to 10 minutes of traffic into one. A slow sweep can stay below the limits.
+- **Expect some matches on the first day.** Metrics collectors, configuration management, vulnerability scanners and bastions reach many hosts. Deploy tools often use a service account from a public address. Check each one in the case, then select **Exclusions** on the rule and add the address or network, such as `10.0.8.0/24`, or the account and its program. Only an administrator can do this.
+- **An excluded address is a blind spot.** The sweep rule can't see someone who works from your metrics collector. Exclude single addresses, not whole networks, and watch those hosts in another way.
+- **Add your own ports.** If your databases, agents or admin tools listen on other ports, save a custom rule with `siem.rule_save` that lists them in `attrs.dest_port`. Add them to the filter above too, for both `dest_port` and `src_port`. Otherwise the rule gets no records.
+- **Indicators work on flow logs too.** An allowed connection to or from a listed address opens a case. A refused one from it doesn't. The filter above leaves out most web traffic, so add ports 80 and 443 to it if you want indicators checked there.
+- **Attack stories and behavior analysis leave flow records out,** unless one matched an indicator when it arrived, because they would push out everything else. To search the flows from before you added an indicator, select **Check activity** on it.
+
 ### Partitioned storage, retention floor, and rollups
 
 - **Daily UTC partitions (`0089_edr_and_high_volume_siem.sql`):** `siem_events` and `edr_events` are native PostgreSQL `PARTITION BY RANGE (observed_at)` tables with BRIN indexes on `observed_at`, GIN indexes on `tags` and `indicators`, and partial B-tree indexes on high/critical severities and non-null `waf_rule_id`.
@@ -305,7 +382,7 @@ A request that lists every secret, or covers every namespace, doesn't match the 
   - When sources stop, the worker sends one [Stopped log sources](inbox.md#choose-topics) notice for all that stopped since its last check.
 - **Backup policy:** `scripts/backup.mjs` preserves `edr_sensors`, `edr_detections`, `siem_rollups_hourly`, `siem_iocs`, and `siem_correlation_rules` while excluding raw high-volume partitioned streams (`edr_events`, `siem_events`, and all daily child partitions matched via `pg_inherits`) so disaster-recovery archives stay compact. See [Backup and recovery](recovery.md).
 
-### Structured query language, IOC matching, 23 correlation rules, and attack stories
+### Structured query language, IOC matching, 38 correlation rules, and attack stories
 
 - **Safe linear-time structured SIEM query language (`parseSiemQuery`):** `siem.search` (`siem_search`) accepts a structured `query` string supporting allowlisted `field:value` filters (`source`, `severity`, `outcome`, `host`, `actor`, `src_ip`, `waf_rule_id`, `tag`, `indicator`), `NOT` / `-field:` negation, IP/CIDR matching, trailing prefix wildcards, and quoted phrases parsed in strictly bounded linear time with zero user-supplied regular expressions.
 - **Structured IOC watchlist (`siem_iocs`):** Deterministic O(1) hash and CIDR matching across `ip`, `cidr`, `domain`, `sha256`, `user_agent`, and `ja3` indicators (`siem.iocs_list`, `siem.ioc_upsert`, `siem.ioc_revoke`, `siem.ioc_activity`).
@@ -324,7 +401,7 @@ A request that lists every secret, or covers every namespace, doesn't match the 
   - **Quiet, not long enough:** no recent match, but too soon to call it stopped.
   - **Stopped:** the host kept sending other events without a match for three times the longest pause, and for at least 15 minutes. That needs at least 10 matches over an hour or more. With fewer, after a single burst, or in a log without host names it takes 24 hours. Something that wakes up less often than it did before can still come back later.
   - **Not seen** lists the logs with stored events that were searched and how many of them are behind. **No logs to search** means that none had any. Neither proves that the indicator isn't there: a log that Panoptes doesn't receive can still hold it.
-- **Declarative zero-regex Sigma-style correlation rules (`siem_correlation_rules`):** Ships **23 built-in correlation rules** (`siem:waf_probe_to_origin_5xx`, `siem:cloudtrail_iam_escalation_and_trail_stop`, `siem:cloudtrail_root_console_login`, `siem:k8s_cluster_admin_binding`, `siem:k8s_exec_into_prod_pod`, `siem:k8s_bulk_secret_enumeration`, `siem:k8s_secret_list_read`, `siem:k8s_secret_list_denied_burst`, `siem:distributed_waf_idp_brute_force`, `siem:single_ip_credential_spray`, `siem:mass_storage_object_exfiltration`, `siem:waf_sensitive_file_probe_wave`, `siem:ssh_or_syslog_auth_burst`, `siem:egress_or_dns_ioc_hit`, `siem:waf_sqli_rce_block_spike`, `siem:cloud_public_bucket_exposure`, `siem:dns_tunneling_high_entropy_burst`, `siem:dga_nxdomain_wave`, `siem:scm_branch_protection_disabled_then_push`, `siem:waf_bypass_followed_by_edr_shell`, `siem:imds_ssrf_followed_by_cloud_iam_abuse`, `siem:mcp_tool_burst_and_secret_access`, and `siem:web_shell_commands_answered`) plus admin-authored custom rules (`siem.rule_save`) evaluated strictly without arbitrary user regexes to eliminate ReDoS risk.
+- **Declarative zero-regex Sigma-style correlation rules (`siem_correlation_rules`):** Ships **38 built-in correlation rules** (`siem:waf_probe_to_origin_5xx`, `siem:cloudtrail_iam_escalation_and_trail_stop`, `siem:cloudtrail_root_console_login`, `siem:k8s_cluster_admin_binding`, `siem:k8s_exec_into_prod_pod`, `siem:k8s_bulk_secret_enumeration`, `siem:k8s_secret_list_read`, `siem:k8s_secret_list_denied_burst`, `siem:distributed_waf_idp_brute_force`, `siem:single_ip_credential_spray`, `siem:mass_storage_object_exfiltration`, `siem:waf_sensitive_file_probe_wave`, `siem:ssh_or_syslog_auth_burst`, `siem:egress_or_dns_ioc_hit`, `siem:waf_sqli_rce_block_spike`, `siem:cloud_public_bucket_exposure`, `siem:dns_tunneling_high_entropy_burst`, `siem:dga_nxdomain_wave`, `siem:scm_branch_protection_disabled_then_push`, `siem:waf_bypass_followed_by_edr_shell`, `siem:imds_ssrf_followed_by_cloud_iam_abuse`, `siem:mcp_tool_burst_and_secret_access`, `siem:web_shell_commands_answered`, `siem:internal_port_sweep`, `siem:outside_client_reads_many_databases`, `siem:outside_client_reads_many_ports`, `siem:sign_in_after_guessing`, `siem:aws_sign_in_after_guessing`, `siem:ssh_sign_in_to_many_accounts`, `siem:scm_access_key_burst`, `siem:ci_script_console_used`, `siem:k8s_service_account_from_outside`, `siem:vault_certificate_two_addresses`, `siem:vault_many_certificates_one_address`, `siem:vault_machine_capability_check`, `siem:vault_root_token_used`, `siem:vault_audit_device_disabled`, `siem:vault_bulk_secret_read`) plus admin-authored custom rules (`siem.rule_save`) evaluated strictly without arbitrary user regexes to eliminate ReDoS risk.
 - **Shell commands in web requests:** Attack tags are checked against the first 1,024 characters of the path and query, as sent and after decoding `%XX` and `+` once and twice. A request that pipes, chains or substitutes a shell command gets the tags `shell_command`, `rce` and `attack`. A bare name in a list, such as `?skills=java|python|perl`, doesn't. A command alone in a parameter, such as `?x=id`, or `id` after a word and a semicolon, isn't recognized either.
   - `siem:web_shell_commands_answered` matches 3 such requests from one address in the same log within 10 minutes that were answered with 2xx and not blocked. It opens a case. A site that answers any query with 200 can match during a scan, so check what the page returned before you treat it as a break-in.
   - The critical `siem:waf_bypass_followed_by_edr_shell` rule uses the same tags. It opens a case when a shell then starts on that host, which needs EDR events from it.

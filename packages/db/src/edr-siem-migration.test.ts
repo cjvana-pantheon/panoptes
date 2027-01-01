@@ -594,7 +594,7 @@ describe('0089_edr_and_high_volume_siem migration', () => {
       }
 
       // 4. siem_events (verify new v2 dns_query and scm_audit source types are accepted)
-      for (const srcType of ['dns_query', 'scm_audit'] as const) {
+      for (const srcType of ['dns_query', 'scm_audit', 'network_flow', 'vault_audit'] as const) {
         await app`
           insert into public.siem_events (
             observed_at, source_type, source_name, category, action, raw_digest
@@ -625,7 +625,7 @@ describe('0089_edr_and_high_volume_siem migration', () => {
       }
 
       // 5. siem_rollups_hourly (verify dns_query and scm_audit rollups are accepted)
-      for (const srcType of ['dns_query', 'scm_audit'] as const) {
+      for (const srcType of ['dns_query', 'scm_audit', 'network_flow', 'vault_audit'] as const) {
         await app`
           insert into public.siem_rollups_hourly (
             bucket_start, source_type, source_name, event_count
@@ -1072,5 +1072,55 @@ describe('0089_edr_and_high_volume_siem migration', () => {
       expect(await app`select action from public.siem_events_default`).toEqual([
         { action: 'recent' },
       ]);
+    }));
+
+  it('upgrades to 0100 with events in place and takes the new sources in every partition', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const names = (await readdir(MIGRATIONS_DIR)).filter((n) => n.endsWith('.sql')).sort();
+        const step = names.find((name) => name.startsWith('0100_'))!;
+        const copy = async (name: string) =>
+          writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        for (const name of names.filter((name) => name < step)) await copy(name);
+        await migrate(owner, dir);
+
+        const day = (offset: number) => `${utcDateOffset(new Date(), offset)}T12:00:00.000Z`;
+        const add = (at: string, source: string) => owner`
+          insert into public.siem_events (
+            observed_at, source_type, source_name, category, action, raw_digest
+          ) values (
+            ${at}, ${source}, 'demo', 'demo', 'seen', ${sha256Hex(`${at} ${source}`)}
+          )`;
+        const rollup = (source: string) => owner`
+          insert into public.siem_rollups_hourly (bucket_start, source_type, source_name)
+          values (${day(0)}, ${source}, 'demo')`;
+        await owner`select public.ensure_telemetry_partitions(${utcDateOffset(new Date(), 0)}::date, 1)`;
+        await add(day(0), 'syslog');
+        await rollup('syslog');
+        for (const refused of [add(day(0), 'network_flow'), rollup('vault_audit')])
+          await expect(refused).rejects.toMatchObject({ code: '23514' });
+
+        await copy(step);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        await owner`select public.ensure_telemetry_partitions(${utcDateOffset(new Date(), 2)}::date, 1)`;
+        // An existing partition, one made after the upgrade, and the default partition.
+        for (const at of [day(0), day(2), day(60)]) {
+          await add(at, 'network_flow');
+          await add(at, 'vault_audit');
+          await expect(add(at, 'netflow')).rejects.toMatchObject({ code: '23514' });
+        }
+        await rollup('network_flow');
+        await rollup('vault_audit');
+        await expect(rollup('netflow')).rejects.toMatchObject({ code: '23514' });
+        expect(
+          await owner`
+            select tableoid::regclass::text as part, count(*)::int as n
+            from public.siem_events group by 1 order by 1`
+        ).toEqual([
+          { part: `siem_events_${dateSuffix(utcDateOffset(new Date(), 0))}`, n: 3 },
+          { part: `siem_events_${dateSuffix(utcDateOffset(new Date(), 2))}`, n: 2 },
+          { part: 'siem_events_default', n: 2 },
+        ]);
+      });
     }));
 });

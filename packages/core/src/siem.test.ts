@@ -55,12 +55,12 @@ function makeEdr(overrides: Partial<EdrEventInput>): EdrEventInput {
   };
 }
 
-describe('8 zero-ReDoS linear-time SIEM parsers', () => {
-  it('exposes 11 source types and 8 parser formats including dns_query and scm_audit', () => {
-    expect(SIEM_SOURCE_TYPES).toHaveLength(11);
+describe('10 zero-ReDoS linear-time SIEM parsers', () => {
+  it('exposes 13 source types and 10 parser formats', () => {
+    expect(SIEM_SOURCE_TYPES).toHaveLength(13);
     expect(SIEM_SOURCE_TYPES).toContain('dns_query');
     expect(SIEM_SOURCE_TYPES).toContain('scm_audit');
-    expect(SIEM_PARSER_FORMATS).toHaveLength(8);
+    expect(SIEM_PARSER_FORMATS).toHaveLength(10);
     expect(SIEM_PARSER_FORMATS).toContain('dns_query');
     expect(SIEM_PARSER_FORMATS).toContain('scm_audit');
   });
@@ -506,7 +506,9 @@ describe('sign-in failures', () => {
     const lines = people.map((name, i) => signIn(name, i, '203.0.113.90'));
     const { events } = parseSiemBatch(lines);
     expect(events.map((ev) => ev.outcome)).toEqual(people.map(() => 'failure'));
-    expect(events.map((ev) => ev.actor)).toEqual(people);
+    expect(events.map((ev) => ev.actor?.replace('arn:aws:iam::111122223333:user/', ''))).toEqual(
+      people
+    );
     for (const ev of events) {
       expect(ev.tags).toEqual(expect.arrayContaining(['auth', 'auth_failure']));
     }

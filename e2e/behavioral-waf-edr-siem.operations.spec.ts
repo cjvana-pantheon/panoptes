@@ -908,7 +908,7 @@ test('SIEM tab on /events renders seeded SIEM events, hourly rollups, IOCs, corr
   const secretRule = rulesBody.getByRole('row').filter({ hasText: 'siem:k8s_secret_list_read' });
   const openExclusions = secretRule.getByRole('button', { name: 'Exclusions' });
   const exclusions = page.getByRole('dialog', { name: 'Exclusions' });
-  const accounts = exclusions.getByLabel('Accounts and programs');
+  const accounts = exclusions.getByLabel('Accounts, programs and addresses');
   const saveExclusions = exclusions.getByRole('button', { name: 'Save exclusions' });
   const kept = 'system:apiserver kube-apiserver/';
   const added = 'system:serviceaccount:cert-manager:* cert-manager/';
@@ -954,7 +954,7 @@ test('a rule changed by someone else is not overwritten from an open page', asyn
   const rule = page.getByRole('row').filter({ hasText: 'siem:k8s_secret_list_read' });
   const open = rule.getByRole('button', { name: 'Exclusions' });
   const dialog = page.getByRole('dialog', { name: 'Exclusions' });
-  const accounts = dialog.getByLabel('Accounts and programs');
+  const accounts = dialog.getByLabel('Accounts, programs and addresses');
   const save = dialog.getByRole('button', { name: 'Save exclusions' });
   const enabled = async () =>
     (
