@@ -308,7 +308,7 @@ test('red-team controls create and authorize workflows, queue each action and re
       );
       await accessible(page);
       await page.screenshot({
-        path: `/private/tmp/pr120-credential-variations-${page.viewportSize()?.width ?? 0}.png`,
+        path: test.info().outputPath('credential-variations.png'),
         fullPage: true,
       });
     }
@@ -355,7 +355,7 @@ test('red-team controls create and authorize workflows, queue each action and re
   await page.keyboard.press('Tab');
   await expect(button(page, 'Safe probes')).toBeFocused();
   await page.screenshot({
-    path: `/private/tmp/pr120-forced-${page.viewportSize()?.width ?? 0}.png`,
+    path: test.info().outputPath('forced-colors.png'),
     fullPage: true,
   });
   await page.emulateMedia({ media: 'print', forcedColors: 'none' });
