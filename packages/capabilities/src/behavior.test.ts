@@ -1600,6 +1600,58 @@ describe('behavioral intelligence capabilities', () => {
       ]);
     }));
 
+  it('opens no insight for colleagues in the middle of a working day because one of them is suspicious', () =>
+    withRuntimeTestDb(async (db) => {
+      const now = new Date('2026-12-15T11:00:00Z');
+      // Yesterday's work and this morning's, each person on records of their own choice.
+      await db`
+        insert into events (
+          source, actor_kind, actor_id, at, action, outcome, ip, asn, country, user_agent,
+          target_kind, target_id, ingest_key
+        )
+        select 'northwind-ledger', 'user', 'person-' || lpad(person::text, 2, '0'), at,
+               (array['read', 'read', 'account_changed', 'read', 'session_refreshed'])[1 + (person * 3 + n * 7) % 5],
+               'success', ('198.51.100.' || (10 + person))::inet, 64500, 'US',
+               'Mozilla/5.0 Chrome/140', 'record', 'r' || (person * 131 + n * 37) % 400,
+               person || '-' || n
+        from generate_series(1, 40) as p(person), generate_series(0, 47) as e(n),
+             lateral (
+               select '2026-12-14T08:00:00Z'::timestamptz
+                      + n * interval '33 minutes' + (person * 17 + n * 29) % 31 * interval '1 minute'
+             ) as t(at)
+        where at < ${now} and extract(hour from at at time zone 'UTC') between 8 and 16`;
+      await db`
+        insert into events (
+          source, actor_kind, actor_id, at, action, outcome, ip, asn, country, user_agent,
+          ingest_key
+        )
+        select 'northwind-ledger', 'user', 'zoe', ${now}::timestamptz - n * interval '1 second',
+               'sign_in_failed', 'failure', '198.51.100.99', 64500, 'US',
+               'Mozilla/5.0 Chrome/140', 'zoe-' || n
+        from generate_series(1, 40) as x(n)`;
+      await runBehavioralAnalysis({ db, now: () => now }, { window: '24h' });
+
+      const insights = await db<{ subject_id: string }[]>`
+        select subject_id from behavioral_insights order by subject_id`;
+      expect(insights.map((row) => row.subject_id)).toEqual(['zoe']);
+      const [routine] = await db<{ people: number; highest: number }[]>`
+        select count(*)::int as people, max(anomaly_score)::float8 as highest
+        from behavioral_profiles where subject_id like 'person-%'`;
+      expect(routine?.people).toBe(40);
+      expect(routine?.highest).toBeLessThan(45);
+
+      // The campaign lists everybody, but only one of them has an insight.
+      const { items } = behaviorCampaignsList.output.parse(
+        await invokeWith(
+          behaviorCapabilities,
+          ctxFor(db, tokenActor(randomUUID(), ['read']), now),
+          'behavior.campaigns_list',
+          {}
+        )
+      );
+      expect(items.map((item) => [item.actor_count, item.insight_count])).toEqual([[41, 1]]);
+    }));
+
   it('limits how many shared indicators a campaign in the list names', () =>
     withRuntimeTestDb(async (db) => {
       const now = new Date('2026-12-20T23:30:00Z');

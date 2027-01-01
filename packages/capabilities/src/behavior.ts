@@ -1698,13 +1698,29 @@ export async function runBehavioralAnalysis(
       crossLayer: CrossLayerBehavioralSignals | null;
       crossLayerMeta: Record<string, number | boolean>;
       isTeamAdmin: boolean;
-      extracted: ReturnType<typeof extractBehavioralFeatures>;
-      prediction: BehavioralMlPrediction;
-      markov: ReturnType<typeof analyzeMarkovKillChain>;
-      impossibleTravel: ReturnType<typeof detectImpossibleTravel>;
-      beaconing: ReturnType<typeof detectBeaconingCadence>;
+      isBenignPeer: boolean;
     }
+    const evaluate = (item: Omit<EvaluatedGroup, 'groupKey' | 'isBenignPeer'>, signal = 0) => {
+      const { group } = item;
+      const extracted = extractBehavioralFeatures({
+        source: group.source,
+        subject_kind: group.subject_kind,
+        subject_id: group.subject_id,
+        window_name: windowName,
+        window_start_ms: since.getTime(),
+        window_end_ms: now.getTime(),
+        events: group.behavioralEvents,
+        baseline: item.baseline,
+        peer: item.peer,
+        crossLayer: item.crossLayer,
+        ...(signal > 0 ? { cross_actor: { shared_indicator_signal: signal } } : {}),
+        is_team_admin: item.isTeamAdmin,
+      });
+      return { extracted, prediction: scoreBehavioralFeatures(extracted.vector) };
+    };
 
+    // Keep no features or predictions here. They take about 20 KB for each subject, and one window
+    // can hold 50,000 subjects, which is more than the worker's memory.
     const evaluated = new Map<string, EvaluatedGroup>();
     const campaignInputs: ActorBehavioralSummary[] = [];
     let crossLayerEnrichedCount = 0;
@@ -1727,37 +1743,14 @@ export async function runBehavioralAnalysis(
 
       const firstMs = group.events[0]?.at.getTime() ?? since.getTime();
       const lastMs = group.events.at(-1)?.at.getTime() ?? now.getTime();
-      const extracted = extractBehavioralFeatures({
-        source: group.source,
-        subject_kind: group.subject_kind,
-        subject_id: group.subject_id,
-        window_name: windowName,
-        window_start_ms: since.getTime(),
-        window_end_ms: now.getTime(),
-        events: group.behavioralEvents,
-        baseline,
-        peer,
-        crossLayer,
-        is_team_admin: isTeamAdmin,
-      });
-      const prediction = scoreBehavioralFeatures(extracted.vector);
-      const markov = analyzeMarkovKillChain(group.behavioralEvents);
-      const impossibleTravel = detectImpossibleTravel(group.behavioralEvents);
-      const beaconing = detectBeaconingCadence(group.events.map((e) => e.at.getTime()));
+      const item = { group, baseline, peer, crossLayer, crossLayerMeta, isTeamAdmin };
+      const { prediction } = evaluate(item);
 
       evaluated.set(groupKey, {
+        ...item,
         groupKey,
-        group,
-        baseline,
-        peer,
-        crossLayer,
-        crossLayerMeta,
-        isTeamAdmin,
-        extracted,
-        prediction,
-        markov,
-        impossibleTravel,
-        beaconing,
+        isBenignPeer:
+          prediction.predicted_class === 'benign_routine' && prediction.anomaly_score < 45,
       });
 
       const networks = [
@@ -1901,9 +1894,7 @@ export async function runBehavioralAnalysis(
     };
 
     for (const item of evaluated.values()) {
-      const isBenignPeer =
-        item.prediction.predicted_class === 'benign_routine' && item.prediction.anomaly_score < 45;
-      if (!isBenignPeer) continue;
+      if (!item.isBenignPeer) continue;
       const norm = normalizedActionByGroup.get(item.groupKey);
       if (!norm) continue;
       const cohortKey = `${item.group.source}\0${item.group.subject_kind}`;
@@ -1952,43 +1943,22 @@ export async function runBehavioralAnalysis(
       const actorRef = `${group.source}\0${group.subject_kind}:${group.subject_id}`;
       const campaignSignal = actorCampaignSignal.get(actorRef) ?? 0;
       const peerActionCentroid = computeRobustPeerCentroid(group);
-      const rescore = (signal: number): Pick<typeof item, 'extracted' | 'prediction'> => {
-        if (signal <= 0 && peerActionCentroid === null) return item;
-        const updatedCross =
-          peerActionCentroid === null
-            ? item.crossLayer
-            : { ...item.crossLayer, peerActionCentroid };
-        const updatedPeer =
-          item.peer || peerActionCentroid
-            ? {
-                ...(item.peer ?? {}),
-                ...(peerActionCentroid ? { peer_action_centroid: peerActionCentroid } : {}),
-              }
-            : null;
-        const rescored = extractBehavioralFeatures({
-          source: group.source,
-          subject_kind: group.subject_kind,
-          subject_id: group.subject_id,
-          window_name: windowName,
-          window_start_ms: since.getTime(),
-          window_end_ms: now.getTime(),
-          events: group.behavioralEvents,
-          baseline: item.baseline,
-          peer: updatedPeer,
-          crossLayer: updatedCross,
-          ...(signal > 0 ? { cross_actor: { shared_indicator_signal: signal } } : {}),
-          is_team_admin: item.isTeamAdmin,
-        });
-        return { extracted: rescored, prediction: scoreBehavioralFeatures(rescored.vector) };
-      };
-      let scored = rescore(campaignSignal);
-      if (campaignSignal > 0 && scored.prediction.predicted_class === 'benign_routine') {
-        // Whole offices share a browser and an operator, so one suspicious user can link all of
-        // them. Someone with routine activity of their own keeps the score of that activity. The
-        // campaign still lists them.
-        const own = rescore(0);
-        if (!isAnomalous(own.prediction)) scored = own;
-      }
+      const withPeers =
+        peerActionCentroid === null
+          ? item
+          : {
+              ...item,
+              peer: { ...(item.peer ?? {}), peer_action_centroid: peerActionCentroid },
+              crossLayer: { ...item.crossLayer, peerActionCentroid },
+            };
+      const rescore = (signal: number) => evaluate(withPeers, signal);
+      // Whole offices share a browser and an operator, so one suspicious user can link all of them.
+      // Someone with routine activity of their own keeps the score of that activity, also when the
+      // campaign alone would turn it into an attack. The campaign still lists them.
+      const own = rescore(0);
+      const routine =
+        own.prediction.predicted_class === 'benign_routine' && !isAnomalous(own.prediction);
+      const scored = campaignSignal > 0 && !routine ? rescore(campaignSignal) : own;
       const { extracted, prediction } = scored;
 
       const mappedAttributions = mapMlAttributions(
@@ -2042,6 +2012,9 @@ export async function runBehavioralAnalysis(
 
       if (!isAnomalous(prediction)) continue;
 
+      const markov = analyzeMarkovKillChain(group.behavioralEvents);
+      const impossibleTravel = detectImpossibleTravel(group.behavioralEvents);
+      const beaconing = detectBeaconingCadence(group.events.map((e) => e.at.getTime()));
       const firstSeenAt = extracted.firstEventAt ?? group.events[0]?.at ?? now;
       const lastSeenAt = extracted.lastEventAt ?? group.events.at(-1)?.at ?? firstSeenAt;
       const orderedLastSeen =
@@ -2057,15 +2030,12 @@ export async function runBehavioralAnalysis(
       const severity = deriveInsightSeverity(
         prediction,
         item.isTeamAdmin,
-        item.markov.matchedStageCount
+        markov.matchedStageCount
       );
       const mitreTechniques = [
-        ...new Set([
-          ...item.markov.mitreTechniques,
-          ...PATTERN_CLASS_MITRE[prediction.predicted_class],
-        ]),
+        ...new Set([...markov.mitreTechniques, ...PATTERN_CLASS_MITRE[prediction.predicted_class]]),
       ].sort();
-      const killChainStages = [...item.markov.matchedStages];
+      const killChainStages = [...markov.matchedStages];
 
       const classLabel = PATTERN_CLASS_LABELS[prediction.predicted_class];
       const title =
@@ -2113,22 +2083,22 @@ export async function runBehavioralAnalysis(
         cross_layer: item.crossLayerMeta,
         diagnostics: [...extracted.diagnostics].slice(0, 10),
         impossible_travel: {
-          score: item.impossibleTravel.score,
-          max_speed_kmh: item.impossibleTravel.maxSpeedKmh,
-          vpn_mitigated: item.impossibleTravel.vpnMitigated,
-          summary: item.impossibleTravel.summary,
+          score: impossibleTravel.score,
+          max_speed_kmh: impossibleTravel.maxSpeedKmh,
+          vpn_mitigated: impossibleTravel.vpnMitigated,
+          summary: impossibleTravel.summary,
         },
         beaconing: {
-          is_beaconing: item.beaconing.isBeaconing,
-          regularity: item.beaconing.beaconingRegularity,
-          inter_arrival_cv: item.beaconing.interArrivalCv,
-          dominant_period_ms: item.beaconing.dominantPeriodMs,
-          summary: item.beaconing.summary,
+          is_beaconing: beaconing.isBeaconing,
+          regularity: beaconing.beaconingRegularity,
+          inter_arrival_cv: beaconing.interArrivalCv,
+          dominant_period_ms: beaconing.dominantPeriodMs,
+          summary: beaconing.summary,
         },
         markov: {
-          surprise: item.markov.markovTransitionSurprise,
-          kill_chain_depth: item.markov.killChainDepth,
-          surprising_transitions: item.markov.surprisingTransitions.slice(0, 5).map((t) => ({
+          surprise: markov.markovTransitionSurprise,
+          kill_chain_depth: markov.killChainDepth,
+          surprising_transitions: markov.surprisingTransitions.slice(0, 5).map((t) => ({
             from_action: t.fromAction,
             to_action: t.toAction,
             surprise: t.surprise,
@@ -2156,8 +2126,8 @@ export async function runBehavioralAnalysis(
           ${round4(prediction.autoencoder_error)},
           ${round4(prediction.epistemic_uncertainty)}, ${round4(prediction.mahalanobis_distance)},
           ${tx.json(mappedCounterfactuals)},
-          ${round4(item.markov.markovTransitionSurprise)},
-          ${round4(item.beaconing.beaconingRegularity)},
+          ${round4(markov.markovTransitionSurprise)},
+          ${round4(beaconing.beaconingRegularity)},
           ${killChainStages}::text[], ${mitreTechniques}::text[],
           ${title}, ${summary}, ${tx.json(mappedAttributions)},
           ${tx.json(evidencePayload)}, ${eventIds}::bigint[],
@@ -2777,7 +2747,10 @@ export const behaviorCampaignsList = defineCapability({
     const { db } = ctx;
     const rows = await db`
       select id, campaign_key, source, pattern_class, severity, status, title, summary,
-             confidence, insight_count, first_seen_at, last_seen_at,
+             confidence, first_seen_at, last_seen_at,
+             -- Members without an insight of their own do not count, and insights move to newer campaigns.
+             (select count(*)::int from behavioral_insights as insight
+              where insight.campaign_id = behavioral_campaigns.id) as insight_count,
              cardinality(actor_keys) as actor_count,
              actor_keys[1:${CAMPAIGN_ACTORS_MAX}::int] as actor_keys,
              (select coalesce(jsonb_object_agg(kind, case
