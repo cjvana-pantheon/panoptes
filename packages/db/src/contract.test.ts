@@ -5057,6 +5057,52 @@ describe('database contract', () => {
         });
     }));
 
+  it('upgrades to 0099, mirrors provider_stale topic settings to log_source_stopped, and checks inbox_health label', () =>
+    Promise.all(
+      [
+        { providerInbox: false, providerDiscord: false },
+        { providerInbox: true, providerDiscord: true },
+      ].map(({ providerInbox, providerDiscord }) =>
+        withEmptyTestDb((owner) =>
+          temporaryDirectory(async (dir) => {
+            const step = '0099_log_source_notices.sql';
+            const copy = async (name: string) =>
+              writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+            for (const name of await readdir(MIGRATIONS_DIR))
+              if (name.endsWith('.sql') && name < step) await copy(name);
+            await migrate(owner, dir);
+            await owner`
+              update inbox_topics set inbox = ${providerInbox}, discord = ${providerDiscord}
+              where kind = 'provider_stale'`;
+            await owner`
+              insert into alert_sinks (kind, name, enabled, min_severity, topics, target_config)
+              values
+                ('slack', 'Ops Feed', false, 'high', ${['finding', 'provider_stale']}, '{}'::jsonb),
+                ('slack', 'Findings Only', false, 'high', ${['finding']}, '{}'::jsonb)`;
+            await copy(step);
+            expect(await migrate(owner, dir)).toEqual([step]);
+            expect(
+              await owner`select inbox, discord from inbox_topics where kind = 'log_source_stopped'`
+            ).toEqual([{ inbox: providerInbox, discord: providerDiscord }]);
+            const sinks = await owner<{ name: string; topics: string[] }[]>`
+              select name, topics from alert_sinks order by name`;
+            expect(sinks).toEqual([
+              { name: 'Findings Only', topics: ['finding'] },
+              { name: 'Ops Feed', topics: ['finding', 'provider_stale', 'log_source_stopped'] },
+            ]);
+            await expect(
+              owner`insert into inbox_health (kind, fingerprint, since_at, label)
+                values ('log_source', gen_random_uuid(), now(), '   ')`
+            ).rejects.toMatchObject({ code: '23514' });
+            await expect(
+              owner`insert into inbox_health (kind, fingerprint, since_at, label)
+                values ('log_source', gen_random_uuid(), now(), E'bad\nlabel')`
+            ).rejects.toMatchObject({ code: '23514' });
+          })
+        )
+      )
+    ));
+
   it('keeps an account that a manually closed endpoint credential case names', () =>
     withTestDb(async (owner) => {
       const [closer] = await owner<{ id: string }[]>`

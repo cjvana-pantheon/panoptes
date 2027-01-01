@@ -12,21 +12,22 @@ An administrator signed in through the site can change inbox and Discord topic t
 
 These settings apply to the whole team. Muting a topic leaves existing inbox receipts intact. Turning Discord off for a topic also skips its queued deliveries. It cannot recall a message already in flight.
 
-| Topic                      | When it appears                                                                                                                        |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| High and critical findings | First qualifying open finding or escalation into the high or critical range. Later imports of the same finding do not repeat it.       |
-| New alerts                 | A new active alert, or a high or critical [runtime detection](#serious-detections).                                                    |
-| New cases                  | The first time a case opens. Reopening the same case does not duplicate the original notice.                                           |
-| Case escalations           | Once per higher severity reached while a case is open.                                                                                 |
-| Approval requests          | A new proposed manual response.                                                                                                        |
-| Response outcomes          | A recorded completion, refusal, failure, missing target, or unchanged result.                                                          |
-| Workflow notices           | A rule application requests a notification, a temporary mitigation or its fix is due, or evidence for an open case is about to expire. |
-| Playbook notices           | A playbook step requests a notification.                                                                                               |
-| Repeated job failures      | Three consecutive failures of the same job type. A successful run starts a new streak.                                                 |
-| Stale provider feeds       | After 30 minutes without a successful refresh of a configured feed in scope. A fresh checkpoint resets the timer.                      |
-| Missed deadlines           | An active case or finding passes its due time. A different deadline can create a new notice.                                           |
-| Unanswered work            | High or critical cases and runtime detections that nobody has picked up. See [reminders](#reminders-for-unanswered-work).              |
-| Daily summary              | At the first worker check after 08:00 UTC, counts of open high or critical findings, open cases, and overdue work.                     |
+| Topic                      | When it appears                                                                                                                                                 |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| High and critical findings | First qualifying open finding or escalation into the high or critical range. Later imports of the same finding do not repeat it.                                |
+| New alerts                 | A new active alert, or a high or critical [runtime detection](#serious-detections).                                                                             |
+| New cases                  | The first time a case opens. Reopening the same case does not duplicate the original notice.                                                                    |
+| Case escalations           | Once per higher severity reached while a case is open.                                                                                                          |
+| Approval requests          | A new proposed manual response.                                                                                                                                 |
+| Response outcomes          | A recorded completion, refusal, failure, missing target, or unchanged result.                                                                                   |
+| Workflow notices           | A rule application requests a notification, a temporary mitigation or its fix is due, or evidence for an open case is about to expire.                          |
+| Playbook notices           | A playbook step requests a notification.                                                                                                                        |
+| Repeated job failures      | Three consecutive failures of the same job type. A successful run starts a new streak.                                                                          |
+| Stale provider feeds       | After 30 minutes without a successful refresh of a configured feed in scope. A fresh checkpoint resets the timer.                                               |
+| Stopped log sources        | SIEM log sources that have been quiet for much longer than usual. Sources that stop together share one notice. See [log source health](behavioral-edr-siem.md). |
+| Missed deadlines           | An active case or finding passes its due time. A different deadline can create a new notice.                                                                    |
+| Unanswered work            | High or critical cases and runtime detections that nobody has picked up. See [reminders](#reminders-for-unanswered-work).                                       |
+| Daily summary              | At the first worker check after 08:00 UTC, counts of open high or critical findings, open cases, and overdue work.                                              |
 
 The initial worker check establishes a baseline. The inbox skips historical events and deadlines before installation. The summary counts all currently active work, including older overdue items. A late worker check creates at most the current day's summary.
 
@@ -64,7 +65,7 @@ All external notification sinks start **off**. The inbox runs without any extern
 A sink gets the topics selected for it, at its minimum severity or above. Two rules differ from the inbox:
 
 - **New cases and escalations:** One topic in the sink form covers both. A case that opens as medium and is raised to critical reaches a sink with a high minimum when it is raised. For this topic, Jira and Linear open one ticket for a case, when it first reaches the minimum. A missed deadline opens its own ticket. To get a ticket for every escalation, add the `case_raised` topic with `sinks.upsert`.
-- **Topics without a severity:** Approval requests, stale provider feeds, repeated job failures, and responses that failed, were refused or had no target are sent whatever the minimum severity is, marked medium. Other response outcomes and the daily summary count as info, so they need a minimum severity of Info.
+- **Topics without a severity:** Approval requests, stale provider feeds, stopped log sources, repeated job failures, and responses that failed, were refused or had no target are sent whatever the minimum severity is, marked medium. Other response outcomes and the daily summary count as info, so they need a minimum severity of Info. Existing sinks subscribed to stale provider feeds receive stopped log sources after upgrade. The inbox names the sources that are still stopped and links to `/events`. Messages to other tools give only the number.
 
 Each message has a fixed sentence and a summary such as `Case 7d020c4e, severity critical`. Ticket titles end with the same short reference. Webhooks get the two parts as `title` and `summary`. Earlier releases repeated the title in `summary`, so check any receiver that matches on its text.
 
@@ -76,7 +77,7 @@ The form changes only the settings it shows. Jira issue type and labels, and Lin
 
 ### PagerDuty incidents
 
-The worker resolves an incident at its next check after the work behind it is closed: a case, finding, alert or runtime detection is closed, a deadline moves, an approval is decided, a feed or job recovers, or nothing is left unanswered. Lowering a severity does not resolve it. If a closed record is opened again and still meets the sink's minimum severity, the worker triggers its incident again.
+The worker resolves an incident at its next check after the work behind it is closed: a case, finding, alert or runtime detection is closed, a deadline moves, an approval is decided, a feed, log source or job recovers (or a retired log source drops out after 7 silent days), or nothing is left unanswered. Lowering a severity does not resolve it. If a closed record is opened again and still meets the sink's minimum severity, the worker triggers its incident again.
 
 Resolving does not count toward the hourly cap and is retried like any other send. When many incidents close at once, the worker resolves up to 25 at each check and takes turns between sinks. The worker looks back 90 days from the last page. Resolve these in PagerDuty yourself:
 

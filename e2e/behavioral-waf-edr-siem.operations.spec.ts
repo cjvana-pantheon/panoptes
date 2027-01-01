@@ -701,6 +701,17 @@ test('SIEM tab on /events renders seeded SIEM events, hourly rollups, IOCs, corr
   await expectNoAxeViolations(page, 'events-siem-iocs');
   await fits(page);
 
+  await iocBody.getByRole('button', { name: 'Check activity' }).first().click();
+  const activity = page.getByRole('dialog', { name: 'Is this indicator still active?' });
+  await expect(activity.getByText('203.0.113.77')).toBeVisible();
+  await expect(activity.getByRole('list', { name: 'Hosts' }).getByRole('listitem')).not.toHaveCount(
+    0
+  );
+  await expectNoAxeViolations(page, 'events-siem-ioc-activity');
+  await fits(page);
+  await activity.getByRole('button', { name: 'Close' }).click();
+  await expect(activity).toBeHidden();
+
   // 4. Correlation rules: verify seeded custom rule and built-in rules render.
   await siem.getByRole('button', { name: /Correlation rules/i }).click();
   const rulesBody = siem.locator('tbody');

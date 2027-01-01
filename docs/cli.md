@@ -202,7 +202,7 @@ pnpm panoptes waf-simulate --sarif panoptes-native.sarif --provider aws_waf --fo
 
 ## Purple-team cross-layer detection replay (`panoptes replay`)
 
-Run Panoptes's deterministic, strictly defensive 10-scenario purple-team cross-layer detection replay harness (`packages/core/src/detection-replay.ts`) offline to validate SIEM parsing and correlation (22 rules), eBPF kernel EDR detection (22 rules), Behavioral ML v2 (`panoptes-behavioral-v2.0.0`, 48 features / 16 classes / 3-member calibrated ensemble + Mahalanobis OOD), cross-layer attack stories, and WAF dry-run simulation with zero network calls and zero LLM spend.
+Run Panoptes's deterministic, strictly defensive 10-scenario purple-team cross-layer detection replay harness (`packages/core/src/detection-replay.ts`) offline to validate SIEM parsing and correlation (23 rules), eBPF kernel EDR detection (22 rules), Behavioral ML v2 (`panoptes-behavioral-v2.0.0`, 48 features / 16 classes / 3-member calibrated ensemble + Mahalanobis OOD), cross-layer attack stories, and WAF dry-run simulation with zero network calls and zero LLM spend.
 
 The 10 built-in scenarios cover 8 cross-layer attack chains (`sqli_waf_bypass_to_edr_shell`, `imds_ssrf_to_cloud_iam_takeover`, `dns_tunnel_and_c2_jitter_beacon`, `credential_stuffing_to_impossible_travel`, `container_escape_memfd_and_ebpf_rootkit`, `ai_agent_mcp_secret_harvest`, `scm_branch_bypass_supply_chain_push`, `slow_burn_insider_off_hours_exfil`) and 2 hard-negative operational benign baselines (`ci_bot_benign_hard_negative`, `sre_break_glass_benign_hard_negative`) verifying 100% TPR / 0% FPR.
 

@@ -377,6 +377,10 @@ describe('what a notice says in each destination', () => {
       { kind: 'provider_stale', subject: 'provider', severity: null },
       'A provider feed has not updated for 30 minutes. Stale provider feeds, severity medium',
     ],
+    [
+      { kind: 'log_source_stopped', subject: 'log_source', severity: null },
+      'A SIEM log source has stopped sending events. Stopped log sources, severity medium',
+    ],
   ] as const)('PagerDuty: %j reads "%s"', (fields, summary) => {
     expect(pagerDutySummary(fields)).toBe(summary);
   });

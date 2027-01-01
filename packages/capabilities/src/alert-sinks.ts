@@ -49,6 +49,7 @@ const ALLOWED_TOPICS = [
   'proposal',
   'response',
   'provider_stale',
+  'log_source_stopped',
   'job_failed',
   'digest',
   'unanswered',

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SEVERITIES } from './enums.js';
+import { untrusted, untrustedTextSchema } from './untrusted.js';
 
 export const INBOX_TOPICS = [
   'alert',
@@ -8,6 +9,7 @@ export const INBOX_TOPICS = [
   'digest',
   'finding',
   'job_failed',
+  'log_source_stopped',
   'overdue',
   'playbook',
   'proposal',
@@ -42,10 +44,12 @@ export const INBOX_SUBJECTS = [
   'case',
   'detection',
   'job',
+  'log_source',
   'provider',
   'response',
   'summary',
 ] as const;
+export const INBOX_HEALTH_KINDS = ['job', 'log_source', 'provider'] as const;
 export const INBOX_OUTCOMES = ['done', 'failed', 'refused', 'not_found', 'no_change'] as const;
 export const INBOX_LABELS: Record<(typeof INBOX_TOPICS)[number], string> = {
   alert: 'New alerts',
@@ -54,6 +58,7 @@ export const INBOX_LABELS: Record<(typeof INBOX_TOPICS)[number], string> = {
   digest: 'Daily summary',
   finding: 'High and critical findings',
   job_failed: 'Repeated job failures',
+  log_source_stopped: 'Stopped log sources',
   overdue: 'Missed deadlines',
   playbook: 'Playbook notices',
   proposal: 'Approval requests',
@@ -115,15 +120,34 @@ export const inboxRecords = {
       result: z.enum(INBOX_RESULTS),
     })
   ),
-  inbox_health: simple(
-    z.object({
+  inbox_health: {
+    row: z.object({
       id,
-      kind: z.enum(['job', 'provider']),
+      kind: z.enum(INBOX_HEALTH_KINDS),
       fingerprint: id,
       since_at: timestamp,
       failures: count,
-    })
-  ),
+      label: z.string().nullable(),
+      notice_key: id.nullable(),
+    }),
+    schema: z.object({
+      id,
+      kind: z.enum(INBOX_HEALTH_KINDS),
+      fingerprint: id,
+      since_at: timestamp,
+      failures: count,
+      label: untrustedTextSchema.nullable(),
+      notice_key: id.nullable(),
+    }),
+    fromRow(raw: unknown) {
+      const parsed = inboxRecords.inbox_health.row.parse(raw);
+      return {
+        ...parsed,
+        label: parsed.label !== null ? untrusted(parsed.label) : null,
+      };
+    },
+    untrusted: ['label'] as const,
+  },
 };
 
 const destinations: Record<InboxNotice['subject'], string> = {
@@ -131,6 +155,7 @@ const destinations: Record<InboxNotice['subject'], string> = {
   case: '/cases',
   detection: '/cloud-posture/runtime',
   job: '/jobs',
+  log_source: '/events',
   summary: '/reports',
   finding: '/findings',
   provider: '/providers',
@@ -164,6 +189,7 @@ export function inboxSummary(n: InboxNotice) {
     proposal: 'A manual response needs approval.',
     response: n.outcome ? outcomes[n.outcome] : 'Response outcome recorded.',
     job_failed: 'Three consecutive jobs of the same type failed.',
+    log_source_stopped: `${n.total > 1 ? `${n.total} SIEM log sources have` : 'A SIEM log source has'} stopped sending events.`,
     provider_stale: 'A provider feed has not updated for 30 minutes.',
     overdue: 'A deadline has passed.',
     unanswered: `Nobody has picked up ${plural(n.total, 'high or critical item')}${

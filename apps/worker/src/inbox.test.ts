@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { env } from 'node:process';
 import { promisify } from 'node:util';
-import { inboxNoticeSchema, inboxSummary, type InboxNotice } from '@panoptes/core';
+import { invoke } from '@panoptes/capabilities';
+import { inboxNoticeSchema, inboxSummary, untrusted, type InboxNotice } from '@panoptes/core';
 import { withRuntimeTestDb, type Sql } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import {
@@ -341,6 +342,122 @@ it('uses only active deadlines, deduplicates daily digests and separates enabled
     expect(await db`select 1 from inbox_notices where kind='provider_stale'`).toHaveLength(2);
     expect(await db`select 1 from inbox_notices where kind='digest'`).toHaveLength(2);
   }));
+
+describe('stopped SIEM log sources', () => {
+  const HOUR_MS = 3_600_000;
+  const base = Math.floor(initial.getTime() / HOUR_MS) * HOUR_MS;
+  const at = (hour: number, minute = 20) => new Date(base + hour * HOUR_MS + minute * 60_000);
+  const NOTICES = `kind='log_source_stopped'`;
+
+  /** One hour of events, `lag` hours old when they arrive. */
+  const arrive = (db: Sql, name: string, hours: readonly number[], lag = 0) => db`
+    insert into public.siem_rollups_hourly ${db(
+      hours.map((hour) => ({
+        bucket_start: new Date(base + (hour - lag) * HOUR_MS),
+        source_type: 'waf_http',
+        source_name: name,
+        event_count: 10,
+        updated_at: at(hour, 10),
+        first_arrived_at: at(hour, 10),
+      }))
+    )}`;
+  const span = (from: number, to: number, step = 1) =>
+    Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, i) => from + i * step);
+  const notices = (db: Sql) =>
+    db<{ id: string; total: number }[]>`
+      select * from inbox_notices where ${db.unsafe(NOTICES)} order by created_at`;
+  const installedBefore = (db: Sql, hour: number) =>
+    db`update inbox_runtime set installed_at=${at(hour)}`;
+
+  it('sends one notice per silence and names the source only in the console', () =>
+    withRuntimeTestDb(async (db) => {
+      const id = await insertMember(db);
+      await installedBefore(db, -400);
+      await arrive(db, 'edge-waf.example.com', span(-200, 0));
+
+      await runInboxCycle(db, at(6), off);
+      expect(await notices(db)).toHaveLength(0);
+      for (const hour of [7, 8, 20]) await runInboxCycle(db, at(hour), off);
+      const [notice, ...more] = await notices(db);
+      expect(more).toEqual([]);
+
+      const list = () =>
+        invoke(
+          { db, actor: { kind: 'account', id, scopes: ['read'] }, now: () => at(20) },
+          'notifications.list',
+          { kind: 'log_source_stopped' }
+        ) as Promise<{ items: { context: unknown; href: string; message: string }[] }>;
+      expect((await list()).items).toEqual([
+        expect.objectContaining({
+          context: untrusted('waf_http:edge-waf.example.com'),
+          href: '/events',
+          message: 'A SIEM log source has stopped sending events.',
+        }),
+      ]);
+      expect(discordPayload(inboxNoticeSchema.parse(notice), addr)).not.toContain('edge-waf');
+
+      await arrive(db, 'edge-waf.example.com', [21]);
+      await runInboxCycle(db, at(21, 30), off);
+      expect(await db`select 1 from inbox_health where kind='log_source'`).toHaveLength(0);
+      for (const hour of [55, 56]) await runInboxCycle(db, at(hour), off);
+      expect(await notices(db)).toHaveLength(2);
+    }));
+
+  it('stays quiet about sources that deliver late or once a day', () =>
+    withRuntimeTestDb(async (db) => {
+      await insertMember(db);
+      await installedBefore(db, -400);
+      await arrive(db, 'daily-export', span(-240, 0, 24));
+      await arrive(db, 'eight-hours-behind', span(-200, 0), 8);
+      await arrive(db, 'clock-nine-hours-ahead', span(-200, 0), -9);
+      for (const hour of span(1, 23)) {
+        await arrive(db, 'eight-hours-behind', [hour], 8);
+        await arrive(db, 'clock-nine-hours-ahead', [hour], -9);
+        await runInboxCycle(db, at(hour), off);
+      }
+      expect(await notices(db)).toEqual([]);
+    }));
+
+  it('shares one notice among sources that stop together', () =>
+    withRuntimeTestDb(async (db) => {
+      const id = await insertMember(db);
+      await installedBefore(db, -400);
+      for (const name of ['log-a', 'log-b', 'log-c']) await arrive(db, name, span(-200, 0));
+      for (const hour of [8, 9]) await runInboxCycle(db, at(hour), off);
+      expect(await notices(db)).toEqual([expect.objectContaining({ total: 3 })]);
+
+      await arrive(db, 'log-a', [10]);
+      await runInboxCycle(db, at(10), off);
+      const list = (await invoke(
+        { db, actor: { kind: 'account', id, scopes: ['read'] }, now: () => at(10) },
+        'notifications.list',
+        { kind: 'log_source_stopped' }
+      )) as { items: { context: unknown; message: string }[] };
+      expect(list.items).toEqual([
+        expect.objectContaining({
+          context: untrusted('waf_http:log-b, waf_http:log-c'),
+          message: '3 SIEM log sources have stopped sending events.',
+        }),
+      ]);
+    }));
+
+  it('says nothing about sources that stopped before the desk was installed or were retired', () =>
+    withRuntimeTestDb(async (db) => {
+      await insertMember(db);
+      await installedBefore(db, 5);
+      await arrive(db, 'before-install', span(-200, 0));
+      await arrive(db, 'retired', span(-400, -180));
+      for (const hour of [8, 30]) await runInboxCycle(db, at(hour), off);
+      expect(await notices(db)).toEqual([]);
+    }));
+});
+
+const insertMember = async (db: Sql) => {
+  const [row] = await db<{ id: string }[]>`
+    insert into accounts (display_name, email, role)
+    values ('Northwind Analyst', 'analyst@example.com', 'member') returning id`;
+  return row!.id;
+};
 
 describe('reminders about work nobody picked up', () => {
   const minute = (n: number) => when(n * 60);

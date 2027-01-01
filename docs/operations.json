@@ -40980,6 +40980,7 @@
               "digest",
               "finding",
               "job_failed",
+              "log_source_stopped",
               "overdue",
               "playbook",
               "proposal",
@@ -41017,6 +41018,7 @@
                     "digest",
                     "finding",
                     "job_failed",
+                    "log_source_stopped",
                     "overdue",
                     "playbook",
                     "proposal",
@@ -41175,6 +41177,7 @@
                     "digest",
                     "finding",
                     "job_failed",
+                    "log_source_stopped",
                     "overdue",
                     "playbook",
                     "proposal",
@@ -41268,6 +41271,7 @@
               "digest",
               "finding",
               "job_failed",
+              "log_source_stopped",
               "overdue",
               "playbook",
               "proposal",
@@ -41302,6 +41306,7 @@
                     "digest",
                     "finding",
                     "job_failed",
+                    "log_source_stopped",
                     "overdue",
                     "playbook",
                     "proposal",
@@ -55639,6 +55644,258 @@
       }
     },
     {
+      "name": "siem.ioc_activity",
+      "title": "Check whether an indicator is still active",
+      "description": "Searches stored SIEM and EDR events for one indicator, including events from before it was added, and reports for each host and log when it was last seen, how many tries were refused, and whether it has stopped. A host counts as stopped only while it keeps sending other events; otherwise its status is unclear. An indicator without matches lists the logs that were searched, and says how many of them are behind.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "siem_ioc_activity",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "hours": { "default": 168, "type": "integer", "minimum": 1, "maximum": 720 }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "ioc": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              "ioc_type": {
+                "type": "string",
+                "enum": ["ip", "cidr", "domain", "sha256", "user_agent", "ja3"]
+              },
+              "ioc_value": {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              "severity": {
+                "type": "string",
+                "enum": ["info", "low", "medium", "high", "critical"]
+              },
+              "confidence": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "source": {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              "description": {
+                "anyOf": [
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "tags": { "type": "array", "items": { "type": "string" } },
+              "active": { "type": "boolean" },
+              "expires_at": {
+                "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+              },
+              "created_by_kind": { "type": "string", "enum": ["account", "token", "system"] },
+              "created_by_id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "created_at": { "type": "string", "format": "date-time" },
+              "updated_at": { "type": "string", "format": "date-time" }
+            },
+            "required": [
+              "id",
+              "ioc_type",
+              "ioc_value",
+              "severity",
+              "confidence",
+              "source",
+              "description",
+              "tags",
+              "active",
+              "expires_at",
+              "created_by_kind",
+              "created_by_id",
+              "created_at",
+              "updated_at"
+            ],
+            "additionalProperties": false
+          },
+          "checked_at": { "type": "string", "format": "date-time" },
+          "since": { "type": "string", "format": "date-time" },
+          "verdict": {
+            "type": "string",
+            "enum": ["active", "unclear", "watching", "stopped", "not_seen", "no_logs"]
+          },
+          "hits": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "hits_before_added": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "hosts_total": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "results_total": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "source_type": { "type": "string" },
+                "source_name": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["active", "unclear", "watching", "stopped"]
+                },
+                "unclear_reason": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["log_behind", "clock_ahead"] },
+                    { "type": "null" }
+                  ]
+                },
+                "hits": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                "refused": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "outbound": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "first_seen": { "type": "string", "format": "date-time" },
+                "last_seen": { "type": "string", "format": "date-time" },
+                "longest_gap_seconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "quiet_seconds": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "required_quiet_seconds": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "host_through": { "type": "string", "format": "date-time" }
+              },
+              "required": [
+                "host",
+                "source_type",
+                "source_name",
+                "status",
+                "unclear_reason",
+                "hits",
+                "refused",
+                "outbound",
+                "first_seen",
+                "last_seen",
+                "longest_gap_seconds",
+                "quiet_seconds",
+                "required_quiet_seconds",
+                "host_through"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "logs_searched_total": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "logs_behind": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "logs_searched": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source_type": { "type": "string" },
+                "source_name": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "last_event_at": { "type": "string", "format": "date-time" },
+                "behind": { "type": "boolean" }
+              },
+              "required": ["source_type", "source_name", "last_event_at", "behind"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "ioc",
+          "checked_at",
+          "since",
+          "verdict",
+          "hits",
+          "hits_before_added",
+          "hosts_total",
+          "results_total",
+          "results",
+          "logs_searched_total",
+          "logs_behind",
+          "logs_searched"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "siem.ioc_revoke",
       "title": "Revoke a SIEM IOC",
       "description": "Deactivates an indicator of compromise while preserving its audit history.",
@@ -56965,6 +57222,120 @@
       }
     },
     {
+      "name": "siem.sources_health",
+      "title": "Check SIEM log source health",
+      "description": "Compares how long each SIEM log source has been quiet with its own rhythm over 7 days, and reports it as receiving, late, stopped or new, with stopped sources first. Check this before you trust an empty search. Sources that have been quiet for 7 days drop out. Source names are untrusted text.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "siem_sources_health",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "source_type": {
+            "type": "string",
+            "enum": [
+              "ocsf",
+              "cef",
+              "syslog",
+              "cloud_audit",
+              "waf_http",
+              "k8s_audit",
+              "dns_query",
+              "scm_audit",
+              "ebpf_edr",
+              "app_activity",
+              "custom"
+            ]
+          },
+          "status": { "type": "string", "enum": ["stopped", "late", "new", "receiving"] }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "checked_at": { "type": "string", "format": "date-time" },
+          "counts": {
+            "type": "object",
+            "properties": {
+              "stopped": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "late": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "new": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "receiving": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            },
+            "required": ["stopped", "late", "new", "receiving"],
+            "additionalProperties": false
+          },
+          "truncated": { "type": "boolean" },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source_type": {
+                  "type": "string",
+                  "enum": [
+                    "ocsf",
+                    "cef",
+                    "syslog",
+                    "cloud_audit",
+                    "waf_http",
+                    "k8s_audit",
+                    "dns_query",
+                    "scm_audit",
+                    "ebpf_edr",
+                    "app_activity",
+                    "custom"
+                  ]
+                },
+                "source_name": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "status": { "type": "string", "enum": ["stopped", "late", "new", "receiving"] },
+                "last_arrival_at": { "type": "string", "format": "date-time" },
+                "last_event_hour": { "type": "string", "format": "date-time" },
+                "silent_hours": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "usual_longest_gap_hours": {
+                  "anyOf": [
+                    { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                    { "type": "null" }
+                  ]
+                },
+                "events_24h": { "type": "string" },
+                "events_7d": { "type": "string" }
+              },
+              "required": [
+                "source_type",
+                "source_name",
+                "status",
+                "last_arrival_at",
+                "last_event_hour",
+                "silent_hours",
+                "usual_longest_gap_hours",
+                "events_24h",
+                "events_7d"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["checked_at", "counts", "truncated", "sources"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "siem.stats",
       "title": "Summarize SIEM ingestion rollups and partitions",
       "description": "Returns hourly event volume, blocked and high-severity counts, average events per second, per-source breakdowns from siem_rollups_hourly, and active PostgreSQL telemetry partition counts.",
@@ -57494,7 +57865,7 @@
           "topics": {
             "default": ["finding", "alert", "case_opened", "overdue", "unanswered"],
             "minItems": 1,
-            "maxItems": 12,
+            "maxItems": 13,
             "type": "array",
             "items": {
               "type": "string",
@@ -57507,6 +57878,7 @@
                 "proposal",
                 "response",
                 "provider_stale",
+                "log_source_stopped",
                 "job_failed",
                 "digest",
                 "unanswered",

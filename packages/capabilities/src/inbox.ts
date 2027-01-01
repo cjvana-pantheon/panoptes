@@ -88,6 +88,8 @@ const list = defineCapability({
           when 'job' then (select kind from jobs where id=s.subject_id)
           when 'provider' then (select p.label from provider_feeds p join inbox_health h
             on h.fingerprint=md5(p.source)::uuid and h.kind='provider' where h.id=s.subject_id)
+          when 'log_source' then (select string_agg(h.label,', ' order by h.label) from inbox_health h
+            where h.notice_key=s.event_key and h.kind='log_source')
         end,200) as context
       from selected s order by s.created_at desc,s.id desc`;
     return pageFrom(

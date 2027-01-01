@@ -86,7 +86,9 @@ import {
   ingestEdrEvents,
   recordEdrHeartbeat,
 } from './edr.js';
+import { iocActivityCapabilities } from './ioc-activity.js';
 import { ingestSiemRecords, siemCapabilities, siemIngest } from './siem.js';
+import { logSourceCapabilities } from './log-sources.js';
 import * as accounts from './accounts.js';
 import * as audit from './audit.js';
 import * as cases from './cases.js';
@@ -221,7 +223,9 @@ export * from './behavior.js';
 export * from './mitigations.js';
 export * from './remediation-followups.js';
 export * from './edr.js';
+export * from './ioc-activity.js';
 export * from './siem.js';
+export * from './log-sources.js';
 export { INVOKE_TIMEOUT_MS, UNKNOWN_CAPABILITY, isAbandonedCall } from './invoke.js';
 export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   health.healthGet,
@@ -322,6 +326,8 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...remediationFollowupsCapabilities,
   ...edrCapabilities,
   ...siemCapabilities,
+  ...iocActivityCapabilities,
+  ...logSourceCapabilities,
   ...forensicsCapabilities,
   ...endpointCredentialCapabilities,
   inventorySearch,

@@ -9,7 +9,12 @@ type Db = Sql | TransactionSql;
 export const RETRY_AFTER = ['2 minutes', '10 minutes', '1 hour', '4 hours', '12 hours'];
 
 // Someone has to act on these, though they have no severity of their own.
-const OPERATIONAL: InboxNotice['kind'][] = ['proposal', 'provider_stale', 'job_failed'];
+const OPERATIONAL: InboxNotice['kind'][] = [
+  'proposal',
+  'provider_stale',
+  'log_source_stopped',
+  'job_failed',
+];
 const FAILED_OUTCOMES: InboxNotice['outcome'][] = ['failed', 'refused', 'not_found'];
 
 export function noticeSeverity(
@@ -59,6 +64,8 @@ export const noticeStillOpen = (db: Db, now: Date) => db`
     when n.kind='provider_stale' then exists(select 1 from inbox_health h join provider_feeds p
       on md5(p.source)::uuid=h.fingerprint where h.id=n.event_key and p.configured and p.current_scope
         and coalesce(p.last_ok_at,p.created_at)<=h.since_at)
+    when n.kind='log_source_stopped' then exists(
+      select 1 from inbox_health h where h.kind='log_source' and h.notice_key=n.event_key)
     when n.kind='job_failed' then exists(select 1 from inbox_health h where h.id=n.event_key)
     when n.kind='unanswered' then exists(${unansweredWork(db, now)})
       and not exists(select 1 from inbox_notices later

@@ -95,7 +95,13 @@ describe('the Jira login', () => {
 
 describe('topics', () => {
   it('offers what needs someone, and nothing that is never sent', () => {
-    for (const topic of ['proposal', 'response', 'provider_stale', 'job_failed', 'digest']) {
+    for (const topic of [
+      'proposal',
+      'response',
+      'provider_stale',
+      'log_source_stopped',
+      'digest',
+    ]) {
       expect(SINK_TOPICS).toContain(topic);
     }
     expect(SINK_TOPICS).not.toContain('autoupdate');

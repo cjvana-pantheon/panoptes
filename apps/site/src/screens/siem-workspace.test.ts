@@ -405,6 +405,7 @@ function makeViewProps(overrides: Partial<Parameters<typeof SiemWorkspaceView>[0
     iocActiveOnly: true,
     onIocActiveOnlyChange: vi.fn(),
     onOpenAddIoc: vi.fn(),
+    onCheckIoc: vi.fn(),
     onRequestRevokeIoc: vi.fn(),
     onOpenAddRule: vi.fn(),
     onToggleRuleEnabled: vi.fn(),
@@ -807,6 +808,11 @@ describe('High-Volume Partitioned SIEM Workspace schemas, validators, and views'
     expect(iocsHtml).toContain('198.51.100.0/24');
     expect(iocsHtml).toContain('Add IOC');
     expect(iocsHtml).toContain('Revoke IOC');
+    const readOnlyIocs = renderInApp(
+      createElement(SiemWorkspaceView, makeViewProps({ subTab: 'iocs', canTriage: false }))
+    );
+    expect(readOnlyIocs).toContain('Check activity');
+    expect(readOnlyIocs).not.toContain('Revoke IOC');
 
     const rulesHtml = renderInApp(
       createElement(SiemWorkspaceView, makeViewProps({ subTab: 'rules', isAdmin: true }))

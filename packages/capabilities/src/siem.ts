@@ -329,6 +329,7 @@ const ROLLUP_INSERT_COLUMNS = [
   'distinct_actors',
   'distinct_src_ips',
   'updated_at',
+  'first_arrived_at',
 ] as const;
 
 interface StoredRuleRow {
@@ -1095,6 +1096,7 @@ export async function ingestSiemRecords(
       distinct_actors: b.actors.size,
       distinct_src_ips: b.srcIps.size,
       updated_at: now,
+      first_arrived_at: now,
     }));
 
     await db`

@@ -186,6 +186,7 @@ const fields: Record<string, readonly string[]> = {
   'inbox_notices.outcome': values.INBOX_OUTCOMES,
   'inbox_notices.delivery': values.INBOX_DELIVERY,
   'inbox_attempts.result': values.INBOX_RESULTS,
+  'inbox_health.kind': values.INBOX_HEALTH_KINDS,
   'alert_sinks.kind': values.ALERT_SINK_KINDS,
   'alert_sinks.min_severity': values.SEVERITIES,
   'alert_sink_deliveries.subject_kind': values.ALERT_SINK_SUBJECT_KINDS,

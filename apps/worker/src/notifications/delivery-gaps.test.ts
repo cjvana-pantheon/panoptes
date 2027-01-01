@@ -560,7 +560,7 @@ describe('operational topics', () => {
     withRuntimeTestDb(async (db) => {
       await addSink(db, 'slack', {
         minSeverity,
-        topics: ['proposal', 'response', 'provider_stale', 'job_failed'],
+        topics: ['proposal', 'response', 'provider_stale', 'log_source_stopped', 'job_failed'],
       });
       const { run, bodies } = sender();
       await propose(db);
@@ -594,6 +594,18 @@ describe('operational topics', () => {
       await run(db, at(7));
       expect(bodies).toHaveLength(4);
       expect(bodies[3]).toContain('A provider feed has not updated');
+
+      await db`
+        with h as (
+          insert into inbox_health (kind, fingerprint, since_at, label, notice_key)
+          values ('log_source', md5('waf_http:edge-waf.example.com')::uuid, ${at(-600)},
+            'waf_http:edge-waf.example.com', gen_random_uuid())
+          returning id, notice_key)
+        select inbox_publish('log_source_stopped', notice_key, 'log_source', id, null, ${at(8)}) from h`;
+      await run(db, at(9));
+      expect(bodies).toHaveLength(5);
+      expect(bodies[4]).toContain('A SIEM log source has stopped sending events.');
+      expect(bodies[4]).not.toContain('edge-waf.example.com');
     })
   );
 
@@ -917,6 +929,32 @@ describe('PagerDuty incidents follow the work', () => {
       await db`update cases set status = 'open'`;
       await run(db, at(70), { hourlyCap: 4 });
       expect(events(bodies)[62]).toEqual(['trigger', `panoptes:case:${urgent}:case_opened`]);
+    }));
+
+  it('resolves a stopped log source incident once its last source is heard again', () =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'pagerduty', { topics: ['log_source_stopped'] });
+      const { run, bodies } = sender(() => 202);
+      const shared = '00000000-0000-4000-8000-0000000000aa';
+      const [first] = await db<{ id: string }[]>`
+        insert into inbox_health (kind, fingerprint, since_at, label, notice_key)
+        select 'log_source', md5(name)::uuid, ${START}, name, ${shared}::uuid
+        from unnest(array['waf_http:log-a', 'waf_http:log-b']) as name returning id`;
+      await db`select inbox_publish('log_source_stopped', ${shared}, 'log_source', ${first!.id}, null, ${START}, null, 2)`;
+      await run(db, at(1));
+      expect(events(bodies).map(([action]) => action)).toEqual(['trigger']);
+
+      await db`delete from inbox_health where label = 'waf_http:log-a'`;
+      await minutes(2, 5, (now) => run(db, now));
+      expect(events(bodies)).toHaveLength(1);
+
+      await db`delete from inbox_health where label = 'waf_http:log-b'`;
+      await minutes(6, 9, (now) => run(db, now));
+      const [[, key]] = events(bodies) as [[string, string]];
+      expect(events(bodies)).toEqual([
+        ['trigger', key],
+        ['resolve', key],
+      ]);
     }));
 
   it('sends nothing for a sink that is off, and never resolves on Slack', () =>

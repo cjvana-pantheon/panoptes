@@ -57,7 +57,7 @@ export async function incidentUpdates(
           -- A deadline can move and pass again, which is a new notice for the same incident.
           when n.kind = 'overdue' then exists(select 1 from workflow_tickets t
             where (t.kind, t.id) = (n.subject, n.subject_id) and t.due_at <= ${now})
-          when n.kind in ('proposal', 'provider_stale', 'job_failed')
+          when n.kind in ('proposal', 'provider_stale', 'log_source_stopped', 'job_failed')
             then ${noticeStillOpen(db, now)}
           when n.subject in ('case', 'finding', 'alert', 'detection')
             then coalesce(record.is_open, false)

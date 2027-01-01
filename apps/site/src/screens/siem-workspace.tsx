@@ -50,6 +50,7 @@ import {
   Text,
   useApp,
 } from '../ui.js';
+import { IocActivityCheck } from './ioc-activity.js';
 import {
   KpiStrip,
   StatusPill,
@@ -1394,6 +1395,7 @@ export interface SiemWorkspaceViewProps {
   iocActiveOnly: boolean;
   onIocActiveOnlyChange: (v: boolean) => void;
   onOpenAddIoc: () => void;
+  onCheckIoc: (ioc: SiemIocView) => void;
   onRequestRevokeIoc: (ioc: SiemIocView) => void;
   // Rule actions
   onOpenAddRule: () => void;
@@ -2413,16 +2415,14 @@ export function SiemWorkspaceView(props: SiemWorkspaceViewProps): ReactNode {
                 <th scope="col" className={TH}>
                   Status
                 </th>
-                {props.canTriage ? (
-                  <th scope="col" className={TH}>
-                    Action
-                  </th>
-                ) : null}
+                <th scope="col" className={TH}>
+                  Action
+                </th>
               </tr>
             </thead>
             <tbody className="ph-no-capture">
               <TableState
-                columns={props.canTriage ? 6 : 5}
+                columns={6}
                 loading={props.iocsLoading && props.iocsData === null}
                 error={
                   props.iocsError && !props.notWired ? (
@@ -2491,9 +2491,13 @@ export function SiemWorkspaceView(props: SiemWorkspaceViewProps): ReactNode {
                       {ioc.active ? 'Active' : 'Revoked'}
                     </StatusPill>
                   </DataCell>
-                  {props.canTriage ? (
-                    <DataCell label="Action" className={TD}>
-                      {ioc.active ? (
+                  <DataCell label="Action" className={TD}>
+                    <div className="flex w-max gap-2">
+                      <Button onClick={() => props.onCheckIoc(ioc)}>
+                        <MagnifyingGlass size={14} aria-hidden="true" />
+                        Check activity
+                      </Button>
+                      {props.canTriage && ioc.active ? (
                         <Button
                           variant="danger"
                           busy={props.actionBusy}
@@ -2502,11 +2506,9 @@ export function SiemWorkspaceView(props: SiemWorkspaceViewProps): ReactNode {
                           <Trash size={14} aria-hidden="true" />
                           Revoke IOC
                         </Button>
-                      ) : (
-                        <span className="text-xs text-muted">Revoked</span>
-                      )}
-                    </DataCell>
-                  ) : null}
+                      ) : null}
+                    </div>
+                  </DataCell>
                 </tr>
               ))}
             </tbody>
@@ -2687,6 +2689,7 @@ export function SiemWorkspace(): ReactNode {
   const [iocActiveOnly, setIocActiveOnly] = useState(true);
   const [addIocOpen, setAddIocOpen] = useState(false);
   const [revokingIoc, setRevokingIoc] = useState<SiemIocView | null>(null);
+  const [checkingIoc, setCheckingIoc] = useState<SiemIocView | null>(null);
 
   const [newIocType, setNewIocType] = useState<SiemIocType>('ip');
   const [newIocValue, setNewIocValue] = useState('');
@@ -3113,6 +3116,7 @@ export function SiemWorkspace(): ReactNode {
           setIocFormError(null);
           setAddIocOpen(true);
         }}
+        onCheckIoc={setCheckingIoc}
         onRequestRevokeIoc={(ioc) => {
           action.reset();
           setRevokingIoc(ioc);
@@ -3266,6 +3270,24 @@ export function SiemWorkspace(): ReactNode {
           </form>
         </Dialog>
       ) : null}
+
+      <Dialog
+        open={checkingIoc !== null}
+        title="Is this indicator still active?"
+        onClose={() => setCheckingIoc(null)}
+      >
+        {checkingIoc ? (
+          <div className="flex flex-col gap-3">
+            <p className="ph-no-capture font-mono text-xs text-ink [overflow-wrap:anywhere]">
+              <Text value={checkingIoc.ioc_value} />
+            </p>
+            <IocActivityCheck id={checkingIoc.id} />
+            <div className="flex justify-end">
+              <Button onClick={() => setCheckingIoc(null)}>Close</Button>
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
 
       {canTriage ? (
         <Dialog

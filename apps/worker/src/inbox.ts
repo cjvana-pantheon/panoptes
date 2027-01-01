@@ -1,5 +1,11 @@
 import { env } from 'node:process';
-import { inboxNoticeSchema, inboxRecords, type InboxNotice } from '@panoptes/core';
+import { loadLogSources } from '@panoptes/capabilities';
+import {
+  LOG_SOURCE_STOPPED_MIN_HOURS,
+  inboxNoticeSchema,
+  inboxRecords,
+  type InboxNotice,
+} from '@panoptes/core';
 import type { Sql, TransactionSql as Tx } from '@panoptes/db';
 import { discordRelay, type Delivery, type Relay } from './inbox-discord.js';
 import { runAlertSinksCycle, type SinkDispatchOptions } from './notifications/dispatch.js';
@@ -24,6 +30,24 @@ async function collect(tx: Tx, now: Date, last: Date | null) {
       and not exists(select 1 from inbox_notices n where n.event_key=h.id and n.kind='provider_stale')
     order by h.since_at,h.id limit ${batch}
   ) select inbox_publish('provider_stale',id,'provider',id,null,${now}) from late`;
+  const stopped = (
+    await loadLogSources(tx, now, { quietHours: LOG_SOURCE_STOPPED_MIN_HOURS })
+  ).filter((source) => source.status === 'stopped');
+  const names = stopped.map((source) => `${source.source_type}:${source.source_name}`);
+  await tx`delete from inbox_health where kind='log_source'
+    and not fingerprint=any(select md5(name)::uuid from unnest(${names}::text[]) as name)`;
+  await tx`insert into inbox_health(kind,fingerprint,since_at,label)
+    select 'log_source',md5(s.name)::uuid,s.since_at,s.name
+    from unnest(${names}::text[],${stopped.map((source) => source.last_arrival_at)}::timestamptz[])
+      as s(name,since_at) cross join inbox_runtime r where s.since_at>=r.installed_at
+    on conflict(kind,fingerprint) do update set since_at=excluded.since_at`;
+  // One failed collector can silence hundreds of sources, so those that stop together share a notice.
+  await tx`with shared as materialized (select gen_random_uuid() as key), fresh as (
+    update inbox_health h set notice_key=shared.key from shared
+    where h.kind='log_source' and h.notice_key is null returning h.id,h.since_at,h.notice_key
+  ) select inbox_publish('log_source_stopped',notice_key,'log_source',
+      (array_agg(id order by since_at,id))[1],null,${now},null,count(*)::int)
+    from fresh group by notice_key`;
   await tx`with work as (
       select t.*,md5(t.kind||t.id::text||extract(epoch from t.due_at)::text)::uuid as occurrence
       from workflow_tickets t cross join inbox_runtime r
