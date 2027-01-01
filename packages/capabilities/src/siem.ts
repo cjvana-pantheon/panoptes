@@ -67,6 +67,8 @@ const DEFAULT_SEARCH_WINDOW_MS = 24 * 3_600_000;
 const ROLLING_RULE_HITS_WINDOW_MS = 24 * 3_600_000;
 const RULE_HIT_BUCKET_MS = 60_000;
 const SIEM_CORRELATION_HISTORY_LIMIT = 5_000;
+/** How many of the newest matching events the groups of a batch share the limit above from. */
+const SIEM_CORRELATION_SHARED_LIMIT = 100_000;
 const TIMESTAMP_FALLBACK_SENTINEL_ISO = '1970-01-01T00:00:00.001Z';
 const TIMESTAMP_FREE_DEDUPE_LOOKBACK_MS = 24 * 3_600_000;
 const TIMESTAMP_FREE_DEDUPE_LOOKAHEAD_MS = 5 * 60_000;
@@ -732,9 +734,17 @@ function groupKeySql(
   return sql;
 }
 
+/** The value of a field as rules compare it, for telling groups apart in SQL. */
+function fieldKeySql(db: TransactionSql, field: string): SqlFragment {
+  if (TEXT_COLUMNS.has(field)) return db`lower(${db(field)})`;
+  if (field.startsWith(ATTRS)) return db`lower(attrs ->> ${field.slice(ATTRS.length)}::text)`;
+  return db`${db(field)}`;
+}
+
 /**
  * Stored events that can complete a match with the new ones. Each rule, and each step of a
- * sequence, has its own limit, so a busy host or account can't push out the few events that count.
+ * sequence, reads the newest ones up to a limit. If there are more, it reads as many again, shared
+ * evenly by groups and by the distinct values in a group.
  */
 async function loadRuleHistory(
   db: TransactionSql,
@@ -751,24 +761,62 @@ async function loadRuleHistory(
   const since = new Date(times.reduce((min, ms) => Math.min(min, ms), Infinity) - 2 * windowMs);
   const until = new Date(times.reduce((max, ms) => Math.max(max, ms), -Infinity) + windowMs);
   const groups = groupKeySql(db, newEvents, def.group_by);
+  const groupKey = def.group_by
+    .map((field) => fieldKeySql(db, field))
+    .reduce((all, next) => db`${all}, ${next}`);
+  const groupColumns = def.group_by
+    .map((_, i) => db`${db(`group_${i}`)}`)
+    .reduce((all, next) => db`${all}, ${next}`);
+  const distinctKey =
+    def.mode === 'threshold' && def.distinct_field
+      ? fieldKeySql(db, def.distinct_field)
+      : db`null::text`;
 
   const found = new Map<string, NormalizedSiemEvent>();
   const blocks: readonly RuleBlock[] = def.mode === 'threshold' ? [def] : def.steps;
   for (const block of blocks) {
-    const rows = await db<(RawSiemStoryRow & { id: string })[]>`
-      select id::text as id, observed_at, source_type, source_name, category, action, outcome,
-             severity, host, actor, target, host(src_ip) as src_ip, host(dest_ip) as dest_ip,
-             src_country, http_method, http_path, http_status, waf_action, waf_rule_id,
-             user_agent, message, tags, indicators, mitre_techniques, attrs, raw_digest
+    const columns: SqlFragment = db`
+      id::text as id, observed_at, source_type, source_name, category, action, outcome,
+      severity, host, actor, target, host(src_ip) as src_ip, host(dest_ip) as dest_ip,
+      src_country, http_method, http_path, http_status, waf_action, waf_rule_id,
+      user_agent, message, tags, indicators, mitre_techniques, attrs, raw_digest`;
+    const stored: SqlFragment = db`
       from public.siem_events
       where observed_at >= ${since}
         and observed_at <= ${until}
         and not (id = any(${[...excludedIds]}::bigint[]))
         ${groups}
-        ${blockSql(db, block)}
+        ${blockSql(db, block)}`;
+    const rows = await db<(RawSiemStoryRow & { id: string })[]>`
+      select ${columns} ${stored}
       order by observed_at desc, siem_events.id desc
       limit ${SIEM_CORRELATION_HISTORY_LIMIT}`;
     for (const row of rows) found.set(row.id, storedEvent(row));
+    if (rows.length < SIEM_CORRELATION_HISTORY_LIMIT) continue;
+    const shared = await db<(RawSiemStoryRow & { id: string })[]>`
+      with newest (observed_at, id, distinct_key, ${groupColumns}) as (
+        select observed_at, id, ${distinctKey}, ${groupKey}
+        ${stored}
+        order by observed_at desc, siem_events.id desc
+        limit ${SIEM_CORRELATION_SHARED_LIMIT}
+      ), repeats as (
+        select *, row_number() over (
+          partition by ${groupColumns}, distinct_key order by observed_at desc, id desc) as nth
+        from newest
+      ), places as (
+        select observed_at, id, row_number() over (
+          partition by ${groupColumns} order by nth, observed_at desc, id desc) as place
+        from repeats
+      )
+      select ${columns}
+      from public.siem_events
+      where observed_at >= ${since}
+        and observed_at <= ${until}
+        and (observed_at, id) in (
+        select observed_at, id from places
+        order by place, observed_at desc, id desc
+        limit ${SIEM_CORRELATION_HISTORY_LIMIT})`;
+    for (const row of shared) found.set(row.id, storedEvent(row));
   }
   return [...found.values()];
 }

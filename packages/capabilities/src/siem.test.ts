@@ -6,6 +6,7 @@ import {
   siemIocRecordSchema,
   untrusted,
   untrustedTextSchema,
+  SIEM_RULE_FIELDS,
 } from '@panoptes/core';
 import { withRuntimeTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
@@ -1781,6 +1782,163 @@ describe('SIEM capabilities', () => {
         expect(await ruleHits(db, 'siem:mcp_tool_burst_and_secret_access')).toEqual([
           { hits_24h: 1 },
         ]);
+      }));
+
+    const ssh = (secondsAgo: number, accepted: boolean, user: string, ip: string, port: number) =>
+      `<38>1 ${at(secondsAgo)} web-1.example.com sshd 1 - - ` +
+      `${accepted ? 'Accepted' : 'Failed'} password for ${user} from ${ip} port ${port} ssh2`;
+    const other = (i: number) => ssh(100 + (i % 100), false, 'bob', '203.0.113.9', 10_000 + i);
+
+    it('counts each address in a batch on its own', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        const few = (secondsAgo: number) =>
+          Array.from({ length: 6 }, (_, i) =>
+            ssh(secondsAgo + i, false, 'alice', '198.51.100.10', 4_000 + secondsAgo + i)
+          );
+        expect(await ingest('syslog', few(250))).toBe(0);
+        expect(
+          await ingest(
+            'syslog',
+            Array.from({ length: BUSY }, (_, i) => other(i))
+          )
+        ).toBe(1);
+        expect(await ingest('syslog', [...few(20), other(BUSY)])).toBe(1);
+      }));
+
+    it('matches each account in a batch on its own', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        await ingest(
+          'syslog',
+          Array.from({ length: 12 }, (_, i) =>
+            ssh(1_200 + i, false, 'alice', '198.51.100.10', 4_000 + i)
+          )
+        );
+        await ingest(
+          'syslog',
+          Array.from({ length: BUSY }, (_, i) => other(i))
+        );
+        await ingest('syslog', [ssh(20, true, 'alice', '198.51.100.10', 5_000), other(BUSY)]);
+        expect(await ruleHits(db, 'siem:sign_in_after_guessing')).toEqual([{ hits_24h: 1 }]);
+      }));
+
+    it('follows each AWS user in a batch through a console sign-in', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        const login = (secondsAgo: number, success: boolean, user: string, ip: string, i = 0) => ({
+          eventID: `demo-${user}-${secondsAgo}-${i}`,
+          eventTime: at(secondsAgo),
+          eventSource: 'signin.amazonaws.com',
+          eventName: 'ConsoleLogin',
+          awsRegion: 'us-east-1',
+          sourceIPAddress: ip,
+          userIdentity: {
+            type: 'IAMUser',
+            accountId: '000000000000',
+            userName: user,
+            ...(success ? { arn: `arn:aws:iam::000000000000:user/engineering/${user}` } : {}),
+          },
+          responseElements: { ConsoleLogin: success ? 'Success' : 'Failure' },
+        });
+        const other = (i: number) => login(100 + (i % 100), false, 'bob', '203.0.113.9', i);
+        await ingest(
+          'cloud_audit',
+          Array.from({ length: 12 }, (_, i) => login(1_200 + i, false, 'alice', '198.51.100.10'))
+        );
+        await ingest(
+          'cloud_audit',
+          Array.from({ length: BUSY }, (_, i) => other(i))
+        );
+        await ingest('cloud_audit', [login(20, true, 'alice', '198.51.100.10'), other(BUSY)]);
+        expect(await ruleHits(db, 'siem:aws_sign_in_after_guessing')).toEqual([{ hits_24h: 1 }]);
+      }));
+
+    it('counts each distinct value, however often it repeats', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        const flow = (secondsAgo: number, host: number, port: number) => {
+          const start = Math.floor(NOW.getTime() / 1000) - secondsAgo;
+          return `2 000000000000 eni-0demo 10.0.0.5 10.0.1.${host} ${port} 22 6 5 400 ${start} ${start + 5} ACCEPT OK`;
+        };
+        await ingest(
+          'network_flow',
+          Array.from({ length: 19 }, (_, i) => flow(400 + i, i + 1, 40_000 + i))
+        );
+        await ingest(
+          'network_flow',
+          Array.from({ length: BUSY }, (_, i) => flow(100 + (i % 100), 1, 41_000 + i))
+        );
+        expect(await ruleHits(db, 'siem:internal_port_sweep')).toEqual([]);
+        await ingest('network_flow', [flow(20, 20, 40_100)]);
+        expect(await ruleHits(db, 'siem:internal_port_sweep')).toEqual([{ hits_24h: 1 }]);
+      }));
+
+    it('still counts the newest events when thousands of addresses share a batch', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        const crowd = (secondsAgo: number, port: number) =>
+          Array.from({ length: BUSY }, (_, i) =>
+            ssh(secondsAgo, false, 'bob', `10.9.${i >> 8}.${i % 256}`, port)
+          );
+        await ingest('syslog', crowd(200, 1_000));
+        await ingest(
+          'syslog',
+          Array.from({ length: 12 }, (_, i) =>
+            ssh(60 + i, false, 'alice', '198.51.100.10', 4_000 + i)
+          )
+        );
+        await ingest('syslog', [
+          ssh(20, true, 'alice', '198.51.100.10', 5_000),
+          ...crowd(20, 2_000).map((line) => line.replace('Failed', 'Accepted')),
+        ]);
+        expect(await ruleHits(db, 'siem:sign_in_after_guessing')).toEqual([{ hits_24h: 1 }]);
+      }));
+
+    it('shares the limit by any field a rule can use', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        const accountId = await insertAccount(db, { role: 'admin' });
+        const admin = ctxFor(
+          db,
+          { kind: 'account', id: accountId, scopes: ['read', 'triage', 'run', 'admin'] },
+          NOW
+        );
+        const groups = [['src_ip', 'http_status', 'tags'], ['http_path', 'attrs.ray_id'], ['host']];
+        for (const [i, field] of [...SIEM_RULE_FIELDS, 'attrs.ray_id', 'attrs.none'].entries())
+          await invokeWith(siemCapabilities, admin, 'siem.rule_save', {
+            rule_key: `custom:by_field_${i}`,
+            title: `Requests by ${field}`,
+            description: 'Counts requests to the demo shop.',
+            severity: 'low',
+            definition: {
+              mode: 'threshold',
+              where: [{ field: 'source_type', equals: 'waf_http' }],
+              group_by: groups[i % groups.length],
+              window_seconds: 300,
+              threshold: 1,
+              distinct_field: field,
+            },
+          });
+        const request = (i: number) => ({
+          RayID: 'demo-ray',
+          EdgeStartTimestamp: at(20 + (i % 100)),
+          ClientIP: '198.51.100.10',
+          ClientRequestHost: 'shop.northwind.example',
+          ClientRequestMethod: 'GET',
+          ClientRequestURI: '/catalog',
+          ClientRequestUserAgent: `demo ${i}`,
+          EdgeResponseStatus: 200,
+        });
+        await ingest(
+          'waf_http',
+          Array.from({ length: BUSY }, (_, i) => request(i))
+        );
+        await ingest('waf_http', [request(BUSY)]);
+        const saved = await db<{ title: string; hits_24h: number }[]>`
+          select title, hits_24h from public.siem_correlation_rules
+          where rule_key like 'custom:by_field_%' and hits_24h <> 1`;
+        expect(saved.map((rule) => rule.title)).toEqual([]);
       }));
 
     it('reports a burst once an hour, however long it goes on', () =>
