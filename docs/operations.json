@@ -65643,7 +65643,7 @@
     {
       "name": "workflow.exceptions_drift",
       "title": "Detect compensating-control drift",
-      "description": "Evaluates active approved formal risk exceptions (workflow_exceptions where state is approved) against post-approval findings and severity changes observed after decided_at on the same asset or repository. Extracts referenced paths, filenames, headers, middleware/config identifiers, and control keywords from compensating_controls and reports high, medium, or none drift with recommendations. Finding titles, repositories, compensating controls, and drift signal strings are returned as untrusted text.",
+      "description": "Evaluates your active approved formal risk exceptions, or all of them for administrators (workflow_exceptions where state is approved), against post-approval findings and severity changes observed after decided_at on the same asset or repository. Extracts referenced paths, filenames, headers, middleware/config identifiers, and control keywords from compensating_controls and reports high, medium, or none drift with recommendations. Finding titles, repositories, compensating controls, and drift signal strings are returned as untrusted text.",
       "scope": "read",
       "write": false,
       "account_only": false,

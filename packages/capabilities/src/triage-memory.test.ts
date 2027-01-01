@@ -419,7 +419,7 @@ describe('institutional triage memory and compensating-control drift capabilitie
         compensating_controls: 'Mitigated by WAF rules and Content-Security-Policy header.',
       })) as { id: string };
 
-      // Full workspace drift check via read-only token.
+      // The token belongs to the administrator who asked for all three exceptions.
       const allDrift = (await invoke(ctxFor(app, readToken, tAfter), 'workflow.exceptions_drift', {
         limit: 50,
       })) as WorkflowExceptionsDriftOutput;
@@ -486,5 +486,76 @@ describe('institutional triage memory and compensating-control drift capabilitie
       expect(afterRevoke.checked_count).toBe(0);
       expect(afterRevoke.drifted_count).toBe(0);
       expect(afterRevoke.items).toEqual([]);
+    }));
+
+  it('checks only your own exceptions for drift unless you are an administrator', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, member, readToken } = await setupActors(owner);
+      const other: Actor = {
+        kind: 'account',
+        id: await insertAccount(owner, { role: 'member' }),
+        scopes: ['read', 'triage', 'run'],
+      };
+      const findingIds = await app.begin(async (tx) => {
+        await repositoryAsset(tx, 'demo/api-service', NOW);
+        const ids: string[] = [];
+        for (const line of [10, 20]) {
+          const { filed } = await fileFinding(tx, NOW, {
+            source: 'scanner',
+            rule_id: 'opengrep:legacy.tls-compat',
+            asset_key: 'repo:demo/api-service',
+            severity: 'medium',
+            title: 'Legacy downstream client requires TLS fallback',
+            anchor: `apps/api/src/client.ts:${line}`,
+            location: { path: 'apps/api/src/client.ts', line },
+          });
+          ids.push(filed.id);
+        }
+        return ids;
+      });
+      const terms = {
+        days: 14,
+        reason: 'Temporary migration window for a synthetic partner.',
+        compensating_controls: 'Edge termination pinned in nginx/tls.conf.',
+      };
+      const requested = (await invoke(ctxFor(app, member, NOW), 'workflow.exceptions_request', {
+        finding_id: findingIds[0],
+        ...terms,
+      })) as { id: string };
+      await invoke(ctxFor(app, admin, NOW), 'workflow.exceptions_decide', {
+        id: requested.id,
+        decision: 'approve',
+        note: 'Reviewed with the synthetic partner.',
+      });
+      const accepted = (await invoke(ctxFor(app, admin, NOW), 'workflow.exceptions_accept', {
+        finding_id: findingIds[1],
+        ...terms,
+      })) as { id: string };
+
+      const seenBy = async (actor: Actor, input = {}): Promise<string[]> => {
+        const drift = (await invoke(
+          ctxFor(app, actor, NOW),
+          'workflow.exceptions_drift',
+          input
+        )) as WorkflowExceptionsDriftOutput;
+        expect(drift.checked_count).toBe(drift.items.length);
+        const register = (await invoke(ctxFor(app, actor, NOW), 'workflow.exceptions_list', {
+          state: 'approved',
+          ...input,
+        })) as { items: { id: string }[] };
+        const ids = drift.items.map((item) => item.exception_id).sort();
+        expect(ids).toEqual(register.items.map((item) => item.id).sort());
+        return ids;
+      };
+
+      expect(await seenBy(admin)).toEqual([requested.id, accepted.id].sort());
+      expect(await seenBy({ kind: 'system' })).toEqual([requested.id, accepted.id].sort());
+      expect(await seenBy(member)).toEqual([requested.id]);
+      expect(await seenBy(other)).toEqual([]);
+      expect(await seenBy(other, { finding_id: findingIds[0] })).toEqual([]);
+      // A token acts for its owner, without the administrator role its scopes do not carry.
+      expect(await seenBy(readToken)).toEqual([accepted.id]);
+      const memberToken = tokenActor(randomUUID(), ['read'], { ownerAccountId: member.id });
+      expect(await seenBy(memberToken)).toEqual([requested.id]);
     }));
 });
