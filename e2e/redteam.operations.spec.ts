@@ -384,10 +384,14 @@ test('review drafts, dirty check selections, failures and every detail page rema
 }) => {
   test.setTimeout(180_000);
   const engagementId = await seedEngagement(desk.owner);
+  await desk.owner`insert into repos (name, url, branches)
+    values ('demo/api-service', 'https://github.com/demo/api-service.git', array['main'])`;
   const created = await operation(page, desk.origin, 'redteam.workflow_create', {
     engagement_id: engagementId,
     name: 'Northwind Ledger review ledger',
     base_url: 'https://example.test',
+    source_repo: 'demo/api-service',
+    source_branch: 'main',
     scopes: [{ pattern: 'example.test' }],
     write_acknowledged: true,
   });
@@ -412,9 +416,17 @@ test('review drafts, dirty check selections, failures and every detail page rema
   await desk.owner`insert into redteam_evidence (workflow_id, check_id, kind, summary, request_meta, response_meta, digest_sha256)
     values (${workflowId}, ${checks[0]!.id}, 'manual', 'Synthetic evidence receipt', '{"method":"GET"}'::jsonb, '{"status":200}'::jsonb, ${'a'.repeat(64)})`;
   const output = {
-    assessment: 'needs_evidence',
+    assessment: 'confirmed',
     summary: 'Synthetic review draft',
     note: 'Needs human review',
+    finding: {
+      title: 'Synthetic ledger tenant exposure',
+      severity: 'high',
+      confidence: 'confirmed',
+      reproduction: 'Open the synthetic ledger from the other synthetic tenant.',
+      impact: 'A synthetic tenant can read the other synthetic tenant ledger.',
+      remediation: 'Check the synthetic tenant ownership before returning the ledger.',
+    },
     new_surfaces: [
       {
         kind: 'route',
@@ -427,6 +439,16 @@ test('review drafts, dirty check selections, failures and every detail page rema
         source: 'synthetic:agent',
         source_path: 'src/api.ts',
         source_line: 3,
+      },
+      {
+        kind: 'route',
+        location: '/api/rejected-proposal',
+        method: 'GET',
+        reach: 'user',
+        params: [],
+        tags: [],
+        note: 'Synthetic proposal for explicit rejection',
+        source: 'synthetic:agent',
       },
     ],
     offensive_actions: [{ action: 'repository_build', command: 'pnpm build' }],
@@ -488,6 +510,25 @@ test('review drafts, dirty check selections, failures and every detail page rema
   await page.getByText('Review complete draft', { exact: true }).click();
   await expect(page.getByText('synthetic-model', { exact: false })).toBeVisible();
   await expect(page.getByText('"source_path": {', { exact: false })).toBeVisible();
+  await expect(
+    page.getByText('Finding: Synthetic ledger tenant exposure', { exact: true })
+  ).toBeVisible();
+  await expect(
+    page.getByText('Reproduction: Open the synthetic ledger from the other synthetic tenant.', {
+      exact: true,
+    })
+  ).toBeVisible();
+  await expect(
+    page.getByText('Impact: A synthetic tenant can read the other synthetic tenant ledger.', {
+      exact: true,
+    })
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      'Remediation: Check the synthetic tenant ownership before returning the ledger.',
+      { exact: true }
+    )
+  ).toBeVisible();
   await button(page, 'Accept draft').click();
   const accept = page.getByRole('dialog', { name: 'Accept agent draft?' });
   await button(accept, 'Cancel').click();
@@ -497,15 +538,62 @@ test('review drafts, dirty check selections, failures and every detail page rema
   await expect(accept.getByRole('alert')).toBeVisible();
   await saveWhileBusy(page, 'redteam.agent_review', accept, 'Accept draft');
   await expect(page.getByRole('heading', { name: 'Agent drafts', exact: true })).toBeFocused();
+  const [filed] = await desk.owner<
+    { finding_id: string | null; review_status: string; engagement_id: string | null }[]
+  >`
+    select rf.finding_id, rf.review_status, f.evidence->>'engagement_id' as engagement_id
+    from redteam_findings rf left join findings f on f.id = rf.finding_id
+    where rf.workflow_id = ${workflowId} and rf.title = 'Synthetic ledger tenant exposure'`;
+  expect(filed?.review_status).toBe('accepted');
+  expect(filed?.finding_id).toBeTruthy();
+  expect(filed?.engagement_id).toBe(engagementId);
+  await expect(table.getByText('finding', { exact: true }).first()).toBeVisible();
+  await expect(
+    page
+      .getByRole('heading', { name: 'Findings and artifacts' })
+      .locator('..')
+      .getByText('Synthetic ledger tenant exposure', { exact: true })
+  ).toBeVisible();
   await button(page, 'Review and queue action').click();
   const offensive = page.getByRole('dialog', { name: 'Queue an offensive action' });
   await expect(offensive.getByRole('checkbox')).not.toBeChecked();
+  await expect(offensive.getByLabel('Action', { exact: true })).toHaveValue('repository_build');
+  await expect(offensive.getByLabel('Allowlisted build command')).toHaveValue('pnpm build');
   await button(offensive, 'Cancel').click();
+  await button(page, 'Review and queue action').click();
+  await expect(offensive.getByRole('checkbox')).not.toBeChecked();
+  await offensive.getByRole('checkbox').check();
+  await saveWhileBusy(page, 'redteam.offensive_queue', offensive, 'Queue offensive action');
+  await expect.poll(() => queued(desk.owner, 'redteam.offensive')).toBe(1);
+  const [proposedJob] = await desk.owner<{ state: string; payload: unknown }[]>`
+    select state, payload from scan_jobs where kind = 'redteam.offensive'
+      and payload->>'workflow_id' = ${workflowId}`;
+  expect(proposedJob?.state).toBe('queued');
+  expect(proposedJob?.payload).toMatchObject({
+    workflow_id: workflowId,
+    action: 'repository_build',
+    command: 'pnpm build',
+    acknowledged: true,
+  });
   await button(page, 'Queue verify').click();
   await button(page, 'Hunt first check').click();
   await expect.poll(() => queued(desk.owner, 'redteam.agent')).toBe(2);
-  await button(page, 'Accept').click();
-  await expect(button(page, 'Accept')).toHaveCount(0);
+  const suggestions = page.getByRole('heading', { name: 'Agent-suggested surfaces' }).locator('..');
+  const acceptedSurface = suggestions.locator(':scope > div').filter({ hasText: '/api/suggested' });
+  await button(acceptedSurface, 'Accept').click();
+  await expect(acceptedSurface).toHaveCount(0);
+  const rejectedSurface = suggestions
+    .locator(':scope > div')
+    .filter({ hasText: '/api/rejected-proposal' });
+  await button(rejectedSurface, 'Reject').click();
+  await expect(page.getByRole('heading', { name: 'Agent-suggested surfaces' })).toHaveCount(0);
+  const decisions = await desk.owner<{ location: string; review_status: string }[]>`
+    select location, review_status from redteam_surfaces where workflow_id = ${workflowId}
+      and location in ('/api/suggested', '/api/rejected-proposal') order by location`;
+  expect(decisions).toEqual([
+    { location: '/api/rejected-proposal', review_status: 'rejected' },
+    { location: '/api/suggested', review_status: 'accepted' },
+  ]);
   await desk.owner`insert into redteam_agent_runs (workflow_id, role, state, output, review_status)
     values (${workflowId}, 'recon', 'done', ${desk.owner.json({ assessment: 'needs_evidence', summary: 'Synthetic rejected draft', note: 'Review before execution', new_surfaces: [], offensive_actions: [] })}, 'pending')`;
   await button(page, 'Refresh').click();
