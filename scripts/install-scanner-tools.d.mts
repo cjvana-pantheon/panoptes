@@ -12,6 +12,7 @@ export interface ReleaseAsset {
   name: string;
   browser_download_url: string;
   digest?: string | null;
+  state?: string;
 }
 
 export const SCANNER_TOOLS: readonly ScannerToolSpec[];
@@ -42,4 +43,12 @@ export function fetchReleaseMetadata(
   apiHeaders: Readonly<Record<string, string>>,
   downloadHeaders: Readonly<Record<string, string>>,
   fetchImpl?: typeof fetch
+): Promise<{ tag_name: string; assets: ReleaseAsset[] }>;
+export function fetchToolRelease(
+  tool: ScannerToolSpec,
+  requestedVersion: string,
+  apiHeaders: Readonly<Record<string, string>>,
+  downloadHeaders: Readonly<Record<string, string>>,
+  fetchImpl?: typeof fetch,
+  now?: number
 ): Promise<{ tag_name: string; assets: ReleaseAsset[] }>;

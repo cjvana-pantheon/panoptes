@@ -74,7 +74,8 @@ RUN pnpm --filter @panoptes/api --filter @panoptes/scanner --filter @panoptes/wo
 # Fetches the 9 optional scanner binaries for TARGETARCH from their official GitHub Releases
 # (defaulting to latest, overridable via *_VERSION ARGs) and verifies every download against
 # the release asset's live SHA-256 digest before extracting to /engines/ and writing
-# /engines/versions.json. Only the optional scanner stage copies them; the default runtime
+# /engines/versions.json. While the latest release is still without its files, latest means the
+# newest earlier release. Only the optional scanner stage copies them; the default runtime
 # image for the API and worker never includes them. The stage runs on the build machine's own
 # platform, because Node can crash under emulation and nothing here runs a downloaded binary.
 FROM --platform=$BUILDPLATFORM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS engines

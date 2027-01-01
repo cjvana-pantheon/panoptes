@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SCANNER_TOOLS,
   assertSafeReleaseUrl,
   buildReleaseApiUrl,
   fetchReleaseMetadata,
+  fetchToolRelease,
   fetchWithRetry,
   normalizeArch,
   parseApiDigest,
@@ -304,5 +305,178 @@ describe('install-scanner-tools', () => {
       'https://github.com/aquasecurity/trivy/releases/latest',
       'https://github.com/aquasecurity/trivy/releases/expanded_assets/v0.77.0',
     ]);
+  });
+});
+
+describe('choosing the release of a scanner', () => {
+  const nuclei = SCANNER_TOOLS.find((t) => t.name === 'nuclei')!;
+  const api = 'https://api.github.com/repos/projectdiscovery/nuclei/releases';
+  const latestUrl = `${api}/latest`;
+  const listUrl = `${api}?per_page=30`;
+  const now = Date.parse('2026-06-10T12:00:00Z');
+  const anHourAgo = '2026-06-10T11:00:00Z';
+  const aWeekAgo = '2026-06-03T12:00:00Z';
+
+  interface Release {
+    tag_name: string;
+    published_at: string;
+    draft: boolean;
+    prerelease: boolean;
+    assets: Array<{ name: string; state: string; browser_download_url: string }>;
+  }
+
+  function release(
+    tag: string,
+    files: string[] = ['linux_amd64', 'linux_arm64'],
+    extra: Partial<Release> = {}
+  ): Release {
+    return {
+      tag_name: tag,
+      published_at: aWeekAgo,
+      draft: false,
+      prerelease: false,
+      assets: files.map((file) => {
+        const name = `nuclei_${tag.slice(1)}_${file}.zip`;
+        return {
+          name,
+          state: 'uploaded',
+          browser_download_url: `https://github.com/projectdiscovery/nuclei/releases/download/${tag}/${name}`,
+        };
+      }),
+      ...extra,
+    };
+  }
+
+  function github(pages: Record<string, unknown>) {
+    const calls: string[] = [];
+    const fetchImpl = ((input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      calls.push(url);
+      return Promise.resolve(
+        url in pages
+          ? new Response(JSON.stringify(pages[url]), { status: 200 })
+          : new Response('{"message":"Not Found"}', { status: 404 })
+      );
+    }) as typeof fetch;
+    return { calls, fetchImpl };
+  }
+
+  function choose(fetchImpl: typeof fetch, version = 'latest') {
+    return fetchToolRelease(nuclei, version, {}, {}, fetchImpl, now);
+  }
+
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  afterEach(() => {
+    warn.mockClear();
+  });
+
+  it('uses the newest release and asks for nothing else when it has its files', async () => {
+    const { calls, fetchImpl } = github({ [latestUrl]: release('v9.3.0') });
+    expect((await choose(fetchImpl)).tag_name).toBe('v9.3.0');
+    expect(calls).toEqual([latestUrl]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('uses the release before the newest one while that has no files, and says so', async () => {
+    for (const published_at of [anHourAgo, aWeekAgo]) {
+      warn.mockClear();
+      const newest = release('v9.3.0', [], { published_at });
+      const { calls, fetchImpl } = github({
+        [latestUrl]: newest,
+        [listUrl]: [newest, release('v9.2.1'), release('v9.2.0')],
+      });
+      const chosen = await choose(fetchImpl);
+      expect(chosen.tag_name).toBe('v9.2.1');
+      expect(selectReleaseAsset(nuclei, chosen.assets, 'arm64').name).toBe(
+        'nuclei_9.2.1_linux_arm64.zip'
+      );
+      expect(calls).toEqual([latestUrl, listUrl]);
+      expect(warn.mock.calls).toEqual([
+        [expect.stringMatching(/^nuclei v9\.3\.0 .* using v9\.2\.1/)],
+      ]);
+    }
+  });
+
+  it('waits for the files of both architectures while a new release is being uploaded', async () => {
+    const onlyOne = release('v9.3.0', ['linux_amd64'], { published_at: anHourAgo });
+    const unfinished = release('v9.3.0', undefined, { published_at: anHourAgo });
+    unfinished.assets[1]!.state = 'starter';
+    for (const newest of [onlyOne, unfinished]) {
+      const { fetchImpl } = github({
+        [latestUrl]: newest,
+        [listUrl]: [newest, release('v9.2.1')],
+      });
+      expect((await choose(fetchImpl)).tag_name).toBe('v9.2.1');
+    }
+  });
+
+  it('chooses the highest earlier version, never a draft, prerelease or newer line', async () => {
+    const newest = release('v9.10.0', [], { published_at: anHourAgo });
+    const { fetchImpl } = github({
+      [latestUrl]: newest,
+      [listUrl]: [
+        release('v10.0.0'),
+        newest,
+        release('v8.7.9'),
+        release('v9.9.3', undefined, { draft: true }),
+        release('v9.9.2', undefined, { prerelease: true }),
+        release('v9.9.2-rc.1'),
+        release('v9.9.1', []),
+        release('v9.2.0'),
+        release('v9.9.0'),
+      ],
+    });
+    expect((await choose(fetchImpl)).tag_name).toBe('v9.9.0');
+  });
+
+  it('skips an earlier release that lacks a file for one architecture, however old it is', async () => {
+    const newest = release('v9.3.0', [], { published_at: anHourAgo });
+    const { fetchImpl } = github({
+      [latestUrl]: newest,
+      [listUrl]: [newest, release('v9.2.1', ['linux_amd64']), release('v9.2.0')],
+    });
+    expect((await choose(fetchImpl)).tag_name).toBe('v9.2.0');
+  });
+
+  it('stops when GitHub does not list the earlier releases', async () => {
+    const { fetchImpl } = github({ [latestUrl]: release('v9.3.0', []) });
+    await expect(choose(fetchImpl)).rejects.toThrow(/^HTTP 404 for .*per_page=30/);
+  });
+
+  it('stops when no earlier release has files', async () => {
+    const newest = release('v9.3.0', []);
+    const { fetchImpl } = github({
+      [latestUrl]: newest,
+      [listUrl]: [newest, release('v9.2.1', [])],
+    });
+    await expect(choose(fetchImpl)).rejects.toThrow(
+      /nuclei v9\.3\.0 has no usable files yet, and neither does an earlier release/
+    );
+  });
+
+  it('never replaces a version that was asked for', async () => {
+    const pinned = release('v9.3.0', [], { published_at: anHourAgo });
+    const { calls, fetchImpl } = github({
+      [`${api}/tags/v9.3.0`]: pinned,
+      [listUrl]: [pinned, release('v9.2.1')],
+    });
+    const chosen = await choose(fetchImpl, 'v9.3.0');
+    expect(calls).toEqual([`${api}/tags/v9.3.0`]);
+    expect(() => selectReleaseAsset(nuclei, chosen.assets, 'amd64')).toThrow(
+      /Expected exactly 1 release asset for nuclei \(amd64\), found 0/
+    );
+  });
+
+  it('still stops when a release names its files differently', async () => {
+    const renamed = release('v9.3.0', ['lin_x64', 'lin_arm']);
+    const { calls, fetchImpl } = github({
+      [latestUrl]: renamed,
+      [listUrl]: [renamed, release('v9.2.1')],
+    });
+    const chosen = await choose(fetchImpl);
+    expect(calls).toEqual([latestUrl]);
+    expect(() => selectReleaseAsset(nuclei, chosen.assets, 'amd64')).toThrow(
+      /Expected exactly 1 release asset for nuclei \(amd64\), found 0/
+    );
   });
 });
