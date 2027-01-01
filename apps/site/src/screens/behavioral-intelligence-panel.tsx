@@ -27,7 +27,7 @@ import {
   type BehavioralSubjectKind,
   type BehavioralWindow,
 } from '@panoptes/core/behavioral-patterns';
-import { type ReactNode, useId, useState } from 'react';
+import { type ReactNode, useId, useRef, useState } from 'react';
 import { z } from 'zod';
 import { errorCodeOf } from '../api.js';
 import { SEVERITIES, label } from '../enums.js';
@@ -35,7 +35,7 @@ import { formatTime, shortId } from '../format.js';
 import { identitiesOfKeys, type IdentityRef } from '../identity.js';
 import { useLoad } from '../load.js';
 import { Button, ErrorNotice, Field, INPUT, Link, Mark, Text, useApp } from '../ui.js';
-import { KpiStrip, StatusPill, type Tone } from './parity-ui.js';
+import { kpi, KpiStrip, StatusPill, type Tone } from './parity-ui.js';
 import { isCapabilityNotWired, safeOutside } from './parity-v2-api.js';
 import './parity-v2.css';
 import { actionLink, bar, outside } from './workflow-ui.js';
@@ -144,6 +144,7 @@ export const behavioralInsightViewClientSchema = z.object({
   model_version: z.string(),
   first_seen_at: z.string(),
   last_seen_at: z.string(),
+  updated_at: z.iso.datetime({ offset: true }).optional(),
   reviewed_at: z.string().nullable(),
   review_note: outside.nullable(),
 });
@@ -645,7 +646,15 @@ export function dedupeBehavioralInsights(
   const byId = new Map<string, BehavioralInsightViewClient>();
   for (const list of lists) {
     for (const item of list) {
-      if (!byId.has(item.id)) byId.set(item.id, item);
+      const previous = byId.get(item.id);
+      // A case's direct and subject reads can straddle a fresh analysis.
+      if (
+        !previous ||
+        (item.updated_at &&
+          (!previous.updated_at || Date.parse(item.updated_at) > Date.parse(previous.updated_at)))
+      ) {
+        byId.set(item.id, item);
+      }
     }
   }
   return [...byId.values()].sort(
@@ -987,12 +996,33 @@ function StructuredUntrustedDetails({
   );
 }
 
-function InsightEvidenceDisclosure({ insightId }: { insightId: string }): ReactNode {
+/** Older servers do not yet return updated_at. Invalidate their evidence on visible changes. */
+export function insightEvidenceKey(insight: BehavioralInsightViewClient): string {
+  const revision = insight.updated_at
+    ? Date.parse(insight.updated_at)
+    : [
+        insight.last_seen_at,
+        insight.reviewed_at,
+        insight.status,
+        insight.pattern_class,
+        insight.severity,
+      ].join(':');
+  return `behavior-insight-detail:${insight.id}:${revision}`;
+}
+
+function InsightEvidenceDisclosure({
+  insight,
+  onRefresh,
+}: {
+  insight: BehavioralInsightViewClient;
+  onRefresh: () => void;
+}): ReactNode {
   const { api, analytics } = useApp();
   const [open, setOpen] = useState(false);
+  const key = insightEvidenceKey(insight);
   const detailLoad = useLoad(
-    () => api.call('behavior.insight_get', { id: insightId }, behavioralInsightDetailClientSchema),
-    `behavior-insight-detail:${insightId}`,
+    () => api.call('behavior.insight_get', { id: insight.id }, behavioralInsightDetailClientSchema),
+    key,
     { enabled: open }
   );
 
@@ -1017,10 +1047,17 @@ function InsightEvidenceDisclosure({ insightId }: { insightId: string }): ReactN
               analytics={analytics}
             />
           )
-        ) : !detailLoad.data ? (
+        ) : detailLoad.loading || !detailLoad.data ? (
           <p role="status" className="text-muted">
             Loading evidence...
           </p>
+        ) : insightEvidenceKey(detailLoad.data) !== key ? (
+          <div role="alert" className="v2-callout" data-tone="warn">
+            <p>This insight changed. Refresh the insight to see the latest evidence.</p>
+            <Button variant="secondary" onClick={() => onRefresh()}>
+              Refresh insight
+            </Button>
+          </div>
         ) : (
           <>
             <p className="font-mono text-muted">
@@ -1056,20 +1093,76 @@ export function handleInsightMutationError(
   return { code, capability };
 }
 
+type InsightReviewStatus = 'open' | 'acknowledged' | 'dismissed';
+
+export function insightPromoteInput(
+  insight: Pick<BehavioralInsightViewClient, 'id' | 'updated_at'>
+) {
+  return {
+    id: insight.id,
+    ...(insight.updated_at ? { expected_updated_at: insight.updated_at } : {}),
+  };
+}
+
+/** Servers that omit updated_at reject both review guards as unknown fields. */
+export function insightReviewInput(
+  insight: Pick<BehavioralInsightViewClient, 'id' | 'pattern_class' | 'updated_at'>,
+  status: InsightReviewStatus
+) {
+  if (!insight.updated_at) return { id: insight.id, status };
+  return { ...insightPromoteInput(insight), status, pattern_class: insight.pattern_class };
+}
+
+export function InsightConflictNotice({ title }: { title?: UntrustedText }): ReactNode {
+  return (
+    <div role="alert" className="v2-callout ph-no-capture" data-tone="warn">
+      <p>
+        This insight changed. Your action was not applied. Check the latest evidence before trying
+        again.
+      </p>
+      {title ? (
+        <p className="text-xs text-muted">
+          <Text value={title} />
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+type ChangedInsight = Pick<BehavioralInsightViewClient, 'id' | 'title'>;
+interface InsightUpdates {
+  onUpdated: (changed?: ChangedInsight) => void;
+  conflictId: string | undefined;
+}
+
+/** Keep the alert beside the action, or above results if a reload filters out the changed row. */
+function useInsightUpdates(onReload: () => void, items: readonly BehavioralInsightViewClient[]) {
+  const [conflict, setConflict] = useState<ChangedInsight | null>(null);
+  function onUpdated(changed?: ChangedInsight) {
+    setConflict(changed ?? null);
+    onReload();
+  }
+  const notice =
+    conflict && !items.some((item) => item.id === conflict.id) ? (
+      <InsightConflictNotice title={conflict.title} />
+    ) : null;
+  return { notice, updates: { onUpdated, conflictId: conflict?.id } };
+}
+
 function BehavioralInsightCard({
   insight,
   headingLevel = 4,
   canTriage,
   showActions = true,
   matchBadge,
-  onUpdated,
+  updates: { onUpdated, conflictId },
 }: {
   insight: BehavioralInsightViewClient;
   headingLevel?: 3 | 4;
   canTriage: boolean;
   showActions?: boolean;
   matchBadge?: string;
-  onUpdated?: () => void;
+  updates: InsightUpdates;
 }): ReactNode {
   const { api, analytics } = useApp();
   const [busy, setBusy] = useState<InsightAction | null>(null);
@@ -1092,7 +1185,14 @@ function BehavioralInsightCard({
   const linkedCaseId = promotedCaseId ?? insight.case_id;
   const Heading = headingLevel === 3 ? 'h3' : 'h4';
 
-  async function review(nextStatus: 'open' | 'acknowledged' | 'dismissed', kind: InsightAction) {
+  function mutationFailed(caught: unknown, capability: InsightMutationCapability) {
+    const failure = handleInsightMutationError(caught, capability, () =>
+      onUpdated({ id: insight.id, title: insight.title })
+    );
+    if (failure.code !== 'conflict') setError(failure);
+  }
+
+  async function review(nextStatus: InsightReviewStatus, kind: InsightAction) {
     if (busy !== null) return;
     setBusy(kind);
     setError(null);
@@ -1100,13 +1200,13 @@ function BehavioralInsightCard({
     try {
       const updated = await api.call(
         'behavior.insight_review',
-        { id: insight.id, status: nextStatus },
+        insightReviewInput(insight, nextStatus),
         behaviorInsightReviewClientSchema
       );
       setStatusMessage(`Insight marked ${insightStatusLabel(updated.status).toLowerCase()}.`);
-      onUpdated?.();
+      onUpdated();
     } catch (caught) {
-      setError(handleInsightMutationError(caught, 'behavior.insight_review', onUpdated));
+      mutationFailed(caught, 'behavior.insight_review');
     } finally {
       setBusy(null);
     }
@@ -1120,14 +1220,14 @@ function BehavioralInsightCard({
     try {
       const promoted = await api.call(
         'behavior.insight_promote',
-        { id: insight.id },
+        insightPromoteInput(insight),
         behaviorInsightPromoteClientSchema
       );
       setPromotedCaseId(promoted.case_id);
       setStatusMessage(`Promoted to case ${shortId(promoted.case_id)}.`);
-      onUpdated?.();
+      onUpdated();
     } catch (caught) {
-      setError(handleInsightMutationError(caught, 'behavior.insight_promote', onUpdated));
+      mutationFailed(caught, 'behavior.insight_promote');
     } finally {
       setBusy(null);
     }
@@ -1290,7 +1390,7 @@ function BehavioralInsightCard({
         </div>
       ) : null}
 
-      <InsightEvidenceDisclosure insightId={insight.id} />
+      <InsightEvidenceDisclosure insight={insight} onRefresh={onUpdated} />
 
       {showActions ? (
         canTriage ? (
@@ -1348,6 +1448,8 @@ function BehavioralInsightCard({
                 capability={error.capability}
                 analytics={analytics}
               />
+            ) : conflictId === insight.id ? (
+              <InsightConflictNotice />
             ) : statusMessage ? (
               <p role="status" className="text-xs text-success">
                 {statusMessage}
@@ -1391,6 +1493,8 @@ export interface BehavioralIntelligenceViewProps {
   onAnalyzeWindowChange: (next: BehavioralWindow) => void;
   onRunAnalysis: () => void;
   onReload: () => void;
+  onRetryCampaigns: () => void;
+  onRetryInsights: () => void;
 }
 
 export function BehavioralIntelligenceView({
@@ -1416,23 +1520,29 @@ export function BehavioralIntelligenceView({
   onAnalyzeWindowChange,
   onRunAnalysis,
   onReload,
+  onRetryCampaigns,
+  onRetryInsights,
 }: BehavioralIntelligenceViewProps): ReactNode {
   const { analytics } = useApp();
   const headingId = useId();
   const windowId = useId();
   const statusId = useId();
   const patternId = useId();
+  const statusSelect = useRef<HTMLSelectElement>(null);
 
   const canAnalyze = canRunBehavioralAnalysis(role);
   const canTriage = canTriageBehavioralInsights(role);
   const notWired =
     isCapabilityNotWired(modelError) &&
     isCapabilityNotWired(insightsError) &&
-    (campaignsError === null || isCapabilityNotWired(campaignsError));
+    isCapabilityNotWired(campaignsError);
 
   const activeCampaigns = campaigns.filter((c) => c.status === 'active').length;
+  const campaignsReady = campaignsError === null && (!campaignsLoading || campaigns.length > 0);
+  const insightsReady = insightsError === null && insights !== null;
   const hasFilters = statusFilter !== '' || patternFilter !== '';
   const items = insights?.items ?? [];
+  const { notice, updates } = useInsightUpdates(onReload, items);
 
   return (
     <section
@@ -1447,7 +1557,9 @@ export function BehavioralIntelligenceView({
           </h2>
           {modelInfo ? (
             <>
-              <StatusPill tone="signal">Local deterministic ML ($0.00, zero egress)</StatusPill>
+              <span className="parity-pill parity-pill-wrap" data-tone="signal">
+                Local deterministic ML ($0.00, zero egress)
+              </span>
               <code className="font-mono text-xs text-muted">{modelInfo.model_version}</code>
             </>
           ) : modelLoading ? (
@@ -1569,20 +1681,23 @@ export function BehavioralIntelligenceView({
             items={[
               {
                 term: 'Open insights',
-                value: insights ? insights.open_count : '--',
-                ...(insights && insights.open_count > 0 ? { tone: 'warn' as const } : {}),
+                ...kpi(
+                  insightsReady,
+                  insights?.open_count,
+                  insights && insights.open_count > 0 ? 'warn' : 'neutral'
+                ),
               },
               {
                 term: 'High / critical',
-                value: insights ? insights.high_or_critical_count : '--',
-                ...(insights && insights.high_or_critical_count > 0
-                  ? { tone: 'stop' as const }
-                  : {}),
+                ...kpi(
+                  insightsReady,
+                  insights?.high_or_critical_count,
+                  insights && insights.high_or_critical_count > 0 ? 'stop' : 'neutral'
+                ),
               },
               {
-                term: 'Active campaigns',
-                value: activeCampaigns,
-                ...(activeCampaigns > 0 ? { tone: 'stop' as const } : {}),
+                term: 'Active campaigns shown',
+                ...kpi(campaignsReady, activeCampaigns, activeCampaigns > 0 ? 'stop' : 'neutral'),
               },
               {
                 term: 'Model latency',
@@ -1595,7 +1710,7 @@ export function BehavioralIntelligenceView({
             <div className="parity-panel-head">
               <h3 className="inline-flex items-center gap-2 text-sm font-semibold text-ink">
                 <ChartBar size={16} aria-hidden="true" />
-                Behavioral insights ({insights ? insights.total : items.length})
+                Behavioral insights{insightsReady ? ` (${insights.total})` : ''}
               </h3>
             </div>
 
@@ -1604,6 +1719,7 @@ export function BehavioralIntelligenceView({
                 <Field label="Insight status" htmlFor={statusId}>
                   <select
                     id={statusId}
+                    ref={statusSelect}
                     className={INPUT}
                     value={statusFilter}
                     onChange={(event) => onStatusFilterChange(event.target.value)}
@@ -1635,13 +1751,24 @@ export function BehavioralIntelligenceView({
                 </Field>
               </div>
               {hasFilters ? (
-                <Button variant="quiet" onClick={onClearFilters}>
+                <Button
+                  variant="quiet"
+                  onClick={() => {
+                    onClearFilters();
+                    statusSelect.current?.focus();
+                  }}
+                >
                   Clear filters
                 </Button>
               ) : null}
             </div>
 
-            {insightsError && !isCapabilityNotWired(insightsError) ? (
+            {notice}
+            {isCapabilityNotWired(insightsError) ? (
+              <p role="status" className="text-sm text-muted">
+                Behavioral insights are not enabled on this server.
+              </p>
+            ) : insightsError ? (
               <div className="space-y-2">
                 <ErrorNotice
                   code={insightsError}
@@ -1649,7 +1776,7 @@ export function BehavioralIntelligenceView({
                   capability="behavior.insights_list"
                   analytics={analytics}
                 />
-                <Button variant="secondary" onClick={onReload}>
+                <Button variant="secondary" onClick={onRetryInsights}>
                   Retry insights
                 </Button>
               </div>
@@ -1660,20 +1787,15 @@ export function BehavioralIntelligenceView({
             ) : items.length === 0 ? (
               <div className="v2-callout" data-tone="neutral" role="status">
                 <div className={bar}>
-                  <StatusPill tone="neutral">{hasFilters ? 'No matches' : 'Not run'}</StatusPill>
+                  <StatusPill tone="neutral">
+                    {hasFilters ? 'No matches' : 'None recorded'}
+                  </StatusPill>
                   <span>
                     {hasFilters
                       ? 'No behavioral insights match these filters. Clear filters to view all insights.'
-                      : canAnalyze
-                        ? 'No behavioral insights recorded yet. Choose Analyze window above to run an on-demand behavioral analysis.'
-                        : 'No behavioral insights recorded yet. Ask an administrator to run an on-demand behavioral window analysis.'}
+                      : `No behavioral insights recorded yet. The worker schedules an hourly analysis when the last 24 hours contain activity.${canAnalyze ? ' Choose Analyze window above to run an analysis now.' : ''}`}
                   </span>
                 </div>
-                {hasFilters ? (
-                  <Button variant="quiet" onClick={onClearFilters}>
-                    Clear filters
-                  </Button>
-                ) : null}
               </div>
             ) : (
               <ul className="space-y-3" aria-label="Behavioral insights">
@@ -1683,7 +1805,7 @@ export function BehavioralIntelligenceView({
                     insight={insight}
                     headingLevel={4}
                     canTriage={canTriage}
-                    onUpdated={onReload}
+                    updates={updates}
                   />
                 ))}
               </ul>
@@ -1693,16 +1815,25 @@ export function BehavioralIntelligenceView({
           <div className="space-y-3 border-t border-line pt-4">
             <h3 className="inline-flex items-center gap-2 text-sm font-semibold text-ink">
               <UsersThree size={16} aria-hidden="true" />
-              Coordinated campaigns ({campaigns.length})
+              Coordinated campaigns{campaignsReady ? ` (${campaigns.length} shown)` : ''}
             </h3>
 
-            {campaignsError && !isCapabilityNotWired(campaignsError) ? (
-              <ErrorNotice
-                code={campaignsError}
-                surface="page"
-                capability="behavior.campaigns_list"
-                analytics={analytics}
-              />
+            {isCapabilityNotWired(campaignsError) ? (
+              <p role="status" className="text-sm text-muted">
+                Coordinated campaigns are not enabled on this server.
+              </p>
+            ) : campaignsError ? (
+              <div className="space-y-2">
+                <ErrorNotice
+                  code={campaignsError}
+                  surface="page"
+                  capability="behavior.campaigns_list"
+                  analytics={analytics}
+                />
+                <Button variant="secondary" onClick={onRetryCampaigns}>
+                  Retry campaigns
+                </Button>
+              </div>
             ) : campaignsLoading && campaigns.length === 0 ? (
               <p role="status" className="text-sm text-muted">
                 Loading coordinated campaigns...
@@ -1880,6 +2011,8 @@ export function BehavioralIntelligencePanel({ revision = 0 }: { revision?: numbe
       onAnalyzeWindowChange={setAnalyzeWindow}
       onRunAnalysis={() => void runAnalysis()}
       onReload={reloadAll}
+      onRetryCampaigns={campaignsLoad.reload}
+      onRetryInsights={insightsLoad.reload}
     />
   );
 }
@@ -1890,6 +2023,7 @@ export function BehavioralIntelligencePanel({ revision = 0 }: { revision?: numbe
 
 export interface CaseBehavioralViewProps {
   caseId: string;
+  incomplete?: boolean;
   insights: readonly BehavioralInsightViewClient[];
   loading: boolean;
   error: string | null;
@@ -1897,14 +2031,36 @@ export interface CaseBehavioralViewProps {
   onReload: () => void;
 }
 
-export function CaseBehavioralView({
+export function CaseBehavioralView(props: CaseBehavioralViewProps): ReactNode {
+  const { notice, updates } = useInsightUpdates(props.onReload, props.insights);
+  return (
+    <>
+      {notice}
+      {props.incomplete && !props.error && !props.loading ? (
+        <div className="v2-callout ph-no-capture" data-tone="warn" role="alert">
+          <div className={bar}>
+            <span>Some subject matches could not be loaded.</span>
+            <Button variant="secondary" onClick={props.onReload}>
+              Retry subject matches
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      <CaseBehavioralResults {...props} updates={updates} />
+    </>
+  );
+}
+
+function CaseBehavioralResults({
   caseId,
+  incomplete,
   insights,
   loading,
   error,
   role,
   onReload,
-}: CaseBehavioralViewProps): ReactNode {
+  updates,
+}: CaseBehavioralViewProps & { updates: InsightUpdates }): ReactNode {
   const { analytics } = useApp();
   const canTriage = canTriageBehavioralInsights(role);
 
@@ -1944,11 +2100,12 @@ export function CaseBehavioralView({
   }
 
   if (insights.length === 0) {
+    if (incomplete) return null;
     return (
       <div className="v2-callout ph-no-capture" data-tone="neutral">
         <div className={bar}>
-          <StatusPill tone="neutral">Not run</StatusPill>
-          <span>No behavioral insights are linked to this case or its subjects.</span>
+          <StatusPill tone="neutral">None recorded</StatusPill>
+          <span>No behavioral insights were found for this case or the subjects checked.</span>
         </div>
       </div>
     );
@@ -1963,7 +2120,7 @@ export function CaseBehavioralView({
           headingLevel={3}
           canTriage={canTriage}
           matchBadge={insight.case_id === caseId ? 'Linked to case' : 'Subject match'}
-          onUpdated={onReload}
+          updates={updates}
         />
       ))}
     </ul>
@@ -2021,16 +2178,21 @@ export function CaseBehavioralSection({
           .catch(() => null)
       )
     );
-    return dedupeBehavioralInsights([
-      direct.items,
-      ...subjectResults.map((res) => res?.items ?? []),
-    ]);
+    return {
+      insights: dedupeBehavioralInsights([
+        direct.items,
+        ...subjectResults.map((res) => res?.items ?? []),
+      ]),
+      incomplete: subjectResults.some((res) => res === null),
+    };
   }, `case-behavior:${loadKey}`);
 
   return (
     <CaseBehavioralView
+      key={caseId}
       caseId={caseId}
-      insights={loaded.data ?? []}
+      insights={loaded.data?.insights ?? []}
+      incomplete={loaded.data?.incomplete ?? false}
       loading={loaded.loading}
       error={loaded.error}
       role={account.role}
@@ -2071,6 +2233,8 @@ export function IdentityBehavioralView({
   const windowId = useId();
   const subjectKind = mapIdentityKindToBehavioralSubject(kind);
   const canTriage = canTriageBehavioralInsights(role);
+  const recentInsights = data?.recent_insights ?? [];
+  const { notice, updates } = useInsightUpdates(onReload, recentInsights);
 
   if (subjectKind === null) {
     return (
@@ -2094,7 +2258,6 @@ export function IdentityBehavioralView({
   }
 
   const profile = data?.profile ?? null;
-  const recentInsights = data?.recent_insights ?? [];
   const residual = profile ? autoencoderResidualDisplay(profile.autoencoder_error) : null;
   const profileMahalanobis =
     profile && profile.mahalanobis_distance !== undefined && profile.mahalanobis_distance !== null
@@ -2129,9 +2292,7 @@ export function IdentityBehavioralView({
             </StatusPill>
           ) : loading ? (
             <StatusPill tone="neutral">Loading</StatusPill>
-          ) : (
-            <StatusPill tone="neutral">Not run</StatusPill>
-          )}
+          ) : null}
         </div>
         <div className="min-w-0">
           <Field label="Profile window" htmlFor={windowId}>
@@ -2154,6 +2315,7 @@ export function IdentityBehavioralView({
         </div>
       </div>
 
+      {notice}
       {notWired ? (
         <div className="v2-callout" data-tone="neutral" role="status">
           <div className={bar}>
@@ -2180,9 +2342,9 @@ export function IdentityBehavioralView({
       ) : !profile && recentInsights.length === 0 ? (
         <div className="v2-callout" data-tone="neutral">
           <div className={bar}>
-            <StatusPill tone="neutral">Not run</StatusPill>
+            <StatusPill tone="neutral">None recorded</StatusPill>
             <span>
-              No behavioral profile has been computed for{' '}
+              No behavioral profile is recorded for{' '}
               <code className="font-mono text-ink">
                 <Text value={{ untrusted: true, text: externalId }} />
               </code>{' '}
@@ -2293,7 +2455,7 @@ export function IdentityBehavioralView({
           ) : (
             <div className="v2-callout" data-tone="neutral">
               <div className={bar}>
-                <StatusPill tone="neutral">Not run</StatusPill>
+                <StatusPill tone="neutral">None recorded</StatusPill>
                 <span>No {windowName} behavioral profile snapshot recorded yet.</span>
               </div>
             </div>
@@ -2311,7 +2473,7 @@ export function IdentityBehavioralView({
                     insight={insight}
                     headingLevel={4}
                     canTriage={canTriage}
-                    onUpdated={onReload}
+                    updates={updates}
                   />
                 ))}
               </ul>
@@ -2349,6 +2511,7 @@ export function IdentityBehavioralCard({
 
   return (
     <IdentityBehavioralView
+      key={`${kind}:${externalId}`}
       kind={kind}
       externalId={externalId}
       windowName={windowName}

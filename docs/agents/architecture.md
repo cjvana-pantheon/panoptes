@@ -63,6 +63,10 @@ Trace any browser, REST, or MCP call through these exact layers:
 
 ## Background job and scan lifecycles
 
+The worker queues `behavior.analyze` below `detections.evaluate` in priority when the last 24 hours contain at least one event whose action is not `risk_score_crossed`. It skips scheduling while an analysis job is queued or claimed. Each scheduled job gets one attempt. After a job succeeds or fails, the scheduler waits at least one hour from `finished_at` before queuing another analysis.
+
+Acquire the analysis lock before choosing the time window. Lock the matching subject, source and window before continuing a reviewed insight. Keep the final lease check, job counts and analysis writes in the same transaction so a stale worker cannot publish results.
+
 Panoptes separates worker jobs from scanner jobs into two isolated queues and services:
 
 - **Worker loop (`apps/worker/src/loop.ts`, `loop-queue.ts`, `schedule.ts`, `behaviour.ts`, `minimize.ts`):** Connects as `panoptes_worker` (or `panoptes_app` in simplified single-role setups). Uses leased claims with heartbeat renewal, automatic reclamation of expired leases after crashes, bounded retries with backoff, and transactional commit of job output plus queue status. Runs detection evaluation, local behavioral ML analysis (`behavior.analyze`), provider feeds, SIEM log-source silence checks (`log_source_stopped`), rescan requests, scheduled CVE reviews, alert/ticketing delivery, enabled Jira ticketing policies, retention/IP truncation, daily telemetry partition maintenance (`ensure_telemetry_partitions` 14 days ahead, `drop_expired_telemetry_partitions` at 30 days with 7-day floor), server case investigations, and plain-language search planning.

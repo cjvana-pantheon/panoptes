@@ -6,6 +6,8 @@ Use `scripts/trust-center.mjs` to generate a self-hosted, zero-tracking public S
 
 ## Security and redaction boundary
 
+Keep behavioral profiles, campaign members, insight evidence and review notes inside the desk. A behavioral severity rating provides no public control attestation.
+
 Publishing security posture to customers requires a strict boundary between internal operational records and public posture summaries. `scripts/trust-center.mjs` enforces two layers of protection before writing any file:
 
 1. **Strict allowlist projection:** The generator reads only aggregate control counts (`pass`, `warn`, `fail`, `not_run`), aggregate post-quantum cryptography readiness metrics, verified public TLS 1.3 hostnames, high-level supply-chain assurance statuses, and explicitly configured public contact metadata. It drops raw `findings`, vulnerable file paths, internal `controls[]` details, evidence blobs, database UUIDs, repository names, remediation notes, personal operator emails, and private/internal TLS probe origins.

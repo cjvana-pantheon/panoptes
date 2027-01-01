@@ -337,6 +337,8 @@ Verify that:
 
 ## Step 5 -- Tool catalog and common workflows
 
+Use `behavior_insight_get` to read the evidence and its `updated_at` revision. In `behavior_campaigns_list`, distinguish `actor_count` from linked `insight_count`. Review and promotion are available through [REST](api.md#query-the-live-rest-contract) and the console only.
+
 MCP tool names replace dots with underscores (for example REST `workflow.tickets` is MCP `workflow_tickets`). Always use the live `name` and `inputSchema` returned by `tools/list`.
 
 ### Key read-only MCP tools (`read` scope)

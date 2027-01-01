@@ -4,6 +4,8 @@ Panoptes (`github.com/eventools-io/panoptes`) is a standalone, MIT-licensed, sel
 
 Write the product name as **Panoptes** (capital P) in prose, headings, UI copy, and documentation. Use lowercase `panoptes` for CLI commands, package scopes (`@panoptes/*`), container/image names, database roles (`panoptes_app`, `panoptes_worker`, `panoptes_scanner`), rule prefixes (`panoptes:<rule>`), and environment prefixes (`PANOPTES_*`).
 
+Keep hourly behavioral analysis and job completion in one transaction. In the console, use the insight revision for both review and promotion. See [behavioral review](docs/behavioral-edr-siem.md#capabilities-and-console-views).
+
 ## Priority triage
 
 Use the [read-only priority workflow](docs/agents.md#review-urgent-work) for urgent ticket reviews. Check investigator readiness and recent outcomes before recommending a retry. Never infer a case decision from a model response.

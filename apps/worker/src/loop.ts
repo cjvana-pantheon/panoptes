@@ -97,7 +97,7 @@ export async function runNext(options: LoopOptions): Promise<boolean> {
       now,
       signal: stop,
       heartbeat,
-      async finishHunt(tx, counts) {
+      async finishInTransaction(tx, counts) {
         stop.throwIfAborted();
         const at = now();
         if (!(await finish(tx, job, at, countResult(counts), stop)))

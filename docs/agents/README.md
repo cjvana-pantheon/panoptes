@@ -36,6 +36,8 @@ For a change spanning several services, start with the [gateway key and retentio
 
 Before you change a dependency inventory parser (`apps/scanner/src/inventory/parse.ts`), read the inventory rules in [scanners.md](scanners.md): a change that makes a parser return other items for the same file must raise `PARSER_REVISION`.
 
+For behavioral changes, trace [worker completion](architecture.md#background-job-and-scan-lifecycles), [local scoring](models-and-ai.md) and [review controls](ui-and-brand-engineering.md) together.
+
 ## PR documentation update decision table
 
 Before opening a pull request (using [.github/pull_request_template.md](../../.github/pull_request_template.md)), verify every applicable row:

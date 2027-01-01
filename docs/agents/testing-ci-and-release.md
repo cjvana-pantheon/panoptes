@@ -6,6 +6,8 @@ Panoptes treats verification, supply-chain security, and unattended self-hosted 
 
 ## Local verification matrix
 
+For hourly analysis, run the worker recovery tests and `packages/capabilities/src/behavior-continuity.test.ts` on isolated PostgreSQL. The behavioral Playwright journey changes the same insight during review and promotion and checks that no stale write reaches the database.
+
 Select checks proportional to the change, and re-run every invalidated check after your final edit:
 
 | Command                                                                                             | Scope proven                                                                                                                                                                                                                                                                                                                                                                                                                                       | Required when changing                                                                                                                                                                                                                                                                                          |

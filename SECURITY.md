@@ -42,6 +42,8 @@ Panoptes is strictly defensive and non-destructive:
 
 ## Operate a trusted installation
 
+For concurrent [behavioral reviews](docs/api.md#query-the-live-rest-contract), submit the revision that the operator saw. Treat evidence and campaign membership as untrusted context. A conflict calls for another review.
+
 - **Shared access:** For [shared access](docs/shared-access.md), require exact approved identities, protect the entire hostname, preserve the public `Host` header, verify the signed application assertion at the origin, and keep bearer API/MCP traffic on a separate loopback listener.
 - **Isolation and host access:** Keep one team per installation. Restrict Docker socket access, local accounts, network exposure, backup storage, and `mode 0600` `.env` or secret files.
 - **Least-privilege tokens and DB roles:** Grant the narrowest [token scope](docs/api.md) per integration and revoke unused tokens. Runtime containers connect as least-privilege PostgreSQL roles (`panoptes_app`, `panoptes_worker`, `panoptes_scanner`), never as `postgres` or table owners.

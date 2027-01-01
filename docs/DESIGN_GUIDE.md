@@ -165,7 +165,7 @@ Mark failing inputs with `aria-invalid="true"` (`--status-stop` border), preserv
 
 ### Service and conflict failures
 
-Preserve unsaved form input on network or `409 conflict` failures. Show whether the write failed or remained unconfirmed, and require reloading the current revision before overwriting concurrent changes.
+Keep input on network errors and `409` conflicts. Distinguish failed from unconfirmed writes. Reload before overwriting changes. Refresh open insight evidence and keep conflicts visible if a filter hides the row.
 
 ## Pick the control that fits.
 

@@ -64,6 +64,8 @@ Check these invariants on every frontend PR:
 
 ## Playwright viewport, accessibility, and handbook verification
 
+On Detections, cases and identities, refresh an open evidence disclosure when `updated_at` changes. Use both review guards when the server returns a revision. Without one, send only `id` and `status` to the legacy review endpoint. Check that a conflict remains visible when the refreshed row leaves the current filter. Verify independent retries for the insights and campaigns lists. Keep direct case links visible if a subject lookup fails and offer **Retry subject matches**. Show **None recorded** only after a successful empty read.
+
 Run these exact checks whenever changing `apps/site/`, `brand/`, `docs/BRAND_GUIDE.md`, or `docs/DESIGN_GUIDE.md`:
 
 1. **Build and verify offline handbooks:**

@@ -85,6 +85,8 @@ curl -fsS -X POST "$MCP_URL" \
 
 ## Read vs human-approval write boundaries
 
+Behavioral reads expose `updated_at`. Review and promotion require REST or the console and `triage` authority. Pass the displayed revision as `expected_updated_at`. After a conflict, obtain a fresh decision on the new evidence.
+
 Follow this five-step safe triage protocol on every autonomous workflow:
 
 1. **Confirm scope and intent:** A request to "summarize open critical attack paths" authorizes `read` calls only (`chains.list`, `chains.get`, `findings.get`, `rundown.list`). Leave all records unchanged.

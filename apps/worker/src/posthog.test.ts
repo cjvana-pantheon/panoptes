@@ -40,6 +40,7 @@ it('keeps results and original handler errors intact through interruptions and r
       signal: controller.signal,
       now: () => base,
       heartbeat: () => Promise.resolve(),
+      finishInTransaction: () => Promise.resolve(base),
     };
     const input = { kind: 'hunts.run', payload: { hunt: randomUUID() } } as const;
     const out = { details: 'private-result' };

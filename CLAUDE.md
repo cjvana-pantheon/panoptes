@@ -15,6 +15,8 @@ Update human and agent documentation in the same change whenever behavior, workf
 
 For LiteLLM changes, follow the [gateway rules](docs/agents/models-and-ai.md). Verify the saved address, key source and zero data retention attestation together. Use [synthetic fleet data and simulated Jira](docs/agents/providers-and-integrations.md) when testing policy approvals.
 
+Keep hourly behavioral analysis and job completion in one transaction. In the console, use the insight revision for both review and promotion. See [behavioral review](docs/behavioral-edr-siem.md#capabilities-and-console-views).
+
 ## Priority triage
 
 Use the [read-only priority workflow](docs/agents.md#review-urgent-work) for urgent ticket reviews. Check investigator readiness and recent outcomes before recommending a retry. Never infer a case decision from a model response.

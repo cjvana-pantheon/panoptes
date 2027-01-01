@@ -18,6 +18,7 @@ export const baselineSchema = z.object({
 export const enrichedBaselineSchema = baselineSchema.extend({
   action_daily_median: z.record(z.string(), z.number()).optional(),
   action_daily_mad: z.record(z.string(), z.number()).optional(),
+  action_days: z.record(z.string(), z.int()).optional(),
   usual_user_agents: z.array(z.string()).optional(),
   hourly_counts: z.record(z.string(), z.int()).optional(),
   known_networks: z.array(z.string()).optional(),
@@ -48,7 +49,7 @@ export async function refreshBaselines(db: Sql, now: Date, signal?: AbortSignal)
     select kind,subject,action,stamp::date as day,count(*)::int as total
     from observations group by 1,2,3,4
    ), action_medians as (
-    select kind,subject,action,max(total) as peak,
+    select kind,subject,action,max(total) as peak,count(*)::int as days,
       percentile_cont(0.5) within group (order by total::double precision) as med
     from daily group by 1,2,3
    ), action_mads as (
@@ -60,7 +61,8 @@ export async function refreshBaselines(db: Sql, now: Date, signal?: AbortSignal)
     select m.kind,m.subject,
       jsonb_object_agg(m.action,m.peak) as by_action,
       jsonb_object_agg(m.action,(round(m.med::numeric,4))::double precision) as action_daily_median,
-      jsonb_object_agg(m.action,(round(a.mad::numeric,4))::double precision) as action_daily_mad
+      jsonb_object_agg(m.action,(round(a.mad::numeric,4))::double precision) as action_daily_mad,
+      jsonb_object_agg(m.action,m.days) as action_days
     from action_medians m join action_mads a using(kind,subject,action)
     group by 1,2
    ), hourly as (
@@ -102,6 +104,7 @@ export async function refreshBaselines(db: Sql, now: Date, signal?: AbortSignal)
        'countries',p.countries,'network_numbers',p.asns,'networks',p.networks,
        'usual_hours_utc',p.hours,'busiest_day',s.by_action,
        'action_daily_median',s.action_daily_median,'action_daily_mad',s.action_daily_mad,
+       'action_days',s.action_days,
        'usual_user_agents',coalesce(u.usual_user_agents,'{}'::text[]),
        'hourly_counts',coalesce(h.hourly_counts,'{}'::jsonb),
        'known_networks',coalesce(n.known_networks,'{}'::text[])

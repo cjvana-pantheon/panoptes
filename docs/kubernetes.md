@@ -536,6 +536,8 @@ kubectl -n panoptes delete job panoptes-migrate-1 --ignore-not-found
 
 ## Troubleshooting
 
+If **Analyze behavioral activity** is missing from **Jobs**, check the worker and recent event intake. The scheduler coordinates replicas through PostgreSQL and waits one hour after a failed run. A worker that loses its lease rolls back the analysis.
+
 Both `job-migrate` and `deployment-api` emit secret-safe diagnostic codes and reasons on startup failure without logging URLs, passwords, or SQL. Inspect logs with `kubectl -n panoptes logs job/<job-name>` or `kubectl -n panoptes logs deploy/panoptes-api`.
 
 | Symptom                                                 | Likely cause                                                                                                    | Resolution                                                                                                                                                                |

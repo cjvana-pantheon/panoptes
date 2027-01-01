@@ -113,6 +113,8 @@ return {
 
 ## Demote an administrator
 
+A member retains triage authority for [behavioral insights](behavioral-edr-siem.md#capabilities-and-console-views). The hourly analysis runs under the worker identity independently of browser sign-in.
+
 With `PANOPTES_OIDC_ADMIN_GROUPS` set, a person removed from every administrator group is demoted when they next complete single sign-on. Panoptes changes the role to `member`, revokes their API tokens and unused sign-in links, and clears their runner pairing. Sessions that are still open keep working with member access. **Audit log** records the role change with the number of tokens revoked.
 
 Some removals do not end the tokens and links. In these cases use **Suspend access** or **Revoke sessions and tokens** in **Team access** (`/people`):

@@ -16,9 +16,9 @@ const heading = (page: Page, name: string) =>
   page.getByRole('heading', { level: 1, name, exact: true });
 
 const fits = async (page: Page) =>
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-  ).toBeLessThanOrEqual(1);
+  expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+    .toBeLessThanOrEqual(1);
 
 async function expectNoAxeViolations(page: Page, label: string) {
   await page.evaluate(async () => {
@@ -62,12 +62,7 @@ function adminCtx(desk: { app: Sql; accountId: string }): Ctx {
   };
 }
 
-test('Behavioral Intelligence panel on /detections renders local zero-egress ML model info, seeded insights, and passes axe + layout checks', async ({
-  page,
-  desk,
-}) => {
-  const assertCleanBrowser = trackBrowserErrors(page);
-
+async function seedBehavioralInsight(desk: { owner: Sql }) {
   const [campaign] = await desk.owner<{ id: string }[]>`
     insert into behavioral_campaigns (
       campaign_key, source, pattern_class, severity, status, title, summary,
@@ -158,6 +153,46 @@ test('Behavioral Intelligence panel on /detections renders local zero-egress ML 
     )
     returning id`;
   if (!insight) throw new Error('Behavioral insight fixture failed');
+  return insight;
+}
+
+test('Behavioral intelligence distinguishes an empty insight list from an analysis that never ran', async ({
+  page,
+  desk,
+}) => {
+  const assertCleanBrowser = trackBrowserErrors(page);
+  await desk.owner`
+    insert into events (source, actor_kind, actor_id, at, action, outcome, ingest_key)
+    values ('northwind-app', 'user', 'northwind-ops-42', now() - interval '5 minutes',
+            'sign_in', 'success', 'northwind-login')`;
+  await page.goto(desk.origin + '/detections');
+  const panel = page.getByRole('region', { name: 'Behavioral intelligence' });
+  const empty = panel.getByText('None recorded', { exact: true });
+  await expect(empty).toBeVisible();
+  await expect(panel).toContainText(/hourly analysis.*24 hours/i);
+  await expect(panel.getByLabel('Analysis window')).toHaveValue('24h');
+  await panel.getByRole('button', { name: 'Analyze window' }).press('Enter');
+  await expect(panel).toContainText('Analyzed 24h window: 1 profile updated, 0 insights');
+  await expect(empty).toBeVisible();
+  expect(
+    await desk.owner`
+    select event_count from behavioral_profiles
+    where subject_id = 'northwind-ops-42' and window_name = '24h'`
+  ).toEqual([{ event_count: 1 }]);
+  await expectNoAxeViolations(page, 'behavioral-insights-empty');
+  await fits(page);
+  await expect(panel.getByText(/zero egress/i).first()).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 844 });
+  await fits(page);
+  assertCleanBrowser();
+});
+
+test('Behavioral Intelligence panel on /detections renders local zero-egress ML model info, seeded insights, and passes axe + layout checks', async ({
+  page,
+  desk,
+}) => {
+  const assertCleanBrowser = trackBrowserErrors(page);
+  const insight = await seedBehavioralInsight(desk);
 
   await page.goto(desk.origin + '/detections');
   await expect(heading(page, 'Detections')).toBeVisible();
@@ -185,6 +220,9 @@ test('Behavioral Intelligence panel on /detections renders local zero-egress ML 
   // Seeded coordinated campaign renders.
   await expect(panel.getByText('Northwind Ledger coordinated export wave')).toBeVisible();
   await expect(panel.getByText('Active', { exact: true }).first()).toBeVisible();
+  const campaigns = panel.getByRole('list', { name: 'Coordinated behavioral campaigns' });
+  await expect(campaigns).toContainText('Involved actors (2)');
+  await expect(campaigns.getByText('1 insight', { exact: true })).toBeVisible();
 
   await expectNoAxeViolations(page, 'detections-behavioral-intelligence');
   await fits(page);
@@ -197,6 +235,151 @@ test('Behavioral Intelligence panel on /detections renders local zero-egress ML 
   expect(reviewed?.status).toBe('acknowledged');
 
   assertCleanBrowser();
+});
+
+test('Behavioral insight review and promotion require a fresh decision after a concurrent update', async ({
+  page,
+  desk,
+}) => {
+  const { id } = await seedBehavioralInsight(desk);
+  await page.goto(desk.origin + '/detections');
+  const panel = page.getByRole('region', { name: 'Behavioral intelligence' });
+  const row = panel.getByRole('list', { name: 'Behavioral insights', exact: true });
+  const button = (name: string) => row.getByRole('button', { name, exact: true });
+  const conflict = panel.getByRole('alert').filter({ hasText: 'This insight changed' });
+  await row.getByText('Evidence payload', { exact: true }).click();
+  await expect(row.getByText('ledger-api-01.example.com')).toBeVisible();
+
+  // The class stays the same, but the operator never saw this escalation.
+  await desk.owner`
+    update behavioral_insights set severity = 'critical', updated_at = updated_at + interval '1 second',
+      evidence = ${desk.owner.json({ host: 'ledger-api-02.example.com' })}
+    where id = ${id}`;
+  const review = page.waitForResponse('**/capabilities/behavior.insight_review');
+  await button('Dismiss').click();
+  expect((await review).status()).toBe(409);
+  expect(
+    await desk.owner`select status, reviewed_at from behavioral_insights where id = ${id}`
+  ).toEqual([{ status: 'open', reviewed_at: null }]);
+  await expect(conflict).toBeVisible();
+  await expect(row.getByText('Critical', { exact: true })).toBeVisible();
+  await expect(row.getByText('ledger-api-02.example.com')).toBeVisible();
+  await expect(row).not.toContainText('ledger-api-01.example.com');
+  await fits(page);
+
+  await button('Dismiss').click();
+  await expect(row.getByText('Dismissed', { exact: true })).toBeVisible();
+  await expect(conflict).toBeHidden();
+  await page.reload();
+  await expect(row.getByText('Dismissed', { exact: true })).toBeVisible();
+  await button('Reopen').click();
+  await expect(row.getByText('Open', { exact: true })).toBeVisible();
+
+  await desk.owner`
+    update behavioral_insights set updated_at = updated_at + interval '1 second',
+      summary = 'Northwind Ledger revised export volume.' where id = ${id}`;
+  const promotion = page.waitForResponse('**/capabilities/behavior.insight_promote');
+  await button('Promote to case').click();
+  expect((await promotion).status()).toBe(409);
+  expect(await desk.owner`select id from cases`).toHaveLength(0);
+  await expect(conflict).toBeVisible();
+  await expect(row).toContainText('Northwind Ledger revised export volume.');
+  await button('Promote to case').click();
+  // A failed subject query must leave the directly linked case evidence accessible.
+  let failSubject = true;
+  await page.route('**/capabilities/behavior.insights_list', (route) => {
+    if (failSubject && route.request().postData()?.includes('subject_kind')) {
+      failSubject = false;
+      return route.fulfill({
+        status: 503,
+        json: { error: { code: 'internal', message: 'Temporarily unavailable' } },
+      });
+    }
+    return route.continue();
+  });
+  await row.getByRole('link', { name: /Open case/ }).click();
+  await expect(heading(page, 'Northwind Ledger bulk ledger export staging')).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Case behavioral insights' })).toContainText(
+    'Linked to case'
+  );
+  const retry = page.getByRole('button', { name: 'Retry subject matches' });
+  await expect(retry).toBeVisible();
+  const retriedSubject = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/behavior.insights_list') &&
+      response.request().postData()?.includes('subject_kind') === true
+  );
+  await retry.click();
+  expect((await retriedSubject).ok()).toBe(true);
+  await expect(retry).toBeHidden();
+  await expect(page.getByRole('list', { name: 'Case behavioral insights' })).toContainText(
+    'Linked to case'
+  );
+  await expect(page.getByText('Some subject matches could not be loaded.')).toHaveCount(0);
+  expect(await page.pageErrors()).toEqual([]);
+});
+
+test('A behavioral review conflict survives a filtered reload and the latest evidence remains accessible', async ({
+  page,
+  desk,
+}) => {
+  const { id } = await seedBehavioralInsight(desk);
+  await desk.owner`update accounts set role='member' where id=${desk.accountId}`;
+  await page.goto(desk.origin + '/detections');
+  const panel = page.getByRole('region', { name: 'Behavioral intelligence' });
+  const status = panel.getByLabel('Insight status');
+  await status.selectOption('open');
+  await expect(panel.getByRole('button', { name: 'Analyze window' })).toHaveCount(0);
+  const row = panel.getByRole('list', { name: 'Behavioral insights', exact: true });
+  await expect(row).toContainText('northwind-ops-42');
+  await desk.owner`update behavioral_insights set status='acknowledged',
+    reviewed_at=now(), updated_at=updated_at+interval '1 second' where id=${id}`;
+  await row.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await expect(panel.getByText('No matches', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('alert')).toContainText(
+    'Northwind Ledger bulk ledger export staging'
+  );
+  await expect(status).toHaveValue('open');
+  await panel.getByRole('button', { name: 'Clear filters' }).press('Enter');
+  await expect(status).toBeFocused();
+  await expect(row).toContainText('Acknowledged');
+  await desk.owner`update behavioral_insights set updated_at=updated_at+interval '1 second',
+    evidence=${desk.owner.json({ host: 'ledger-api-03.example.com' })} where id=${id}`;
+  await row.getByText('Evidence payload').click();
+  await row.getByRole('button', { name: 'Refresh insight' }).click();
+  await expect(row).toContainText('ledger-api-03.example.com');
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await fits(page);
+});
+
+test('Behavioral insights and campaigns retry independently without showing empty results for a failed read', async ({
+  page,
+  desk,
+}) => {
+  await seedBehavioralInsight(desk);
+  for (const operation of ['insights_list', 'campaigns_list']) {
+    await page.route(
+      '**/capabilities/behavior.' + operation,
+      (route) =>
+        route.fulfill({
+          status: 503,
+          json: { error: { code: 'internal', message: 'Temporarily unavailable' } },
+        }),
+      { times: 1 }
+    );
+  }
+  await page.goto(desk.origin + '/detections');
+  const panel = page.getByRole('region', { name: 'Behavioral intelligence' });
+  const campaigns = panel.getByRole('button', { name: 'Retry campaigns' });
+  await expect(campaigns).toBeVisible();
+  await expect(panel.getByText('None recorded', { exact: true })).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Retry insights' }).click();
+  await expect(panel.getByRole('list', { name: 'Behavioral insights', exact: true })).toContainText(
+    'northwind-ops-42'
+  );
+  await campaigns.click();
+  await expect(panel.getByText('Northwind Ledger coordinated export wave')).toBeVisible();
+  await expect(panel.getByRole('alert')).toHaveCount(0);
 });
 
 test('Smart WAF Mitigation Card on /findings/:id enforces temporary-only framing, pairs a follow-up on /work, and never closes the finding', async ({

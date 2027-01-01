@@ -170,6 +170,7 @@ describe('behavioral intelligence capabilities', () => {
       const enriched = enrichedBaselineSchema.parse(row?.stats);
       expect(enriched.action_daily_median?.read).toBe(3);
       expect(enriched.action_daily_mad?.read).toBe(1);
+      expect(enriched.action_days?.read).toBe(4);
       expect(enriched.usual_user_agents).toEqual(['NorthwindCLI/2.1']);
       expect(enriched.hourly_counts?.['15']).toBe(14);
       expect(enriched.known_networks).toEqual(['192.0.2.0/24']);
@@ -328,6 +329,7 @@ describe('behavioral intelligence capabilities', () => {
       const adminInsight = listed.items.find((i) => i.subject_id.text === 'northwind-admin');
       expect(adminInsight).toBeDefined();
       expect(adminInsight?.campaign_id).toBe(campaigns.items[0]?.id);
+      expect(adminInsight?.severity).toBe('critical');
       expect(adminInsight?.kill_chain_stages.length).toBeGreaterThanOrEqual(3);
       expect(adminInsight?.mitre_techniques.length).toBeGreaterThan(0);
       expect(adminInsight?.feature_attributions.length).toBeGreaterThan(0);
@@ -353,6 +355,7 @@ describe('behavioral intelligence capabilities', () => {
           id: adminInsight!.id,
         })
       );
+      expect(detail.updated_at).toEqual(adminInsight?.updated_at);
       expect(detail.evidence.untrusted).toBe(true);
       expect(detail.event_ids).toHaveLength(10);
       await expectCode(
@@ -371,7 +374,9 @@ describe('behavioral intelligence capabilities', () => {
         })
       );
       expect(profileDetail.profile?.id).toBe(adminProfile?.id);
-      expect(profileDetail.recent_insights.some((i) => i.id === adminInsight?.id)).toBe(true);
+      expect(
+        profileDetail.recent_insights.find((i) => i.id === adminInsight?.id)?.updated_at
+      ).toEqual(detail.updated_at);
 
       const missingProfile = behaviorProfileGet.output.parse(
         await invokeWith(behaviorCapabilities, ctxFor(db, reader, now), 'behavior.profile_get', {
@@ -1480,6 +1485,135 @@ describe('behavioral intelligence capabilities', () => {
       return reviewer;
     };
 
+    it('keeps an unusual routine window visible without calling it critical', () =>
+      withRuntimeTestDb(async (db) => {
+        await db`
+          insert into events (source, actor_kind, actor_id, at, action, outcome, ip, asn, country, user_agent, ingest_key)
+          select 'northwind-review', 'user', 'traveler',
+            ${REVIEWED_AT}::timestamptz - interval '13 hours' - d * interval '1 day' + n * interval '210 seconds',
+            case when n = 0 then 'sign_in' when n > 25 then 'export' else 'read' end,
+            'success', '192.0.2.12', 64500, 'US', 'Mozilla/5.0 Chrome/140', 'usual-' || d || '-' || n
+          from generate_series(1,10) d, generate_series(0,27) n`;
+        await refreshBaselines(db, REVIEWED_AT);
+        await db`
+          insert into events (source, actor_kind, actor_id, at, action, outcome, ip, asn, country, user_agent, ingest_key)
+          select 'northwind-review', 'user', 'traveler',
+            ${REVIEWED_AT}::timestamptz - interval '13 hours' + n * interval '210 seconds',
+            case when n = 0 then 'sign_in' when n = 9 then 'export' else 'read' end,
+            'success', '203.0.113.12', 64777, 'FR', 'Mozilla/5.0 Chrome/140', 'hotel-' || n
+          from generate_series(0,9) n`;
+        await analyze(db);
+        const [row] = await db`
+          select pattern_class, severity, kill_chain_stages, evidence->>'severity_reason' as reason
+          from behavioral_insights where subject_id='traveler'`;
+        expect(row).toMatchObject({
+          pattern_class: 'benign_routine',
+          severity: 'medium',
+          kill_chain_stages: [],
+        });
+        expect(row?.reason).toContain('Check the evidence');
+      }));
+
+    it('prioritizes impact over a larger anomaly score when the class changes', () =>
+      withRuntimeTestDb(async (db) => {
+        // The failed sign-ins age out, while the read keeps the two windows linked.
+        await db`
+          insert into events (source, actor_kind, actor_id, target_kind, target_id, at, action, outcome,
+                              ip, asn, country, user_agent, ingest_key)
+          select 'northwind-review','user','reviewed-actor','account','target-' || least(n, 11),
+            ${REVIEWED_AT}::timestamptz + seconds * interval '1 second', action, outcome,
+            '192.0.2.20',64512,'US','web/1.0','event-' || n
+          from (
+            select n, -85500 - n * 5 as seconds, 'sign_in_failed' as action, 'failure' as outcome
+            from generate_series(1,10) n
+            union all select 11, -3600, 'read', 'success'
+            union all select 12, 1200, 'idp_mfa_bypassed', 'success'
+          ) as activity`;
+        await analyze(db);
+        const initial = await readInsight(db);
+        expect(initial.severity).toBe('high');
+        const score = async () =>
+          (
+            await db<{ score: number }[]>`select anomaly_score as score from behavioral_insights`
+          )[0]!.score;
+        const before = await score();
+        await runBehavioralAnalysis({ db, now: () => new Date(REVIEWED_AT.getTime() + 3_600_000) });
+        expect(await score()).toBeLessThan(before);
+        expect(await readInsight(db)).toMatchObject({ id: initial.id, severity: 'critical' });
+        expect(
+          await db`select evidence->>'severity_reason' as reason from behavioral_insights`
+        ).toEqual([{ reason: 'A protection was disabled.' }]);
+      }));
+
+    it('refuses stale reviews and promotions even for the same class and clock tick', () =>
+      withRuntimeTestDb(async (db) => {
+        const { id } = await seedInsight(db);
+        const reviewer = await insertAccount(db);
+        const ctx = ctxFor(
+          db,
+          { kind: 'account', id: reviewer, scopes: ['read', 'triage'] },
+          REVIEWED_AT
+        );
+        const get = async () =>
+          behaviorInsightGet.output.parse(
+            await invokeWith(behaviorCapabilities, ctx, 'behavior.insight_get', { id })
+          );
+        await scoreLower(db);
+        const seen = await get();
+        const expected_updated_at = seen.updated_at.toISOString();
+        await analyze(db);
+        const current = await get();
+        expect(current.pattern_class).toBe(seen.pattern_class);
+        expect(current.severity).not.toBe(seen.severity);
+        expect(current.updated_at.getTime()).toBeGreaterThan(seen.updated_at.getTime());
+        const reviewInput = {
+          id,
+          status: 'dismissed',
+          pattern_class: seen.pattern_class,
+          expected_updated_at,
+        };
+        await expectCode(
+          invokeWith(behaviorCapabilities, ctx, 'behavior.insight_review', reviewInput),
+          'conflict'
+        );
+        await expectCode(
+          invokeWith(behaviorCapabilities, ctx, 'behavior.insight_promote', {
+            id,
+            expected_updated_at,
+          }),
+          'conflict'
+        );
+        expect(await get()).toMatchObject({ status: 'open', reviewed_at: null, case_id: null });
+        expect(await db`select id from cases`).toHaveLength(0);
+        await expectCode(
+          invokeWith(behaviorCapabilities, ctx, 'behavior.insight_review', {
+            ...reviewInput,
+            expected_updated_at: 'invalid',
+          }),
+          'invalid_input'
+        );
+        const fresh = current.updated_at.toISOString();
+        await invokeWith(behaviorCapabilities, ctx, 'behavior.insight_review', {
+          ...reviewInput,
+          expected_updated_at: fresh,
+        });
+        const dismissed = await get();
+        expect(dismissed.status).toBe('dismissed');
+        await expectCode(
+          invokeWith(behaviorCapabilities, ctx, 'behavior.insight_promote', {
+            id,
+            expected_updated_at: fresh,
+          }),
+          'conflict'
+        );
+        await invokeWith(behaviorCapabilities, ctx, 'behavior.insight_promote', {
+          id,
+          expected_updated_at: dismissed.updated_at.toISOString(),
+        });
+        expect((await get()).status).toBe('promoted_to_case');
+        expect(await db`select id from cases`).toHaveLength(1);
+      }));
+
     it.each(['dismissed', 'acknowledged'])(
       'reopens a %s insight once it is more severe than the operator reviewed',
       (status) =>
@@ -1592,6 +1726,10 @@ describe('behavioral intelligence capabilities', () => {
       );
       expect(items).toHaveLength(1);
       expect(items[0]?.actor_count).toBe(152);
+      expect(items[0]?.insight_count).toBe(2);
+      expect(await db`select insight_count from behavioral_campaigns`).toEqual([
+        { insight_count: 2 },
+      ]);
       expect(items[0]?.actor_keys).toHaveLength(100);
       expect(items[0]?.actor_keys.slice(0, 3).map((key) => key.text)).toEqual([
         'user:zoe',
@@ -1651,6 +1789,526 @@ describe('behavioral intelligence capabilities', () => {
       );
       expect(items.map((item) => [item.actor_count, item.insight_count])).toEqual([[41, 1]]);
     }));
+
+  it('keeps one campaign as hourly runs move the window, and opens a second one for other actors', () =>
+    withRuntimeTestDb(async (db) => {
+      const spray = (network: number, at: string, asn: number) => db`
+        insert into events (
+          source, actor_kind, at, action, outcome, ip, asn, country, user_agent, target_kind,
+          target_id, ingest_key
+        )
+        select 'northwind-ledger', 'anonymous', ${at}::timestamptz + n * interval '1 minute',
+               'sign_in_failed', 'failure', ${`10.210.${String(network)}.7`}::inet, ${asn}, 'US',
+               'okhttp/4.9', 'account', ${network}::text || '-' || n, ${`${String(network)}-${at}-`} || n
+        from generate_series(1, 6) as x(n)`;
+      const analyze = async (at: string) => {
+        await runBehavioralAnalysis({ db, now: () => new Date(at) }, { window: '24h' });
+        const rows = await db<{ actors: number; first: Date; last: Date }[]>`
+          select cardinality(actor_keys) as actors, first_seen_at as first, last_seen_at as last
+          from behavioral_campaigns order by first_seen_at, actors`;
+        return rows.map((row) => [
+          row.actors,
+          row.first.toISOString().slice(11, 16),
+          row.last.toISOString().slice(11, 16),
+        ]);
+      };
+      for (let n = 0; n < 4; n += 1) await spray(n, '2026-12-14T11:10:00Z', 64900);
+      expect(await analyze('2026-12-14T12:00:00Z')).toEqual([[4, '11:11', '11:16']]);
+
+      // The spray goes on from the same networks and three more.
+      for (let n = 0; n < 7; n += 1) await spray(n, '2026-12-14T12:10:00Z', 64900);
+      expect(await analyze('2026-12-14T13:00:00Z')).toEqual([[7, '11:11', '12:16']]);
+
+      // The first hour leaves the window, and two other networks start one of their own.
+      for (let n = 20; n < 22; n += 1) await spray(n, '2026-12-15T11:20:00Z', 64901);
+      expect(await analyze('2026-12-15T12:00:00Z')).toEqual([
+        [7, '11:11', '12:16'],
+        [2, '11:21', '11:26'],
+      ]);
+    }));
+
+  it('does not call a key unlike its peers when all of them do different jobs', () =>
+    withRuntimeTestDb(async (db) => {
+      const now = new Date('2026-12-15T11:00:00Z');
+      await db`
+        insert into events (source, actor_kind, actor_id, at, action, outcome, ingest_key)
+        select 'northwind-ledger', kind, actor, ${now}::timestamptz - n * interval '17 minutes',
+               action, 'success', actor || '-' || n
+        from (values
+          ('api_key', 'sync-1', 'read'), ('api_key', 'sync-2', 'key_used'),
+          ('api_key', 'sync-3', 'billing_event'), ('api_key', 'sync-4', 'deployment_recorded'),
+          ('user', 'person-1', 'read'), ('user', 'person-2', 'read'), ('user', 'person-3', 'read'),
+          ('user', 'person-4', 'read'), ('user', 'zoe', 'export')
+        ) as subjects(kind, actor, action), generate_series(1, 20) as x(n)`;
+      await runBehavioralAnalysis({ db, now: () => now }, { window: '24h' });
+      const rows = await db<{ subject_id: string; distance: number }[]>`
+        select subject_id, (feature_vector->>'peer_group_cosine_distance')::float8 as distance
+        from behavioral_profiles order by subject_id`;
+      expect(rows.filter((row) => row.distance > 0).map((row) => row.subject_id)).toEqual(['zoe']);
+    }));
+
+  it('opens no insight for a key that exports every day as usual, and one when it exports far more', () =>
+    withRuntimeTestDb(async (db) => {
+      const now = new Date('2026-12-15T11:00:00Z');
+      await db`
+        insert into events (
+          source, actor_kind, actor_id, at, action, outcome, ip, asn, country, user_agent,
+          target_kind, target_id, ingest_key
+        )
+        select 'northwind-ledger', 'api_key', key, ${now}::timestamptz - n * interval '15 minutes',
+               action, 'success', '192.0.2.20', 64540, 'US', 'ledger-sync/2.1', 'record',
+               'feed-' || key, key || '-' || n
+        from (values ('sync-1', 'export'), ('sync-2', 'export'), ('sync-3', 'read'),
+                     ('sync-4', 'key_used'), ('sync-5', 'read')) as keys(key, action),
+             generate_series(1, 10 * 96) as x(n)`;
+      await refreshBaselines(db, now);
+      await db`
+        insert into events (
+          source, actor_kind, actor_id, at, action, outcome, ip, asn, country, user_agent,
+          target_kind, target_id, ingest_key
+        )
+        select 'northwind-ledger', 'api_key', 'sync-2', ${now}::timestamptz - n * interval '10 seconds',
+               'export', 'success', '192.0.2.20', 64540, 'US', 'ledger-sync/2.1', 'record',
+               'customer-' || n, 'more-' || n
+        from generate_series(1, 300) as x(n)`;
+      await runBehavioralAnalysis({ db, now: () => now }, { window: '24h' });
+      const insights = await db<
+        { subject_id: string }[]
+      >`select subject_id from behavioral_insights`;
+      expect(insights.map((row) => row.subject_id)).toEqual(['sync-2']);
+    }));
+
+  it('knows the devices of a person, also in firewall records, and sees a stranger on the session', () =>
+    withRuntimeTestDb(async (db) => {
+      const now = new Date('2026-12-15T11:00:00Z');
+      const laptop = 'Mozilla/5.0 (Macintosh) Chrome/140';
+      const phone = 'Mozilla/5.0 (iPhone) Safari/604.1';
+      for (const actor of ['person-1', 'person-2']) {
+        await db`
+          insert into events (
+            source, actor_kind, actor_id, at, action, outcome, ip, asn, country, user_agent,
+            ingest_key
+          )
+          select 'northwind-ledger', 'user', ${actor}::text,
+                 ${now}::timestamptz - d * interval '1 day' - n * interval '9 minutes', 'read',
+                 'success', '192.0.2.10', 64500, 'US',
+                 case when n % 2 = 0 then ${laptop}::text else ${phone}::text end,
+                 ${actor}::text || '-' || d || '-' || n
+          from generate_series(1, 8) as day(d), generate_series(1, 12) as x(n)`;
+      }
+      await refreshBaselines(db, now);
+      await db`
+        insert into events (
+          source, actor_kind, actor_id, at, action, outcome, ip, asn, country, user_agent, ingest_key
+        )
+        select 'northwind-ledger', 'user', actor, ${now}::timestamptz - n * interval '4 minutes', 'read',
+               'success', '192.0.2.10', 64500, 'US',
+               case when n % 2 = 0 then ${laptop}::text
+                    when actor = 'person-2' then 'python-requests/2.32' else ${phone}::text end,
+               actor || '-today-' || n
+        from unnest(array['person-1', 'person-2']) as a(actor), generate_series(1, 14) as x(n)`;
+      for (const [n, actor] of ['person-1', 'person-2'].entries()) {
+        await db`
+          insert into public.siem_events (
+            observed_at, source_type, source_name, category, action, outcome, severity, actor,
+            user_agent, attrs, raw_digest
+          )
+          values (
+            ${new Date(now.getTime() - 60_000)}, 'waf_http', 'edge-gateway', 'http', 'request',
+            'success', 'info', ${`user:${actor}`}, ${laptop}, ${db.json({ ja3: 'a'.repeat(32) })},
+            ${String(n).padStart(64, 'e')}
+          )`;
+      }
+      await runBehavioralAnalysis({ db, now: () => now }, { window: '24h' });
+      const rows = await db<{ subject_id: string; drift: number }[]>`
+        select subject_id, (feature_vector->>'session_ja3_ua_drift')::float8 as drift
+        from behavioral_profiles where source = 'northwind-ledger' order by subject_id`;
+      expect(rows[0]).toEqual({ subject_id: 'person-1', drift: 0 });
+      expect(rows[1]?.drift).toBeGreaterThan(0.2);
+      const insights = await db<
+        { subject_id: string }[]
+      >`select subject_id from behavioral_insights`;
+      expect(insights.map((row) => row.subject_id)).toEqual(['person-2']);
+    }));
+
+  describe('people and their devices', () => {
+    const now = new Date('2026-12-15T20:00:00Z');
+    const LAPTOP = 'Mozilla/5.0 (Macintosh) Chrome/140';
+    const PHONE = 'Mozilla/5.0 (iPhone) Safari/604.1';
+    const SCRIPT = 'python-requests/2.32';
+    interface Client {
+      readonly ip: string;
+      readonly asn: number;
+      readonly agent: string;
+    }
+    const office: Client = { ip: '192.0.2.10', asn: 64500, agent: LAPTOP };
+    const mobile: Client = { ip: '198.51.100.7', asn: 64510, agent: PHONE };
+    const hotel: Client = { ip: '198.51.100.20', asn: 64777, agent: LAPTOP };
+    const intruder: Client = { ip: '203.0.113.9', asn: 64999, agent: SCRIPT };
+    const doing = async (
+      db: Sql,
+      actor: string,
+      client: Client,
+      from: string,
+      actions: readonly string[]
+    ) =>
+      db`
+        insert into events (
+          source, actor_kind, actor_id, at, action, outcome, ip, asn, country, user_agent,
+          target_kind, target_id, ingest_key
+        )
+        select 'northwind-ledger', 'user', ${actor}, ${from}::timestamptz + n * interval '4 minutes' - (ascii(right(${actor}, 1)) * 31 + n * n * 47) % 110 * interval '1 second',
+               action, 'success', ${client.ip}::inet, ${client.asn}, 'US', ${client.agent}, 'record',
+               'r' || (ascii(right(${actor}, 1)) * 7 + n * 13), ${`${actor}-${from}-${String(client.asn)}-`} || n
+        from unnest(${[...actions]}::text[]) with ordinality as x(action, n)`;
+    const reads = (count: number) => Array<string>(count).fill('read');
+    const workdays = async (db: Sql, actors: readonly string[]) => {
+      for (const actor of actors) {
+        for (let day = 1; day <= 8; day += 1) {
+          const date = `2026-12-${String(6 + day).padStart(2, '0')}`;
+          await doing(db, actor, office, `${date}T09:00:00Z`, ['sign_in', ...reads(16)]);
+        }
+      }
+      await refreshBaselines(db, now);
+    };
+    const analyze = async (db: Sql, at: Date = now) => {
+      await runBehavioralAnalysis({ db, now: () => at }, { window: '24h' });
+      return db<
+        {
+          subject_id: string;
+          pattern_class: string;
+          status: string;
+          events: number;
+          first: string;
+          last: string;
+        }[]
+      >`
+        select subject_id, pattern_class, status, cardinality(event_ids) as events,
+               to_char(first_seen_at at time zone 'UTC', 'DD HH24:MI') as first,
+               to_char(last_seen_at at time zone 'UTC', 'DD HH24:MI') as last
+        from behavioral_insights order by subject_id, first_seen_at, created_at`;
+    };
+
+    it('compares people without a history with their colleagues', () =>
+      withRuntimeTestDb(async (db) => {
+        for (let n = 0; n < 30; n += 1) {
+          const actor = `person-${String(n).padStart(2, '0')}`;
+          const exports = Array<string>(n % 3).fill('export');
+          await doing(db, actor, office, '2026-12-15T09:00:00Z', ['sign_in', ...reads(6)]);
+          await doing(db, actor, mobile, '2026-12-15T10:00:00Z', reads(2));
+          await doing(db, actor, office, '2026-12-15T11:00:00Z', [...reads(5), ...exports]);
+        }
+        await doing(db, 'person-07', intruder, '2026-12-15T17:00:00Z', [
+          'sign_in',
+          'read',
+          'export',
+          'export',
+        ]);
+        await doing(db, 'person-08', office, '2026-12-15T17:00:00Z', [
+          ...Array<string>(30).fill('export'),
+        ]);
+        const found = await analyze(db);
+        expect([...new Set(found.map((row) => row.subject_id))]).toEqual([
+          'person-07',
+          'person-08',
+        ]);
+      }));
+
+    it('compares the devices of a few administrators with those of everybody, not their actions', () =>
+      withRuntimeTestDb(async (db, owner) => {
+        for (let n = 0; n < 30; n += 1) {
+          const actor = `person-${String(n).padStart(2, '0')}`;
+          await doing(db, actor, office, '2026-12-15T09:00:00Z', ['sign_in', ...reads(8)]);
+          await doing(db, actor, mobile, '2026-12-15T12:00:00Z', reads(3));
+        }
+        for (const actor of ['root-1', 'root-2', 'root-3']) {
+          await doing(db, actor, office, '2026-12-15T09:00:00Z', ['sign_in', ...reads(8)]);
+          await doing(db, actor, mobile, '2026-12-15T12:00:00Z', reads(3));
+        }
+        await doing(
+          db,
+          'root-3',
+          office,
+          '2026-12-15T14:00:00Z',
+          Array<string>(2).fill('iam_policy_changed')
+        );
+        await owner`update events set actor_kind = 'admin' where actor_id like 'root-%'`;
+        await analyze(db);
+        const rows = await db<{ subject_id: string; drift: number; privileged: number }[]>`
+          select subject_id, (feature_vector->>'session_ja3_ua_drift')::float8 as drift,
+                 (feature_vector->>'priv_action_ratio')::float8 as privileged
+          from behavioral_profiles where subject_id like 'root-%' order by subject_id`;
+        expect(rows.map((row) => row.drift)).toEqual([0, 0, 0]);
+        expect(rows.map((row) => row.privileged > 0)).toEqual([false, false, true]);
+      }));
+
+    it('judges an intruder alone, and lets people work from a hotel', () =>
+      withRuntimeTestDb(async (db) => {
+        // Distinct target sequences and networks keep the office as the only possible link.
+        await workdays(db, ['eve', 'ben', 'cleo']);
+        for (const actor of ['eve', 'ben', 'cleo']) {
+          await doing(db, actor, office, '2026-12-15T09:00:00Z', ['sign_in', ...reads(18)]);
+        }
+        await doing(db, 'eve', hotel, '2026-12-15T17:00:00Z', ['session_refreshed', ...reads(12)]);
+        await doing(db, 'ben', intruder, '2026-12-15T17:00:00Z', [
+          'session_refreshed',
+          ...reads(12),
+        ]);
+        const found = await analyze(db);
+        // The insight names the 13 events of the intruder, not the working day of the owner.
+        expect(found).toMatchObject([
+          { subject_id: 'ben', events: 13, first: '15 17:03', last: '15 17:51' },
+        ]);
+        const [insight] = await db<{ summary: string }[]>`
+          select summary from behavioral_insights`;
+        expect(insight?.summary).toContain('across 13 events');
+        expect(insight?.summary).toContain(
+          'browser and a network operator that are both new for this subject'
+        );
+        const [profile] = await db<{ event_count: number }[]>`
+          select event_count from behavioral_profiles where subject_id = 'ben'`;
+        expect(profile?.event_count).toBe(32);
+        const [scope] = await db`
+          select evidence->'cross_layer' as signals, evidence->'event_count' as scored,
+                 evidence->'baseline_deviations'->'window_event_count' as total
+          from behavioral_insights where subject_id='ben'`;
+        expect(scope).toEqual({ signals: {}, scored: 13, total: 32 });
+        // The office network belongs to the other 19 events.
+        expect(
+          await db`select id from behavioral_campaigns where 'user:ben' = any(actor_keys)
+          and shared_indicators->'networks' ? '192.0.2.0/24'`
+        ).toHaveLength(0);
+      }));
+
+    it('excuses nothing when a known account is used only by an unknown device', () =>
+      withRuntimeTestDb(async (db) => {
+        for (let day = 7; day <= 14; day += 1) {
+          const date = `2026-12-${String(day).padStart(2, '0')}`;
+          await doing(db, 'ben', office, `${date}T13:00:00Z`, ['export', 'export', 'export']);
+        }
+        await workdays(db, ['ben']);
+        await doing(db, 'ben', intruder, '2026-12-15T17:00:00Z', ['sign_in', 'export', 'export']);
+        await analyze(db);
+        const [profile] = await db<{ exported: number }[]>`
+          select (feature_vector->>'exfil_action_ratio')::float8 as exported
+          from behavioral_profiles where subject_id = 'ben'`;
+        expect(profile?.exported).toBeCloseTo(2 / 3, 4);
+      }));
+
+    it('does not learn the device of an intruder from the accounts that it took over', () =>
+      withRuntimeTestDb(async (db) => {
+        const actors = Array.from(
+          { length: 12 },
+          (_, n) => `member-${String.fromCharCode(97 + n)}`
+        );
+        await workdays(db, actors);
+        for (const actor of actors) {
+          await doing(db, actor, office, '2026-12-15T09:00:00Z', ['sign_in', ...reads(18)]);
+        }
+        const taken = actors.slice(0, 7);
+        for (const actor of taken) {
+          await doing(db, actor, intruder, '2026-12-15T17:00:00Z', [
+            'session_refreshed',
+            ...reads(5),
+          ]);
+        }
+        const found = await analyze(db);
+        expect(found.map((row) => [row.subject_id, row.events])).toEqual(
+          taken.map((actor) => [actor, 6])
+        );
+      }));
+
+    describe('that stay suspicious', () => {
+      // The label of the model changes as the intruder goes on, and so does the day.
+      const takeover = async (db: Sql) => {
+        await workdays(db, ['ben']);
+        await doing(db, 'ben', intruder, '2026-12-15T17:00:00Z', [
+          'session_refreshed',
+          ...reads(12),
+        ]);
+        const [first] = await analyze(db);
+        if (!first) throw new Error('missing insight');
+        await doing(db, 'ben', intruder, '2026-12-16T00:10:00Z', [
+          ...Array<string>(4).fill('iam_policy_changed'),
+          ...Array<string>(4).fill('k8s_rbac_changed'),
+          'key_created',
+        ]);
+        return first;
+      };
+      const later = new Date('2026-12-16T01:00:00Z');
+
+      it('keep one open insight, with the latest label', () =>
+        withRuntimeTestDb(async (db) => {
+          const first = await takeover(db);
+          const found = await analyze(db, later);
+          expect(found).toHaveLength(1);
+          expect(found[0]).toMatchObject({ status: 'open', first: first.first, last: '16 00:44' });
+          expect(found[0]?.pattern_class).not.toBe(first.pattern_class);
+          const [row] = await db<{ title: string; classes: string[] }[]>`
+            select title, evidence->'pattern_classes' as classes from behavioral_insights`;
+          expect(row?.classes).toEqual([first.pattern_class, found[0]?.pattern_class]);
+          expect(row?.title).toContain('ben');
+
+          const [row2] = await db<{ summary: string }[]>`select summary from behavioral_insights`;
+          expect(row2?.summary).toContain('Earlier runs rated it as: ');
+        }));
+
+      it('do not hide what was found before, nor claim that the operator saw a weaker rating', () =>
+        withRuntimeTestDb(async (db) => {
+          const first = await takeover(db);
+          const other = 'waf_evasion_origin_probe';
+          expect(first.pattern_class).not.toBe(other);
+          // Stands in for a stronger evaluation with another label.
+          await db`update behavioral_insights set pattern_class = ${other}, anomaly_score = 100,
+            title = 'Stronger', evidence = evidence || ${db.json({ pattern_classes: [other] })}`;
+          await doing(db, 'ben', intruder, '2026-12-15T18:30:00Z', ['read']);
+          await analyze(db);
+          const rows = await db<
+            { title: string; pattern_class: string; classes: string[]; last: string }[]
+          >`
+            select title, pattern_class, evidence->'pattern_classes' as classes,
+                   to_char(last_seen_at at time zone 'UTC', 'DD HH24:MI') as last
+            from behavioral_insights`;
+          expect(rows).toEqual([
+            { title: 'Stronger', pattern_class: other, classes: [other], last: '15 18:33' },
+          ]);
+        }));
+
+      it('refuse a review of a label that has changed since the operator looked', () =>
+        withRuntimeTestDb(async (db) => {
+          const first = await takeover(db);
+          const [seen] = await db<{ id: string }[]>`select id from behavioral_insights`;
+          const [latest] = await analyze(db, later);
+          const reviewer = await insertAccount(db);
+          const dismiss = (patternClass: string | undefined) =>
+            invokeWith(
+              behaviorCapabilities,
+              ctxFor(db, { kind: 'account', id: reviewer, scopes: ['triage'] }, later),
+              'behavior.insight_review',
+              { id: seen?.id, status: 'dismissed', pattern_class: patternClass }
+            );
+          await expect(dismiss(first.pattern_class)).rejects.toMatchObject({ code: 'conflict' });
+          expect(await analyze(db, later)).toMatchObject([{ status: 'open' }]);
+          await dismiss(latest?.pattern_class);
+          expect(await analyze(db, later)).toMatchObject([{ status: 'dismissed' }]);
+        }));
+
+      it.each(['dismissed', 'acknowledged'])(
+        'open a second insight when the first was %s under another label',
+        (status) =>
+          withRuntimeTestDb(async (db) => {
+            const first = await takeover(db);
+            await db`update behavioral_insights set status = ${status}, reviewed_severity = severity,
+              reviewed_at = ${now}`;
+            const found = await analyze(db, later);
+            expect(found.map((row) => row.status)).toEqual([status, 'open']);
+            expect(found[0]).toEqual({ ...first, status });
+          })
+      );
+
+      it('stay dismissed under every label that the operator has seen', () =>
+        withRuntimeTestDb(async (db) => {
+          const first = await takeover(db);
+          await analyze(db, later);
+          await db`update behavioral_insights set status = 'dismissed', reviewed_severity = severity,
+            reviewed_at = ${later}, pattern_class = ${first.pattern_class}`;
+          const found = await analyze(db, new Date('2026-12-16T02:00:00Z'));
+          expect(found.map((row) => row.status)).toEqual(['dismissed']);
+        }));
+    });
+  });
+
+  describe('with only a few events of a subject', () => {
+    const now = new Date('2026-12-15T11:00:00Z');
+    const failedSignIns = (db: Sql, network: string, count: number, userAgent: string) => db`
+      insert into events (
+        source, actor_kind, at, action, outcome, ip, asn, country, user_agent, target_kind,
+        target_id, ingest_key
+      )
+      select 'northwind-ledger', 'anonymous', ${now}::timestamptz - n * interval '40 seconds',
+             'sign_in_failed', 'failure', ${network + '.7'}::inet, 64900, 'US', ${userAgent},
+             'account', ${network} || '-' || n, ${network} || '-' || n
+      from generate_series(1, ${count}::int) as x(n)`;
+    const insightSubjects = async (db: Sql) => {
+      await runBehavioralAnalysis({ db, now: () => now }, { window: '24h' });
+      const rows = await db<{ subject_id: string }[]>`
+        select subject_id from behavioral_insights order by subject_id`;
+      return rows.map((row) => row.subject_id);
+    };
+
+    it('opens no insight for two mistyped passwords, and one for a burst of them', () =>
+      withRuntimeTestDb(async (db) => {
+        await failedSignIns(db, '192.0.2', 2, 'Mozilla/5.0 Chrome/140');
+        await failedSignIns(db, '203.0.113', 12, 'curl/8.8.0');
+        expect(await insightSubjects(db)).toEqual(['203.0.113.0/24']);
+      }));
+
+    it('opens an insight for four events that take over an account', () =>
+      withRuntimeTestDb(async (db) => {
+        await db`
+          insert into events (
+            source, actor_kind, actor_id, at, action, outcome, ip, asn, country, user_agent,
+            target_kind, target_id, ingest_key
+          )
+          select 'northwind-ledger', 'user', 'mallory', ${now}::timestamptz - (9 - n) * interval '2 minutes',
+                 action, 'success', '203.0.113.9', 64999, 'US', 'python-requests/2.32',
+                 'iam_role', 'owner', 'mallory-' || n
+          from unnest(array['account_created', 'role_change', 'key_created', 'export'])
+               with ordinality as x(action, n)`;
+        expect(await insightSubjects(db)).toEqual(['mallory']);
+      }));
+
+    it('opens no insight for people who set up their account, and one for a stranger who does it', () =>
+      withRuntimeTestDb(async (db) => {
+        const newcomer = async (id: string, actions: readonly string[], stranger: boolean) => {
+          for (const [n, action] of actions.entries()) {
+            const away = stranger && n >= 2;
+            await db`
+              insert into events (
+                source, actor_kind, actor_id, at, action, outcome, ip, asn, country, user_agent,
+                target_kind, target_id, ingest_key
+              )
+              values ('northwind-ledger', 'user', ${id},
+                      ${new Date(now.getTime() - (actions.length - n) * 240_000)}, ${action}, 'success',
+                      ${away ? '203.0.113.9' : '192.0.2.10'}, ${away ? 64999 : 64500}, 'US',
+                      ${away ? 'python-requests/2.32' : 'Mozilla/5.0 Chrome/140'}, 'account', ${id},
+                      ${id + '-' + String(n)})`;
+          }
+        };
+        await newcomer('ana', ['sign_in', 'read', 'password_changed'], false);
+        await newcomer(
+          'ben',
+          ['account_created', 'password_changed', 'mfa_changed', 'read'],
+          false
+        );
+        await newcomer('cleo', ['sign_in', 'read', 'export', 'read', 'export', 'read'], false);
+        await newcomer('dora', ['sign_in', 'read', 'mfa_changed', 'key_created'], true);
+        expect(await insightSubjects(db)).toEqual(['dora']);
+      }));
+
+    it('reports a password spray from many networks as one campaign', () =>
+      withRuntimeTestDb(async (db) => {
+        for (let n = 0; n < 12; n += 1) {
+          await failedSignIns(db, `10.210.${String(n)}`, 2, 'okhttp/4.9');
+        }
+        expect(await insightSubjects(db)).toEqual([]);
+        const campaigns = await db<{ pattern_class: string; actors: number }[]>`
+          select pattern_class, cardinality(actor_keys) as actors from behavioral_campaigns`;
+        expect(campaigns).toEqual([{ pattern_class: 'credential_stuffing_spray', actors: 12 }]);
+        const result = behaviorCampaignsList.output.parse(
+          await invokeWith(behaviorCapabilities, ctxFor(db, SYSTEM), 'behavior.campaigns_list', {})
+        );
+        expect(result.items).toMatchObject([{ actor_count: 12, insight_count: 0 }]);
+      }));
+
+    it('opens no campaign for two strangers who each mistyped a password', () =>
+      withRuntimeTestDb(async (db) => {
+        await failedSignIns(db, '192.0.2', 1, 'Mozilla/5.0 Chrome/140');
+        await failedSignIns(db, '198.51.100', 2, 'Mozilla/5.0 Chrome/140');
+        expect(await insightSubjects(db)).toEqual([]);
+        expect(await db`select 1 from behavioral_campaigns`).toHaveLength(0);
+      }));
+  });
 
   it('limits how many shared indicators a campaign in the list names', () =>
     withRuntimeTestDb(async (db) => {

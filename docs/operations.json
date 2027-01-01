@@ -4415,6 +4415,7 @@
           "model_version": { "type": "string" },
           "first_seen_at": { "type": "string", "format": "date-time" },
           "last_seen_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" },
           "reviewed_at": {
             "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
           },
@@ -4475,6 +4476,7 @@
           "model_version",
           "first_seen_at",
           "last_seen_at",
+          "updated_at",
           "reviewed_at",
           "review_note",
           "evidence",
@@ -4501,6 +4503,12 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "expected_updated_at": {
+            "description": "Send the updated_at value you reviewed. If the insight changed, reload it before deciding again.",
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
           },
           "note": { "type": "string", "minLength": 1, "maxLength": 2000 }
         },
@@ -4547,6 +4555,34 @@
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
           },
           "status": { "type": "string", "enum": ["open", "acknowledged", "dismissed"] },
+          "pattern_class": {
+            "description": "The pattern class that the reviewer saw. The review fails with a conflict when a later analysis has changed it.",
+            "type": "string",
+            "enum": [
+              "benign_routine",
+              "credential_stuffing_spray",
+              "impossible_travel_hijack",
+              "privilege_escalation_chain",
+              "data_exfiltration_staging",
+              "lateral_token_abuse",
+              "persistence_backdoor_install",
+              "defense_evasion_tamper",
+              "automated_scraping_beaconing",
+              "supply_chain_deploy_abuse",
+              "webhook_replay_flood",
+              "insider_slow_burn_drift",
+              "waf_evasion_origin_probe",
+              "container_runtime_escape",
+              "cloud_iam_control_plane_takeover",
+              "ai_agent_mcp_abuse"
+            ]
+          },
+          "expected_updated_at": {
+            "description": "Send the updated_at value you reviewed. If the insight changed, reload it before deciding again.",
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
           "note": { "type": "string", "minLength": 1, "maxLength": 2000 }
         },
         "required": ["id", "status"],
@@ -4777,6 +4813,7 @@
                 "model_version": { "type": "string" },
                 "first_seen_at": { "type": "string", "format": "date-time" },
                 "last_seen_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" },
                 "reviewed_at": {
                   "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
                 },
@@ -4826,6 +4863,7 @@
                 "model_version",
                 "first_seen_at",
                 "last_seen_at",
+                "updated_at",
                 "reviewed_at",
                 "review_note"
               ],
@@ -5273,6 +5311,7 @@
                 "model_version": { "type": "string" },
                 "first_seen_at": { "type": "string", "format": "date-time" },
                 "last_seen_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" },
                 "reviewed_at": {
                   "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
                 },
@@ -5322,6 +5361,7 @@
                 "model_version",
                 "first_seen_at",
                 "last_seen_at",
+                "updated_at",
                 "reviewed_at",
                 "review_note"
               ],

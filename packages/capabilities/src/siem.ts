@@ -2910,7 +2910,7 @@ export const siemStoryPromote = defineCapability({
         set case_id = ${caseId}::uuid,
             status = case when status = 'open' then 'promoted_to_case' else status end,
             reviewed_at = coalesce(reviewed_at, ${now}),
-            updated_at = ${now}
+            updated_at = greatest(${now}, updated_at + interval '1 millisecond')
         where id = any(${insightIds}::uuid[])
           and case_id is null
           and status in ('open', 'acknowledged')
