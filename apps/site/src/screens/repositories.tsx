@@ -44,6 +44,7 @@ import {
   StatusPill,
   type Tone,
   downloadTextFile,
+  kpi,
   loadAllRepos,
   onSelectableRowKeyDown,
 } from './parity-ui.js';
@@ -784,6 +785,7 @@ export function RepositoriesScreen(): ReactNode {
   const sboms = sbomsLoad.data?.items ?? [];
   const sbomsNotWired = isCapabilityNotWired(sbomsLoad.error);
   const enginesNotWired = isCapabilityNotWired(enginesLoad.error);
+  const enginesUnread = enginesLoad.data === null && !enginesNotWired;
 
   const repoList = repos.data?.items ?? [];
   const activeRepos = repoList.filter((r) => r.enabled);
@@ -924,19 +926,38 @@ export function RepositoriesScreen(): ReactNode {
       <KpiStrip
         label="Repository summary"
         items={[
-          { term: 'Watched', value: repoList.length },
-          { term: 'Active', value: activeCount, tone: activeCount > 0 ? 'go' : 'neutral' },
-          { term: 'Paused', value: pausedCount, tone: pausedCount > 0 ? 'warn' : 'neutral' },
+          { term: 'Watched', ...kpi(repos.data !== null, repoList.length) },
+          {
+            term: 'Active',
+            ...kpi(repos.data !== null, activeCount, activeCount > 0 ? 'go' : 'neutral'),
+          },
+          {
+            term: 'Paused',
+            ...kpi(repos.data !== null, pausedCount, pausedCount > 0 ? 'warn' : 'neutral'),
+          },
           {
             term: 'Scanner engines',
-            value: enginesNotWired
-              ? `0 / ${TEN_SCANNER_ENGINES.length}`
-              : `${enabledEnginesCount} / ${TEN_SCANNER_ENGINES.length}`,
-            tone: enginesNotWired ? 'neutral' : enginesHeadlineTone,
+            ...(enginesNotWired
+              ? { value: `0 / ${TEN_SCANNER_ENGINES.length}`, tone: 'neutral' as const }
+              : kpi(
+                  enginesLoad.data !== null,
+                  `${enabledEnginesCount} / ${TEN_SCANNER_ENGINES.length}`,
+                  enginesHeadlineTone
+                )),
           },
           { term: 'Discovered', value: discovered.data?.items.length ?? '-' },
         ]}
       />
+
+      {enginesLoad.error && !enginesNotWired ? (
+        <ErrorNotice
+          code={enginesLoad.error}
+          surface="page"
+          capability={PARITY_V2_CAPABILITIES.scannerEnginesStatus}
+          analytics={analytics}
+          internalMessage="Scanner engine status could not be loaded. Select Refresh to try again."
+        />
+      ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="parity-segments" role="group" aria-label="Repositories views">
@@ -1482,9 +1503,13 @@ export function RepositoriesScreen(): ReactNode {
                   {partialEnginesCount} partial
                 </StatusPill>
               ) : null}
-              <StatusPill tone={enginesNotWired ? 'neutral' : enginesHeadlineTone} dot>
-                {enabledEnginesCount} of {SCANNER_ENGINE_CATALOG.length} enabled
-              </StatusPill>
+              {enginesUnread ? (
+                <StatusPill>{enginesLoad.loading ? 'Loading' : 'Not loaded'}</StatusPill>
+              ) : (
+                <StatusPill tone={enginesNotWired ? 'neutral' : enginesHeadlineTone} dot>
+                  {enabledEnginesCount} of {SCANNER_ENGINE_CATALOG.length} enabled
+                </StatusPill>
+              )}
             </div>
           </div>
           {failingEnginesCount > 0 || partialEnginesCount > 0 ? (
@@ -1514,11 +1539,13 @@ export function RepositoriesScreen(): ReactNode {
               </span>
             </div>
           ) : null}
-          <div className="v2-card-grid">
-            {mergedEngines.map((eng) => (
-              <ScannerEngineCard key={eng.engine} eng={eng} />
-            ))}
-          </div>
+          {enginesUnread ? null : (
+            <div className="v2-card-grid">
+              {mergedEngines.map((eng) => (
+                <ScannerEngineCard key={eng.engine} eng={eng} />
+              ))}
+            </div>
+          )}
         </section>
       ) : null}
 

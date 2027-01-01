@@ -383,6 +383,62 @@ describe('red-team model agents', () => {
       expect(call).toEqual({ state: 'settled', cost_micros: 100_000_001 });
     }));
 
+  it('refuses stale model policy after preparation waits for the spend lock', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, runId } = await seed(owner);
+      let prepared!: () => void;
+      const preparation = new Promise<void>((resolve) => {
+        prepared = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let locked!: () => void;
+      const locking = new Promise<void>((resolve) => {
+        locked = resolve;
+      });
+      let blocker: Promise<unknown> | undefined;
+      let sends = 0;
+      const handler = redteamAgent({
+        modelEnv: process.env,
+        now: () => NOW,
+        loadProvider: async () => {
+          blocker = owner.begin(async (tx) => {
+            await tx`select pg_advisory_xact_lock(hashtextextended('model_calls.spend',0))`;
+            locked();
+            await gate;
+          });
+          await locking;
+          return loaded(
+            fakeProvider(
+              100,
+              () => {
+                sends += 1;
+              },
+              prepared
+            )
+          );
+        },
+      });
+      const result = handler(job(workflowId, runId), context(scanner));
+      try {
+        await preparation;
+        await owner`update model_settings set profiles=${owner.json({
+          investigation: { ...DEFAULT_MODEL_PROFILES.investigation, call_cap_micros: 1 },
+        })}`;
+      } finally {
+        release();
+      }
+      await blocker;
+      expect(await result).toMatchObject({ state: 'failed', reason: 'provider_error' });
+      expect(sends).toBe(0);
+      expect(
+        await scanner`select spent_micros from redteam_workflows where id=${workflowId}`
+      ).toEqual([{ spent_micros: '0' }]);
+      expect(await scanner`select id from model_calls`).toEqual([]);
+    }));
+
   it('settles when prior spend plus a large charge exceeds the old aggregate ceiling', () =>
     withScannerTestDb(async (scanner, owner) => {
       const { workflowId, runId } = await seed(owner);
@@ -556,6 +612,126 @@ describe('red-team model agents', () => {
       const [call] =
         await scanner`select state from model_calls where purpose = ${`redteam:${runId}`}`;
       expect(call).toEqual({ state: 'released' });
+    }));
+
+  it('retries failed ledger writes before atomically publishing a draft', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, runId } = await seed(owner);
+      await owner
+        .unsafe(
+          `
+        create sequence public.synthetic_settlement_attempts;
+        create function public.synthetic_fail_settlement() returns trigger
+        language plpgsql security definer set search_path = pg_catalog as $$
+        begin
+          if old.state='reserved' and new.state<>'reserved'
+            and nextval('public.synthetic_settlement_attempts')<=2 then
+            raise exception 'synthetic settlement write failure';
+          end if;
+          return new;
+        end $$;
+        create trigger synthetic_fail_settlement before update on public.model_calls
+          for each row execute function public.synthetic_fail_settlement();
+      `
+        )
+        .simple();
+      const handler = redteamAgent({
+        modelEnv: process.env,
+        now: () => NOW,
+        loadProvider: () =>
+          loaded(
+            fakeProvider(
+              100,
+              () => {},
+              () => {},
+              25
+            )
+          ),
+      });
+      expect(await handler(job(workflowId, runId), context(scanner))).toMatchObject({
+        state: 'done',
+        billed_micros: '25',
+      });
+      expect(await scanner`select state, cost_micros from model_calls`).toEqual([
+        { state: 'settled', cost_micros: 25 },
+      ]);
+      expect(
+        await scanner`select state, billed_micros, pending_settlement from redteam_agent_runs where id=${runId}`
+      ).toEqual([{ state: 'done', billed_micros: '25', pending_settlement: null }]);
+      expect(
+        await scanner`select spent_micros from redteam_workflows where id=${workflowId}`
+      ).toEqual([{ spent_micros: '25' }]);
+    }));
+
+  it('durably retries settlement after repeated database failure without sending again', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, runId } = await seed(owner);
+      await owner
+        .unsafe(
+          `
+        create function public.synthetic_fail_settlement() returns trigger
+        language plpgsql as $$ begin
+          if old.state='reserved' and new.state<>'reserved' then
+            raise exception 'synthetic persistent settlement failure';
+          end if;
+          return new;
+        end $$;
+        create trigger synthetic_fail_settlement before update on public.model_calls
+          for each row execute function public.synthetic_fail_settlement();
+      `
+        )
+        .simple();
+      let sends = 0;
+      const handler = redteamAgent({
+        modelEnv: process.env,
+        now: () => NOW,
+        loadProvider: () =>
+          loaded(
+            fakeProvider(
+              100,
+              () => {
+                sends += 1;
+              },
+              () => {},
+              25
+            )
+          ),
+      });
+      await expect(handler(job(workflowId, runId), context(scanner))).rejects.toThrow();
+      const [pending] = await scanner`
+        select state, pending_settlement, output from redteam_agent_runs where id=${runId}`;
+      expect(pending!.state).toBe('running');
+      expect(pending!.output).toBeNull();
+      expect(pending!.pending_settlement).toMatchObject({
+        state: 'settled',
+        usage: { costMicros: 25 },
+      });
+      expect(JSON.stringify(pending!.pending_settlement)).not.toContain(OUTPUT.summary);
+      expect(await scanner`select state, cost_micros from model_calls`).toEqual([
+        { state: 'reserved', cost_micros: null },
+      ]);
+      expect(
+        await scanner`select spent_micros from redteam_workflows where id=${workflowId}`
+      ).toEqual([{ spent_micros: '100' }]);
+      await owner`drop trigger synthetic_fail_settlement on public.model_calls`;
+      // Another active run must not steal a pending completion. Recovery uses the stale-run
+      // window and then replays billing without making another provider call.
+      const retry = redteamAgent({
+        modelEnv: process.env,
+        now: () => new Date(NOW.getTime() + 6 * 60_000),
+      });
+      await retry(job(workflowId, runId), context(scanner));
+      await retry(job(workflowId, runId), context(scanner));
+      expect(sends).toBe(1);
+      expect(await scanner`select state, cost_micros from model_calls`).toEqual([
+        { state: 'settled', cost_micros: 25 },
+      ]);
+      expect(
+        await scanner`select state, billed_micros, pending_settlement from redteam_agent_runs where id=${runId}`
+      ).toEqual([{ state: 'failed', billed_micros: '25', pending_settlement: null }]);
+      expect(
+        await scanner`select spent_micros from redteam_workflows where id=${workflowId}`
+      ).toEqual([{ spent_micros: '25' }]);
     }));
 
   it('delegates once without a scanner provider key and keeps the run queued', () =>

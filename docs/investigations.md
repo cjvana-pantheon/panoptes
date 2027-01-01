@@ -162,6 +162,8 @@ If you changed the values, choose **Save limits**. Check that the saved values a
 
 ## Review a case
 
+For a case promoted from a behavioral insight, compare its opening note with the current **Evidence payload**. The worker can update an insight after promotion. Check the scored event count before attributing the entire window to a single device.
+
 1. On an open case, check **Analysis**. New cases can already be queued. **Request investigation** queues another review if none is pending or running. A fresh request sets aside any earlier undecided draft for the case. Processing waits for an enabled server model provider or paired local runner.
 2. Select **Review drafts** or open **Investigations**. Under **Recent cases**, choose **Refresh**. Each run displays a **Server AI** or **Local runner** pill alongside its outcome. The queue count covers the team. The draft count covers this page. Use **Awaiting decision only**, **Older runs** and **Newer runs** to locate the case. Clear the filter or choose **Show all runs** on an empty filtered page to see completed or failed attempts.
 3. Expand **Evidence**. Compare **Case at draft time** with the current case. If you see **Redacted**, **Limited** or **Omissions**, read the reasons before deciding. Open **Services and actors**, **Notes and timeline**, **Alerts** and **Linked events**. Investigation times use UTC. Several alerts can refer to the same event.

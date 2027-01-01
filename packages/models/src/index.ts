@@ -103,7 +103,7 @@ export {
   redactSourceForAudit,
   scrubKeyShapes,
 } from './redact.js';
-export { sanitizeRedteamAgentOutput } from './redteam.js';
+export { sanitizeRedteamAgentOutput, redteamRequestContainsCredentials } from './redteam.js';
 export {
   MODEL_PROVIDER_METADATA,
   type CreateModelProviderOptions,

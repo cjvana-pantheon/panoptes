@@ -44,6 +44,32 @@ describe('Dockerfile and Containerfile checks', () => {
     expect(JSON.stringify(found)).not.toContain('abc123');
   });
 
+  it('anchors a piped download to its command, not to its line', async () => {
+    const anchors = async (...lines: string[]) =>
+      (
+        await check({ Dockerfile: ['FROM node:24-slim', ...lines, 'USER node', ''].join('\n') })
+      ).map((hit) => hit.anchor);
+    const one = 'RUN curl -fsSL https://example.com/one.sh | sh';
+    const two = 'RUN curl -fsSL https://example.com/two.sh | sh';
+    const [first, second, ...rest] = await anchors(one, two);
+    expect(rest).toEqual([]);
+    expect(second).not.toBe(first);
+    expect(await anchors('# a note', 'WORKDIR /app', one, two)).toEqual([first, second]);
+    // The same command over two lines, with a comment between them.
+    expect(
+      await anchors('RUN curl -fsSL \\', '  # a note', '  https://example.com/one.sh | sh', two)
+    ).toEqual([first, second]);
+    // Removing the first leaves the second as it was.
+    expect(await anchors(two)).toEqual([second]);
+    // The same command twice is two findings.
+    const repeated = await anchors(one, one);
+    expect(new Set(repeated).size).toBe(2);
+    expect(repeated[0]).toBe(first);
+    // The command can hold a token, so the anchor never shows it.
+    const [hidden] = await anchors('RUN curl -H "X-Key: abc123" https://example.com/i.sh | sh');
+    expect(hidden).not.toContain('abc123');
+  });
+
   it('finds nothing in a pinned, non-root image built without secrets', async () => {
     const found = await check({
       Containerfile: [
@@ -92,6 +118,37 @@ describe('compose checks', () => {
       'compose-host-network deploy/compose.yaml:5',
       'compose-privileged deploy/compose.yaml:4',
     ]);
+  });
+
+  it('anchors a socket mount to its service and its path in the container, not to its line', async () => {
+    const anchors = async (...lines: string[]) =>
+      (await check({ 'compose.yaml': ['services:', ...lines, ''].join('\n') })).map(
+        (hit) => hit.anchor
+      );
+    const proxy = [
+      '  proxy:',
+      '    image: example/proxy:1',
+      '    volumes:',
+      '      - /var/run/docker.sock:/var/run/docker.sock:ro',
+      '      - ${DOCKER_SOCK:-/var/run/docker.sock}:/sock',
+      '      - type: bind',
+      '        source: /var/run/docker.sock',
+      '        target: /tmp/docker.sock',
+    ];
+    const before = await anchors(...proxy);
+    expect(before).toEqual([
+      'compose:compose.yaml:proxy:socket:/var/run/docker.sock#0',
+      'compose:compose.yaml:proxy:socket:/sock#0',
+      'compose:compose.yaml:proxy:socket:/tmp/docker.sock#0',
+    ]);
+    expect(await anchors('  # a note', ...proxy)).toEqual(before);
+    // Removing the first mount leaves the others as they were.
+    expect(await anchors(...proxy.filter((line) => !line.endsWith(':ro')))).toEqual(
+      before.slice(1)
+    );
+    // The same mount twice is two findings.
+    const twice = await anchors(...proxy.slice(0, 4), ...proxy.slice(3, 4));
+    expect(twice).toEqual([before[0], 'compose:compose.yaml:proxy:socket:/var/run/docker.sock#1']);
   });
 
   it('finds nothing in a plain service', async () => {

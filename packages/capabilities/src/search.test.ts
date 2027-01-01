@@ -1,19 +1,31 @@
 import { randomUUID } from 'node:crypto';
 import {
+  ASSET_KINDS,
   DEFAULT_MODEL_PROFILES,
+  EVENT_ACTIONS,
+  FINDING_STATUSES,
   type ModelOutcome,
   type ModelProfileSettings,
   type ModelProvider,
   type ModelRequest,
+  SEARCH_TARGETS,
+  type SearchPlan,
   untrustedModelObject,
 } from '@panoptes/core';
 import { type Sql, withRuntimeTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import { scopesForRole } from './accounts.js';
 import { invoke } from './index.js';
-import { processNextSecuritySearch, searchAsk, searchGet, searchList } from './search.js';
+import {
+  executeSearchPlan,
+  processNextSecuritySearch,
+  searchAsk,
+  searchGet,
+  searchList,
+} from './search.js';
 import {
   NOW,
+  SYSTEM,
   adversarialCursors,
   auditRows,
   ctxFor,
@@ -281,6 +293,230 @@ describe('plain-language security search capabilities', () => {
         fallback_reason: 'profile_held',
       });
       expect(held.results?.assets?.items.map((item) => item.id)).toEqual([seeded.pkgId]);
+    }));
+
+  it('answers ordinary questions with models off instead of requiring one exact phrase', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const admin = { kind: 'account' as const, id: adminId, scopes: scopesForRole('admin') };
+      for (const asset of [
+        { kind: 'repo', key: 'repo:acme/checkout', name: 'acme/checkout' },
+        { kind: 'domain', key: 'domain:example.com', name: 'example.com' },
+        { kind: 'edge_function', key: 'edge_function:billing-export', name: 'billing-export' },
+        { kind: 'account', key: 'account:northwind', name: 'northwind' },
+      ])
+        await invoke(ctxFor(db, admin), 'assets.upsert', asset);
+      await invoke(ctxFor(db, SYSTEM), 'findings.file', {
+        source: 'scanner',
+        rule_id: 'opengrep:sql-injection',
+        asset_key: 'repo:acme/checkout',
+        severity: 'critical',
+        title: 'Unsanitized SQL query in checkout invoice report',
+      });
+      const ask = async (question: string) => {
+        const answer = searchAsk.output.parse(
+          await invoke(ctxFor(db, admin), 'search.ask', { question })
+        );
+        expect(answer, question).toMatchObject({
+          state: 'done',
+          mode: 'fallback',
+          fallback_reason: 'switched_off',
+        });
+        return answer;
+      };
+
+      const found: Record<string, number | undefined> = {};
+      for (const question of [
+        'Do we have any critical findings?',
+        'How many critical findings do we have?',
+        'Which repos have critical findings?',
+        'What critical findings are open right now?',
+        'Can you please list critical findings',
+        'Critical findings in the last 30 days',
+        'sql injection',
+        'critical sql findings in the checkout report',
+        'findings in acme/checkout',
+      ])
+        found[question] = (await ask(question)).results?.findings?.items.length;
+      expect(found).toEqual(Object.fromEntries(Object.keys(found).map((key) => [key, 1])));
+
+      const assets = await ask('Domain and edge function assets');
+      expect(assets.results?.assets?.items.map((item) => item.key).sort()).toEqual([
+        'domain:example.com',
+        'edge_function:billing-export',
+      ]);
+
+      // Every keyword is still required, and the explanation names the ones that were.
+      const unrelated = await ask('sql injection in payroll');
+      expect(unrelated.results?.findings?.items).toEqual([]);
+      expect(unrelated.explanation?.text).toContain('sql, injection, payroll');
+      const refiled = await ask('Do we have any false positives?');
+      expect(refiled.results?.findings?.items).toEqual([]);
+      expect(refiled.plan?.findings).toMatchObject({ status: ['false_positive'], q: null });
+    }));
+
+  it('answers the search screen, which sends every record type, without opposite or unrelated records', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const admin = { kind: 'account' as const, id: adminId, scopes: scopesForRole('admin') };
+      for (const asset of [
+        { kind: 'repo', key: 'repo:acme/checkout', name: 'acme/checkout' },
+        { kind: 'domain', key: 'domain:example.com', name: 'example.com' },
+        { kind: 'edge_function', key: 'edge_function:billing-export', name: 'billing-export' },
+      ])
+        await invoke(ctxFor(db, admin), 'assets.upsert', asset);
+      const file = async (rule: string, title: string) => {
+        await invoke(ctxFor(db, SYSTEM), 'findings.file', {
+          source: 'scanner',
+          rule_id: rule,
+          asset_key: 'repo:acme/checkout',
+          severity: 'critical',
+          title,
+        });
+        const [row] = await db<{ id: string }[]>`select id from findings where rule_id=${rule}`;
+        return row!.id;
+      };
+      const real = await file('opengrep:sql-injection', 'Unsanitized SQL query in invoice report');
+      const refuted = await file('zizmor:unpinned', 'GitHub Action is not pinned to a commit');
+      await db`update findings set status='false_positive' where id=${refuted}`;
+
+      const ask = async (question: string) => {
+        const { results } = searchAsk.output.parse(
+          await invoke(ctxFor(db, admin), 'search.ask', { question, targets: [...SEARCH_TARGETS] })
+        );
+        return {
+          findings: results?.findings?.items.map((item) => item.id).sort() ?? null,
+          assets: results?.assets?.items.map((item) => item.key).sort() ?? null,
+          others: [results?.cases ?? null, results?.events ?? null],
+        };
+      };
+      const only = { assets: null, others: [null, null] };
+      for (const question of [
+        'Which critical findings are not false positives?',
+        'Which findings are not accepted risks or false positives?',
+      ])
+        expect(await ask(question), question).toEqual({ findings: [real], ...only });
+      for (const question of [
+        'Do we have any critical findings?',
+        'Give me all critical findings',
+        'What are the latest critical findings?',
+        'Are there any new critical findings?',
+        'What critical findings did we get this week?',
+        "Show me the critical findings we've got",
+      ])
+        expect(await ask(question), question).toEqual({
+          findings: [real, refuted].sort(),
+          ...only,
+        });
+      expect(await ask('Do we have any low findings?')).toEqual({ findings: [], ...only });
+      expect(await ask('Domain and edge function assets')).toEqual({
+        findings: null,
+        assets: ['domain:example.com', 'edge_function:billing-export'],
+        others: [null, null],
+      });
+    }));
+
+  it('answers a question about unfinished work with the open finding, not the fixed one', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const admin = { kind: 'account' as const, id: adminId, scopes: scopesForRole('admin') };
+      await invoke(ctxFor(db, admin), 'assets.upsert', {
+        kind: 'repo',
+        key: 'repo:acme/checkout',
+        name: 'acme/checkout',
+      });
+      for (const rule of ['still-open', 'already-fixed'])
+        await invoke(ctxFor(db, SYSTEM), 'findings.file', {
+          source: 'scanner',
+          rule_id: rule,
+          asset_key: 'repo:acme/checkout',
+          severity: 'critical',
+          title: 'Unsanitized SQL query in ' + rule,
+        });
+      await db`update findings set status='fixed' where rule_id='already-fixed'`;
+      const ask = async (question: string) =>
+        searchAsk.output
+          .parse(
+            await invoke(ctxFor(db, admin), 'search.ask', {
+              question,
+              targets: [...SEARCH_TARGETS],
+            })
+          )
+          .results?.findings?.items.map((item) => item.rule_id);
+      expect(await ask('What critical findings still need to be fixed?')).toEqual(['still-open']);
+      expect(await ask('Which critical findings are fixed?')).toEqual(['already-fixed']);
+    }));
+
+  it('finishes the longest fallback explanation when models are off and after a provider error', () =>
+    withRuntimeTestDb(async (db) => {
+      const memberId = await insertAccount(db, { role: 'member' });
+      const member = { kind: 'account' as const, id: memberId, scopes: scopesForRole('member') };
+      const values = [...new Set<string>([...EVENT_ACTIONS, ...ASSET_KINDS, ...FINDING_STATUSES])]
+        .sort((a, b) => a.length - b.length)
+        .join(' or ');
+      const question = ('excluding just ' + values).slice(0, 490) + ' xx not yy';
+      expect(question).toHaveLength(500);
+      const ask = async () =>
+        searchAsk.output.parse(await invoke(ctxFor(db, member), 'search.ask', { question }));
+      const read = async (id: string) =>
+        searchGet.output.parse(await invoke(ctxFor(db, member), 'search.get', { id }));
+
+      const off = await ask();
+      expect(off).toMatchObject({ state: 'done', fallback_reason: 'switched_off' });
+      expect(off.explanation?.text).toContain('Not applied: excluding');
+
+      // Queued while models were on: the provider fails, then models go off before the worker runs.
+      const { provider } = scriptedSearchProvider({
+        reply: () => Promise.reject(new Error('connection reset')),
+      });
+      for (const [enabled, reason] of [
+        [true, 'provider_error'],
+        [false, 'switched_off'],
+      ] as const) {
+        await db`update model_settings set enabled=true,key_present=true`;
+        const queued = await ask();
+        expect(queued.state).toBe('queued');
+        await db`update model_settings set enabled=${enabled}`;
+        expect(await processNextSecuritySearch({ db, provider, now: () => NOW })).toMatchObject({
+          ran: true,
+          id: queued.id,
+          mode: 'fallback',
+          fallbackReason: reason,
+        });
+        const done = await read(queued.id);
+        expect(done).toMatchObject({ state: 'done', fallback_reason: reason });
+        expect(done.explanation?.text).toContain('Not applied: excluding');
+      }
+    }));
+
+  it('matches separate keywords across the fields of cases and assets', () =>
+    withRuntimeTestDb(async (db) => {
+      const seeded = await seedDeskRecords(db);
+      const memberId = await insertAccount(db, { role: 'member' });
+      const member = { kind: 'account' as const, id: memberId, scopes: scopesForRole('member') };
+      const ask = async (question: string) =>
+        searchAsk.output.parse(await invoke(ctxFor(db, member), 'search.ask', { question }))
+          .results;
+
+      expect((await ask('cases checkout stuffing'))?.cases?.items.map((item) => item.id)).toEqual([
+        seeded.openCaseId,
+      ]);
+      expect((await ask('cases payroll stuffing'))?.cases?.items).toEqual([]);
+      expect((await ask('assets sdk npm'))?.assets?.items.map((item) => item.id)).toEqual([
+        seeded.pkgId,
+      ]);
+      // A few characters of a case id are not a match; the whole id is.
+      const plan = (q: string): SearchPlan => ({
+        targets: ['cases'],
+        findings: null,
+        cases: { status: null, severity: null, verdict: null, q },
+        assets: null,
+        events: null,
+        limit_per_target: 10,
+      });
+      const run = (q: string) => db.begin((tx) => executeSearchPlan(tx, plan(q), NOW));
+      expect((await run(seeded.openCaseId.slice(0, 8))).cases?.items).toEqual([]);
+      expect((await run(seeded.openCaseId.toUpperCase())).cases?.items).toHaveLength(1);
     }));
 
   it('plans through the search model profile, executes read-only queries and returns provenance', () =>

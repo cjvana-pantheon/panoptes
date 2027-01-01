@@ -12,6 +12,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   closeSync,
+  constants as fsConstants,
   existsSync,
   fchmodSync,
   fstatSync,
@@ -28,8 +29,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { parseEnv } from 'node:util';
 import { isIP } from 'node:net';
 import { isCommand } from './entrypoint.mjs';
 
@@ -911,6 +913,153 @@ export function usageText() {
   ].join('\n');
 }
 
+function validateProjectName(raw) {
+  const project = assertSingleLine(raw, '--project-name');
+  if (!PROJECT_RE.test(project)) {
+    throw new WizardError(
+      'invalid_argument',
+      'Choose a lowercase --project-name using letters, numbers, underscores, or dashes.'
+    );
+  }
+  return project;
+}
+
+function validateDbName(raw) {
+  const dbName = assertSingleLine(raw, '--db-name');
+  if (!DB_NAME_RE.test(dbName) || /^(?:pg_|postgres$|template[01]$)/.test(dbName)) {
+    throw new WizardError(
+      'invalid_argument',
+      'Choose a lowercase --db-name using letters, numbers, and underscores.'
+    );
+  }
+  return dbName;
+}
+
+function assertDistinctPorts({ port, clientPort, dbPort }) {
+  if (port === clientPort || port === dbPort || clientPort === dbPort) {
+    throw new WizardError(
+      'invalid_port',
+      'Browser port, private MCP/CLI port, and PostgreSQL port must be distinct.'
+    );
+  }
+}
+
+// Settings that .env keeps from the first run. Each one has a flag of its own.
+const SAVED_SETTINGS = [
+  { option: 'port', key: 'PANOPTES_PORT', read: (raw) => validatePort(raw, 'PANOPTES_PORT') },
+  {
+    option: 'clientPort',
+    key: 'PANOPTES_CLIENT_PORT',
+    read: (raw) => validatePort(raw, 'PANOPTES_CLIENT_PORT'),
+  },
+  {
+    option: 'dbPort',
+    key: 'PANOPTES_DB_PORT',
+    read: (raw) => validatePort(raw, 'PANOPTES_DB_PORT'),
+  },
+  { option: 'dbName', key: 'PANOPTES_DB_NAME', read: validateDbName },
+  { option: 'projectName', key: 'COMPOSE_PROJECT_NAME', read: validateProjectName },
+  { option: 'publicUrl', key: 'PANOPTES_PUBLIC_URL', read: (raw) => validatePublicUrl(raw) },
+];
+
+// The .env key that only one access mode writes.
+const ACCESS_MODE_KEYS = {
+  'cloudflare-access': 'PANOPTES_ACCESS_AUDIENCE',
+  oidc: 'PANOPTES_OIDC_ISSUER',
+  'gateway-jwt': 'PANOPTES_GATEWAY_JWT_PROVIDER',
+  'vpn-lan': 'PANOPTES_BIND_ADDRESS',
+};
+const TRUSTED_PROXY_KEY = 'PANOPTES_TRUSTED_PROXY_PRESET';
+
+function readSavedAccess(env, installDir) {
+  const mode = Object.keys(ACCESS_MODE_KEYS).find((name) => env[ACCESS_MODE_KEYS[name]]);
+  if (mode) return { mode, key: ACCESS_MODE_KEYS[mode] };
+  const preset = env[TRUSTED_PROXY_KEY];
+  if (preset === 'tailscale') {
+    return { mode: 'tailscale', tailscaleAuth: 'tailscale-identity', key: TRUSTED_PROXY_KEY };
+  }
+  if (preset) return { mode: 'reverse-proxy', proxyAuth: preset, key: TRUSTED_PROXY_KEY };
+  // Built-in sign-in behind Tailscale or a proxy adds no key, only a helper file.
+  if (existsSync(join(installDir, 'tailscale-serve.sh'))) {
+    return { mode: 'tailscale', tailscaleAuth: 'builtin' };
+  }
+  if (existsSync(join(installDir, 'proxy'))) return { mode: 'reverse-proxy', proxyAuth: 'builtin' };
+  return { mode: 'localhost' };
+}
+
+/**
+ * Reads what an earlier run saved in .env. Setup never rewrites that file, so these are the
+ * settings the desk really uses. Returns null when there is no .env to read.
+ */
+function readSavedSettings(installDir) {
+  let text;
+  try {
+    // A symlink is never followed. The protected write refuses it later with a clear message.
+    const fd = openSync(
+      join(installDir, '.env'),
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
+    );
+    try {
+      if (!fstatSync(fd).isFile()) return null;
+      text = readFileSync(fd, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ELOOP') return null;
+    throw error;
+  }
+  const env = parseEnv(text);
+  const settings = {};
+  for (const { option, key, read } of SAVED_SETTINGS) {
+    try {
+      if (env[key]) settings[option] = read(env[key]);
+    } catch {
+      // An unusable value counts as missing, so the normal default applies.
+    }
+  }
+  const list = (raw, separator) =>
+    (raw ?? '')
+      .split(separator)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  return {
+    env,
+    settings,
+    composeFiles: list(env.COMPOSE_FILE, ':'),
+    profiles: list(env.COMPOSE_PROFILES, ','),
+    access: readSavedAccess(env, installDir),
+  };
+}
+
+/** Stops a run whose flags or answers contradict .env, because they would have no effect. */
+function assertMatchesSaved(saved, chosen, envPath) {
+  const stop = (key) => {
+    throw new WizardError(
+      'saved_setting_conflict',
+      `${envPath} already sets a different ${key}, and setup never rewrites that file. Leave the option out to keep the saved value. To change it, edit ${key} there and the matching lines in compose.local.yaml. No settings were changed.`
+    );
+  };
+  for (const { option, key } of SAVED_SETTINGS) {
+    if (saved.settings[option] !== undefined && chosen[option] !== saved.settings[option]) {
+      stop(key);
+    }
+  }
+}
+
+/** Localhost and built-in sign-in behind a proxy look the same in .env, so they never conflict. */
+function assertAccessMatchesSaved(saved, access, envPath) {
+  const trusted = isTrustedProxyAccess(access);
+  const key = trusted ? TRUSTED_PROXY_KEY : ACCESS_MODE_KEYS[access.mode];
+  const preset = access.mode === 'tailscale' ? 'tailscale' : access.proxyAuth;
+  if (!key && !saved.access.key) return;
+  if (key && (trusted ? saved.env[key] === preset : saved.env[key])) return;
+  throw new WizardError(
+    'saved_setting_conflict',
+    `${envPath} is set up for ${saved.access.mode} access, not ${access.mode} (see ${key ?? saved.access.key}), and setup never rewrites that file. Leave out --access-mode to keep it. To change it, edit the access settings there and in compose.local.yaml. No settings were changed.`
+  );
+}
+
 export function parseWizardArgs(argv, env = process.env) {
   const defaultDir = env.PANOPTES_INSTALL_DIR
     ? resolve(env.PANOPTES_INSTALL_DIR)
@@ -1100,28 +1249,14 @@ export function parseWizardArgs(argv, env = process.env) {
         opts.publicUrl = validatePublicUrl(nextValue(), '--public-url');
         opts.explicitFlags.add('publicUrl');
         break;
-      case '--project-name': {
-        const project = assertSingleLine(nextValue(), '--project-name');
-        if (!PROJECT_RE.test(project)) {
-          throw new WizardError(
-            'invalid_argument',
-            'Choose a lowercase --project-name using letters, numbers, underscores, or dashes.'
-          );
-        }
-        opts.projectName = project;
+      case '--project-name':
+        opts.projectName = validateProjectName(nextValue());
+        opts.explicitFlags.add('projectName');
         break;
-      }
-      case '--db-name': {
-        const dbName = assertSingleLine(nextValue(), '--db-name');
-        if (!DB_NAME_RE.test(dbName) || /^(?:pg_|postgres$|template[01]$)/.test(dbName)) {
-          throw new WizardError(
-            'invalid_argument',
-            'Choose a lowercase --db-name using letters, numbers, and underscores.'
-          );
-        }
-        opts.dbName = dbName;
+      case '--db-name':
+        opts.dbName = validateDbName(nextValue());
+        opts.explicitFlags.add('dbName');
         break;
-      }
       case '--channel': {
         const channel = assertSingleLine(nextValue(), '--channel');
         if (!CHANNEL_TAG_RE.test(channel) || channel.includes('..')) {
@@ -1501,16 +1636,7 @@ export function parseWizardArgs(argv, env = process.env) {
 
   if (opts.help || opts.runDailyBackup) return opts;
 
-  if (
-    opts.port === opts.clientPort ||
-    opts.port === opts.dbPort ||
-    opts.clientPort === opts.dbPort
-  ) {
-    throw new WizardError(
-      'invalid_port',
-      'Browser port, private MCP/CLI port, and PostgreSQL port must be distinct.'
-    );
-  }
+  assertDistinctPorts(opts);
   if (opts.dailyCapUsd > opts.monthlyCapUsd) {
     throw new WizardError('invalid_argument', '--daily-cap cannot exceed --monthly-cap.');
   }
@@ -2781,12 +2907,9 @@ function xmlEscape(value) {
     .replaceAll("'", '&apos;');
 }
 
-export function renderLinuxAutoupdateUnits({
-  installDir,
-  channel,
-  port,
-  nodePath = '/usr/bin/node',
-}) {
+// The units name no health address. The updater reads the port from .env on every run, so a unit
+// that repeated it would go stale when the port changes, and the next update would be rolled back.
+export function renderLinuxAutoupdateUnits({ installDir, channel, nodePath = '/usr/bin/node' }) {
   const safeDir = assertSingleLine(installDir, 'installDir');
   const safeChannel = assertSingleLine(channel, 'channel');
   const safeNode = assertSingleLine(nodePath, 'nodePath');
@@ -2804,10 +2927,9 @@ export function renderLinuxAutoupdateUnits({
     `Environment=PANOPTES_AUTOUPDATE_STATE_DIR=${safeDir}/backups/autoupdate`,
     `Environment=PANOPTES_AUTOUPDATE_BACKUP_DIR=${safeDir}/backups/autoupdate`,
     `Environment=PANOPTES_AUTOUPDATE_LOCK_FILE=${safeDir}/backups/autoupdate/panoptes-autoupdate.lock`,
-    `Environment=PANOPTES_AUTOUPDATE_HEALTH_URL=http://127.0.0.1:${port}/healthz`,
     `EnvironmentFile=-${safeDir}/.env`,
     `EnvironmentFile=-${safeDir}/autoupdate.env`,
-    `ExecStart=${safeNode} ${safeDir}/scripts/autoupdate.mjs --compose-dir ${safeDir} --channel \${PANOPTES_AUTOUPDATE_CHANNEL} --health-url http://127.0.0.1:${port}/healthz --json`,
+    `ExecStart=${safeNode} ${safeDir}/scripts/autoupdate.mjs --compose-dir ${safeDir} --channel \${PANOPTES_AUTOUPDATE_CHANNEL} --json`,
     'TimeoutStartSec=600',
     'UMask=0077',
     'NoNewPrivileges=yes',
@@ -2888,13 +3010,11 @@ export function renderLinuxBackupUnits({
 export function renderMacLaunchAgentAutoupdate({
   installDir,
   channel,
-  port,
   nodePath = '/opt/homebrew/bin/node',
 }) {
   const safeDir = assertSingleLine(installDir, 'installDir');
   const safeChannel = assertSingleLine(channel, 'channel');
   const safeNode = assertSingleLine(nodePath, 'nodePath');
-  const healthUrl = `http://127.0.0.1:${port}/healthz`;
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -2910,8 +3030,6 @@ export function renderMacLaunchAgentAutoupdate({
     `    <string>${xmlEscape(join(safeDir, 'scripts', 'autoupdate.mjs'))}</string>`,
     '    <string>--compose-dir</string>',
     `    <string>${xmlEscape(safeDir)}</string>`,
-    '    <string>--health-url</string>',
-    `    <string>${xmlEscape(healthUrl)}</string>`,
     '    <string>--json</string>',
     '  </array>',
     '  <key>EnvironmentVariables</key>',
@@ -4682,8 +4800,16 @@ function describeAiSetup(result) {
   return `litellm (${address}; ${key}; ${caps}; ZDR not attested, calls stay blocked until an administrator attests it in Settings -> Models & budget)`;
 }
 
+/** Turns a path inside the wizard's own container into the path the operator sees on the host. */
+function pathOnHost(path, { installDir, hostDir }) {
+  const inside = relative(installDir, path);
+  if (!hostDir || inside.startsWith('..') || isAbsolute(inside)) return path;
+  return join(hostDir, inside);
+}
+
 export function renderSummaryCard(result, fmt) {
   const displayDir = result.hostDir || result.installDir;
+  const onHost = (path) => pathOnHost(path, result);
   if (result.mode === 'kubernetes' && result.kubernetes) {
     const k8s = result.kubernetes;
     const lines = [
@@ -4738,8 +4864,8 @@ export function renderSummaryCard(result, fmt) {
     `  Image channel:    ${result.channel}`,
     `  Console URL:      ${result.publicUrl}`,
     `  MCP endpoint:     ${result.mcpUrl}`,
-    `  Access mode:      ${result.accessMode}`,
-    `  Scanner suite:    ${result.scannerEnabled ? `${fmt.pill('pass', 'enabled')} (10 engines; passive Nuclei: ${result.nucleiPassive ? 'on' : 'off'})` : `${fmt.pill('not_run', 'off')} (Standard Desk)`}`,
+    `  Access mode:      ${result.accessMode}${result.accessKept ? ' (kept from .env)' : ''}`,
+    `  Scanner suite:    ${result.scannerEnabled ? `${fmt.pill('pass', 'enabled')} (${result.files['scanner.env'] === 'preserved' ? 'settings kept from scanner.env' : `10 engines; passive Nuclei: ${result.nucleiPassive ? 'on' : 'off'}`})` : `${fmt.pill('not_run', 'off')} (Standard Desk)`}`,
     `  AI model setup:   ${describeAiSetup(result)}`,
     `  Vault master key: ${fmt.pill('pass', '0400')} ${join(displayDir, 'secrets', 'model-key-encryption.private')} (never in .env)`,
   ];
@@ -4751,14 +4877,14 @@ export function renderSummaryCard(result, fmt) {
   }
 
   lines.push(
-    `  Compose check:    ${fmt.pill(result.doctor.composeConfig, result.doctor.composeConfig)}`,
+    `  Compose check:    ${fmt.pill(result.doctor.composeConfig, result.doctor.composeConfig)}${result.doctor.composeConfigDetail ? ` (${result.doctor.composeConfigDetail})` : ''}`,
     `  Health (/healthz):${' '}${fmt.pill(result.doctor.health, result.doctor.health)}${result.doctor.healthDetail ? ` (${result.doctor.healthDetail})` : ''}`,
-    `  Auto-updates:     ${result.autoupdate === 'manual' ? `${fmt.pill('not_run', 'manual')}` : `${fmt.pill(result.doctor.autoupdate, result.autoupdate)} (${result.autoupdateUnits.join(', ') || 'configured'})`}`,
-    `  Daily backups:    ${result.dailyBackup ? `${fmt.pill(result.doctor.dailyBackup, 'daily 14d')} (${result.backupUnits.join(', ') || 'configured'})` : fmt.pill('not_run', 'off')}`
+    `  Auto-updates:     ${result.autoupdate === 'manual' ? `${fmt.pill('not_run', 'manual')}` : `${fmt.pill(result.doctor.autoupdate, result.autoupdate)} (${result.autoupdateUnits.map(onHost).join(', ') || 'configured'})`}`,
+    `  Daily backups:    ${result.dailyBackup ? `${fmt.pill(result.doctor.dailyBackup, 'daily 14d')} (${result.backupUnits.map(onHost).join(', ') || 'configured'})` : fmt.pill('not_run', 'off')}`
   );
 
   if (result.mcpQuickstartPath) {
-    lines.push(`  MCP quickstart:   ${result.mcpQuickstartPath} (redacted placeholder)`);
+    lines.push(`  MCP quickstart:   ${onHost(result.mcpQuickstartPath)} (redacted placeholder)`);
   }
 
   lines.push('', fmt.bold('  Next steps:'));
@@ -4785,7 +4911,9 @@ export function renderSummaryCard(result, fmt) {
           ? 'podman-compose'
           : `${result.composeBinary || 'docker'} compose`;
       lines.push(
-        `  1. Launch Panoptes when ready (dry-run skipped pull and start):`,
+        displayDir === result.installDir
+          ? `  1. Launch Panoptes when ready (${result.dryRun ? 'dry-run' : '--no-launch'} skipped pull and start):`
+          : '  1. install.sh starts Panoptes next. To start it yourself later:',
         `     cd ${displayDir} && ${composePrefix}${profileFlag} up -d --wait`
       );
     }
@@ -4846,16 +4974,16 @@ export function renderSummaryCard(result, fmt) {
     lines.push('', fmt.bold('  Reverse proxy configuration snippet:'), result.reverseProxySnippet);
   }
   if (result.proxyConfigPath) {
-    lines.push(`  Proxy config file: ${result.proxyConfigPath} (mode 0600)`);
+    lines.push(`  Proxy config file: ${onHost(result.proxyConfigPath)} (mode 0600)`);
   }
   if (result.tailscaleScriptPath) {
     lines.push(
-      `  Tailscale helper:  ${result.tailscaleScriptPath} (run: sh ${result.tailscaleScriptPath} up)`
+      `  Tailscale helper:  ${onHost(result.tailscaleScriptPath)} (run: sh ${onHost(result.tailscaleScriptPath)} up)`
     );
   }
   if (result.trustedProxySecretPath) {
     lines.push(
-      `  Proxy secret file: ${fmt.pill('pass', '0400')} ${result.trustedProxySecretPath} (never in .env)`
+      `  Proxy secret file: ${fmt.pill('pass', '0400')} ${onHost(result.trustedProxySecretPath)} (never in .env)`
     );
   }
   if (result.accessMode === 'vpn-lan') {
@@ -4870,6 +4998,7 @@ export function renderSummaryCard(result, fmt) {
 
   if (result.serviceCommands.length > 0) {
     lines.push('', fmt.bold('  Timer / LaunchAgent management:'));
+    if (result.timerNote) lines.push(`    ${result.timerNote}`);
     for (const cmd of result.serviceCommands) {
       lines.push(`    ${cmd}`);
     }
@@ -4973,6 +5102,9 @@ export async function runWizard(rawOptions, deps = {}) {
     let port = options.port;
     let clientPort = options.clientPort;
     let dbPort = options.dbPort;
+    let dbName = options.dbName;
+    let projectName = options.projectName;
+    let saved = null;
     let publicUrl =
       options.publicUrl ||
       (mode === 'kubernetes' ? 'https://panoptes.example.com' : `http://127.0.0.1:${port}`);
@@ -4990,6 +5122,28 @@ export async function runWizard(rawOptions, deps = {}) {
     let k8sEgressCidrs = [...options.k8sEgressCidrs];
     let k8sIpv6Egress = options.k8sIpv6Egress;
     let k8sStorageSize = options.k8sStorageSize;
+
+    // Call once the directory and runtime are final. Flags win over .env here, and
+    // assertMatchesSaved then stops the run if they contradict it.
+    const loadSavedSettings = () => {
+      saved = mode === 'kubernetes' ? null : readSavedSettings(installDir);
+      if (!saved) return;
+      const keep = (option) =>
+        options.explicitFlags.has(option)
+          ? options[option]
+          : (saved.settings[option] ?? options[option]);
+      port = keep('port');
+      clientPort = keep('clientPort');
+      dbPort = keep('dbPort');
+      dbName = keep('dbName');
+      projectName = keep('projectName');
+      publicUrl = keep('publicUrl') || `http://127.0.0.1:${port}`;
+      if (!options.json) {
+        output.write(
+          '  Found an existing .env. Setup keeps its settings and does not rewrite it.\n'
+        );
+      }
+    };
 
     if (interactive) {
       output.write(fmt.bold('Step 1 of 6: Runtime and Location') + '\n');
@@ -5018,6 +5172,7 @@ export async function runWizard(rawOptions, deps = {}) {
 
       const dirInput = await prompter.ask('  Install / output directory', installDir);
       installDir = resolve(assertSingleLine(dirInput, 'Install directory'));
+      loadSavedSettings();
 
       if (mode === 'kubernetes') {
         k8sNamespace = validateK8sName(
@@ -5129,20 +5284,26 @@ export async function runWizard(rawOptions, deps = {}) {
           await prompter.ask('  PostgreSQL loopback port (127.0.0.1)', String(dbPort)),
           'PANOPTES_DB_PORT'
         );
-        if (port === clientPort || port === dbPort || clientPort === dbPort) {
-          throw new WizardError(
-            'invalid_port',
-            'Browser port, private MCP/CLI port, and PostgreSQL port must be distinct.'
-          );
-        }
-        publicUrl = `http://127.0.0.1:${port}`;
+        if (!saved) publicUrl = `http://127.0.0.1:${port}`;
       }
+    } else {
+      loadSavedSettings();
     }
+    const envPath = join(options.hostDir || installDir, '.env');
+    if (saved) {
+      assertMatchesSaved(
+        saved,
+        { port, clientPort, dbPort, dbName, projectName, publicUrl },
+        envPath
+      );
+    }
+    if (mode !== 'kubernetes') assertDistinctPorts({ port, clientPort, dbPort });
 
     const runtime = runtimeSpecForMode(mode, detected, { exec, platform });
 
     // --- Step 2: Scanner Suite + Access / SSO / Reverse Proxy ---
-    let scannerEnabled = options.enableScanner;
+    const savedScanner = Boolean(saved?.profiles.includes('scanner'));
+    let scannerEnabled = options.enableScanner || savedScanner;
     let nucleiPassive = options.enableNucleiPassive;
     let nucleiHosts = [...options.nucleiHosts];
 
@@ -5184,9 +5345,38 @@ export async function runWizard(rawOptions, deps = {}) {
     let gatewayJwtEmails = options.gatewayJwtEmails;
     let gatewayJwtDomains = options.gatewayJwtDomains;
 
+    if (saved && options.explicitFlags.has('accessMode')) {
+      assertAccessMatchesSaved(saved, { mode: accessMode, tailscaleAuth, proxyAuth }, envPath);
+    }
+    // Access settings live in .env, so asking for them again could not change anything.
+    const accessKept = Boolean(saved) && (interactive || !options.explicitFlags.has('accessMode'));
+    if (
+      accessKept &&
+      mode !== 'bare-metal' &&
+      [TRUSTED_PROXY_KEY, ACCESS_MODE_KEYS.oidc, ACCESS_MODE_KEYS['gateway-jwt']].includes(
+        saved.access.key
+      ) &&
+      !existsSync(join(installDir, 'compose.local.yaml'))
+    ) {
+      // A new overlay needs every access setting, and it would override the ones in .env.
+      throw new WizardError(
+        'saved_overlay_missing',
+        `compose.local.yaml is missing next to ${envPath}, which is set up for ${saved.access.mode} access. Restore it from a backup, or run setup with --non-interactive and the --access-mode options you used first. No settings were changed.`
+      );
+    }
+    if (accessKept) {
+      accessMode = saved.access.mode;
+      tailscaleAuth = saved.access.tailscaleAuth ?? tailscaleAuth;
+      proxyAuth = saved.access.proxyAuth ?? proxyAuth;
+      bindAddress = saved.env.PANOPTES_BIND_ADDRESS || bindAddress;
+      oidcIssuer = saved.env.PANOPTES_OIDC_ISSUER || oidcIssuer;
+      oidcClientId = saved.env.PANOPTES_OIDC_CLIENT_ID || oidcClientId;
+      oidcLabel = saved.env.PANOPTES_OIDC_LABEL || oidcLabel;
+    }
+
     if (interactive) {
       output.write('\n' + fmt.bold('Step 2 of 6: Scanner Suite and Access Mode') + '\n');
-      output.write('  [1] Standard Desk (API + Worker + PostgreSQL 17, zero outbound scanners)\n');
+      output.write('  [1] Standard Desk (API + Worker + PostgreSQL 19, zero outbound scanners)\n');
       output.write(
         '  [2] Full 10-Engine Security Suite (OpenGrep, Gitleaks, Kingfisher, Trivy, Syft, OSV-Scanner, Zizmor, Actionlint, PQC, Cloud/K8s/Host CIS)\n'
       );
@@ -5194,7 +5384,10 @@ export async function runWizard(rawOptions, deps = {}) {
         '  Select scanner suite [1-2]',
         scannerEnabled ? '2' : '1'
       );
-      scannerEnabled = scannerChoice === '2';
+      scannerEnabled = scannerChoice === '2' || savedScanner;
+      if (savedScanner && scannerChoice !== '2') {
+        output.write('  The scanner stays on, because .env sets COMPOSE_PROFILES=scanner.\n');
+      }
 
       if (scannerEnabled) {
         nucleiPassive = await prompter.confirm(
@@ -5214,29 +5407,35 @@ export async function runWizard(rawOptions, deps = {}) {
         nucleiHosts = [];
       }
 
-      output.write('\n  How will you access Panoptes?\n');
-      output.write(
-        `  [1] Localhost only (http://127.0.0.1:${port}, built-in sign-in; safest single-machine default)\n`
-      );
-      output.write(
-        '  [2] Tailscale Serve / Funnel (private Tailnet HTTPS + optional Tailscale Identity auth)\n'
-      );
-      output.write(
-        '  [3] Cloudflare Tunnel + Cloudflare Access (Zero Trust JWT + compose.access.yaml)\n'
-      );
-      output.write(
-        '  [4] Reverse Proxy (Caddy, Nginx, Traefik, Pangolin, HAProxy + built-in or Authelia/Authentik/oauth2-proxy/Custom)\n'
-      );
-      output.write(
-        '  [5] Standard OIDC SSO (Okta, Entra ID, Auth0, Keycloak, Authentik OIDC, Google, GitHub)\n'
-      );
-      output.write(
-        '  [6] Zero-Trust / Cloud Gateway JWT (Pomerium, Google Cloud IAP, AWS ALB OIDC, Custom JWT)\n'
-      );
-      output.write(
-        '  [7] Private Network / WireGuard / Corporate VPN / LAN (explicit bind + optional internal TLS)\n'
-      );
-      const accessChoice = (await prompter.ask('  Access mode [1-7]', '1')).trim().toLowerCase();
+      if (accessKept) {
+        output.write(`\n  Access mode: ${accessMode}, kept from .env.\n`);
+      } else {
+        output.write('\n  How will you access Panoptes?\n');
+        output.write(
+          `  [1] Localhost only (http://127.0.0.1:${port}, built-in sign-in; safest single-machine default)\n`
+        );
+        output.write(
+          '  [2] Tailscale Serve / Funnel (private Tailnet HTTPS + optional Tailscale Identity auth)\n'
+        );
+        output.write(
+          '  [3] Cloudflare Tunnel + Cloudflare Access (Zero Trust JWT + compose.access.yaml)\n'
+        );
+        output.write(
+          '  [4] Reverse Proxy (Caddy, Nginx, Traefik, Pangolin, HAProxy + built-in or Authelia/Authentik/oauth2-proxy/Custom)\n'
+        );
+        output.write(
+          '  [5] Standard OIDC SSO (Okta, Entra ID, Auth0, Keycloak, Authentik OIDC, Google, GitHub)\n'
+        );
+        output.write(
+          '  [6] Zero-Trust / Cloud Gateway JWT (Pomerium, Google Cloud IAP, AWS ALB OIDC, Custom JWT)\n'
+        );
+        output.write(
+          '  [7] Private Network / WireGuard / Corporate VPN / LAN (explicit bind + optional internal TLS)\n'
+        );
+      }
+      const accessChoice = accessKept
+        ? 'kept'
+        : (await prompter.ask('  Access mode [1-7]', '1')).trim().toLowerCase();
 
       if (accessChoice === '2' || accessChoice === 'tailscale') {
         accessMode = 'tailscale';
@@ -5658,11 +5857,11 @@ export async function runWizard(rawOptions, deps = {}) {
           throw new WizardError('invalid_argument', 'Choose none, caddy, or nginx.');
         }
         vpnTlsTemplate = tplChoice;
-      } else {
+      } else if (!accessKept) {
         accessMode = 'localhost';
         publicUrl = `http://127.0.0.1:${port}`;
       }
-    } else {
+    } else if (!accessKept) {
       // Non-interactive access validation
       if (accessMode === 'cloudflare-access') {
         publicUrl = validateHttpsOrigin(publicUrl, 'PANOPTES_ACCESS_ORIGIN');
@@ -5816,7 +6015,7 @@ export async function runWizard(rawOptions, deps = {}) {
         }
       } else if (accessMode === 'vpn-lan') {
         bindAddress = validateBindAddress(bindAddress, '--bind');
-        if (!options.explicitFlags.has('publicUrl')) {
+        if (!options.explicitFlags.has('publicUrl') && !saved?.settings.publicUrl) {
           const bindHost = isIP(bindAddress) === 6 ? `[${bindAddress}]` : bindAddress;
           publicUrl = `http://${bindHost}:${port}`;
         } else {
@@ -6299,8 +6498,8 @@ export async function runWizard(rawOptions, deps = {}) {
       demo,
       installDir,
       hostDir: options.hostDir || installDir,
-      projectName: options.projectName,
-      dbName: options.dbName,
+      projectName,
+      dbName,
       port,
       clientPort,
       dbPort,
@@ -6407,7 +6606,7 @@ export async function runWizard(rawOptions, deps = {}) {
 
     // 8b. Write Tailscale Serve helper script (0700) when tailscale mode is selected
     let tailscaleScriptPath = '';
-    if (accessMode === 'tailscale') {
+    if (accessMode === 'tailscale' && !accessKept) {
       tailscaleScriptPath = join(installDir, 'tailscale-serve.sh');
       writeFileAtomic(
         tailscaleScriptPath,
@@ -6420,7 +6619,7 @@ export async function runWizard(rawOptions, deps = {}) {
     // 8c. Write hardened reverse proxy / internal TLS config file under proxy/ (0600)
     let reverseProxySnippet = '';
     let proxyConfigPath = '';
-    if (accessMode === 'reverse-proxy') {
+    if (accessMode === 'reverse-proxy' && !accessKept) {
       reverseProxySnippet = renderReverseProxySnippet({
         proxyType,
         publicUrl,
@@ -6472,8 +6671,13 @@ export async function runWizard(rawOptions, deps = {}) {
     const autoupdateUnits = [];
     const backupUnits = [];
     const serviceCommands = [];
-    let autoupdateDoctor = autoupdate === 'manual' ? 'not_run' : 'pass';
-    let dailyBackupDoctor = dailyBackup ? 'pass' : 'not_run';
+    // install.sh runs this wizard in a container only when the host has no Node.js 24. The timers
+    // run on the host, so there they cannot work yet.
+    const inContainer = plan.hostDir !== installDir;
+    const timerDoctor = inContainer ? 'warn' : 'pass';
+    let autoupdateDoctor = autoupdate === 'manual' ? 'not_run' : timerDoctor;
+    let dailyBackupDoctor = dailyBackup ? timerDoctor : 'not_run';
+    const onHost = (path) => pathOnHost(path, { installDir, hostDir: plan.hostDir });
 
     const canEnableServices = !options.dryRun && !options.noServiceEnable && !options.noLaunch;
 
@@ -6507,7 +6711,6 @@ export async function runWizard(rawOptions, deps = {}) {
         const units = renderLinuxAutoupdateUnits({
           installDir: plan.hostDir,
           channel: autoupdate,
-          port,
           nodePath,
         });
         const svcFile = join(targetDir, 'panoptes-autoupdate.service');
@@ -6529,7 +6732,7 @@ export async function runWizard(rawOptions, deps = {}) {
           }
         } else {
           serviceCommands.push(
-            `cp ${svcFile} ${tmrFile} ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now panoptes-autoupdate.timer`
+            `cp ${onHost(svcFile)} ${onHost(tmrFile)} ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now panoptes-autoupdate.timer`
           );
         }
       } else if (platform === 'darwin') {
@@ -6543,13 +6746,12 @@ export async function runWizard(rawOptions, deps = {}) {
           renderMacLaunchAgentAutoupdate({
             installDir: plan.hostDir,
             channel: autoupdate,
-            port,
             nodePath,
           }),
           0o644
         );
         autoupdateUnits.push(plistFile);
-        serviceCommands.push(`launchctl load -w ${plistFile}`);
+        serviceCommands.push(`launchctl load -w ${onHost(plistFile)}`);
       }
     }
 
@@ -6583,7 +6785,7 @@ export async function runWizard(rawOptions, deps = {}) {
           }
         } else {
           serviceCommands.push(
-            `cp ${svcFile} ${tmrFile} ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now panoptes-backup.timer`
+            `cp ${onHost(svcFile)} ${onHost(tmrFile)} ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now panoptes-backup.timer`
           );
         }
       } else if (platform === 'darwin') {
@@ -6602,7 +6804,7 @@ export async function runWizard(rawOptions, deps = {}) {
           0o644
         );
         backupUnits.push(plistFile);
-        serviceCommands.push(`launchctl load -w ${plistFile}`);
+        serviceCommands.push(`launchctl load -w ${onHost(plistFile)}`);
       }
     }
 
@@ -6616,31 +6818,46 @@ export async function runWizard(rawOptions, deps = {}) {
     };
     let adminBootstrap = null;
 
-    const composeBaseFiles = ['docker-compose.yml'];
-    if (accessMode === 'cloudflare-access') composeBaseFiles.push('compose.access.yaml');
-    composeBaseFiles.push('compose.local.yaml');
+    const savedFiles = saved?.composeFiles ?? [];
+    const composeBaseFiles = savedFiles.length > 0 ? [...savedFiles] : ['docker-compose.yml'];
+    if (accessMode === 'cloudflare-access' && !composeBaseFiles.includes('compose.access.yaml')) {
+      composeBaseFiles.push('compose.access.yaml');
+    }
+    if (!composeBaseFiles.includes('compose.local.yaml')) {
+      composeBaseFiles.push('compose.local.yaml');
+    }
+    const composeProfiles = new Set(saved?.profiles);
+    if (scannerEnabled) composeProfiles.add('scanner');
 
+    // A file that .env lists but the directory lacks must fail the Compose check, not skip it.
     const allComposeFilesPresent =
-      mode !== 'bare-metal' && composeBaseFiles.every((file) => existsSync(join(installDir, file)));
+      mode !== 'bare-metal' &&
+      composeBaseFiles.every(
+        (file) => savedFiles.includes(file) || existsSync(resolve(installDir, file))
+      );
 
     if (mode !== 'bare-metal' && allComposeFilesPresent && runtime.composeBinary) {
       const composeArgs = [
         ...runtime.composeArgs,
         ...composeBaseFiles.flatMap((file) => ['-f', file]),
-        ...(scannerEnabled ? ['--profile', 'scanner'] : []),
+        ...[...composeProfiles].flatMap((profile) => ['--profile', profile]),
       ];
       const checkRes = exec(runtime.composeBinary, [...composeArgs, 'config', '-q'], {
         cwd: installDir,
         timeoutMs: 20_000,
       });
-      if (checkRes.status !== 0) {
+      if (options.noLaunch && checkRes.error?.code === 'ENOENT') {
+        // The desk image has no container runtime. install.sh validates on the host instead.
+        doctor.composeConfigDetail = `${runtime.composeBinary} is not available here`;
+      } else if (checkRes.status !== 0) {
         doctor.composeConfig = 'fail';
         throw new WizardError(
           'compose_invalid',
           `Compose configuration validation failed: ${(checkRes.stderr || checkRes.stdout).trim()}`
         );
+      } else {
+        doctor.composeConfig = 'pass';
       }
-      doctor.composeConfig = 'pass';
 
       if (!options.dryRun && !options.noLaunch) {
         if (!options.json) {
@@ -6655,6 +6872,37 @@ export async function runWizard(rawOptions, deps = {}) {
           throw new WizardError(
             'pull_failed',
             `Image pull failed: ${(pullRes.stderr || pullRes.stdout).trim()}`
+          );
+        }
+
+        // An earlier installation's data needs moving before PostgreSQL 19 can start on it.
+        // Loaded here because the Helm generator runs without the rest of the Compose bundle.
+        const { UPGRADE_CHECK, UPGRADE_NEEDED } = await import('./db-upgrade.mjs');
+        const dataRes = exec(
+          runtime.composeBinary,
+          [
+            ...composeArgs,
+            'run',
+            '--rm',
+            '--no-deps',
+            '-T',
+            '--entrypoint',
+            'sh',
+            'db',
+            '-c',
+            UPGRADE_CHECK,
+          ],
+          { cwd: installDir, timeoutMs: 60_000 }
+        );
+        if ((dataRes.stdout ?? '').includes(UPGRADE_NEEDED)) {
+          throw new WizardError(
+            'database_upgrade_required',
+            'This installation still holds PostgreSQL 17 data. Nothing was restarted. In ' +
+              plan.hostDir +
+              ', run node scripts/db-upgrade.mjs, then docker compose up -d --wait.' +
+              (existsSync(join(installDir, 'docker-compose.postgres17.yml'))
+                ? ' To stay on PostgreSQL 17 instead, first copy docker-compose.postgres17.yml over docker-compose.yml.'
+                : '')
           );
         }
 
@@ -6811,11 +7059,12 @@ export async function runWizard(rawOptions, deps = {}) {
       port,
       clientPort,
       dbPort,
-      dbName: options.dbName,
+      dbName,
       publicUrl,
       mcpUrl,
       channel,
       accessMode,
+      accessKept,
       oidcPreset: oidcMetaResult ? oidcMetaResult.preset : undefined,
       oidcCallbackUrl: oidcMetaResult ? oidcMetaResult.callbackUrl : undefined,
       oidcNotes: oidcMetaResult ? oidcMetaResult.notes : undefined,
@@ -6836,6 +7085,11 @@ export async function runWizard(rawOptions, deps = {}) {
       autoupdateUnits,
       backupUnits,
       serviceCommands,
+      ...(inContainer && serviceCommands.length > 0
+        ? {
+            timerNote: `These timers need Node.js 24 on this host. Install it, then run install.sh again with the same update and backup choices to enable them. The files below expect node at ${nodePath}.`,
+          }
+        : {}),
       mcpQuickstartPath,
       reverseProxySnippet,
       proxyConfigPath,

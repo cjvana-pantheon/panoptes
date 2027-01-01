@@ -1,7 +1,7 @@
 // Authorized internal red-team workflows.
 //
 // The API owns durable workflow state, scope/principal admission and human review. The scanner
-// owns network requests and model calls. A model answer never starts as a confirmed finding.
+// owns network requests; the worker owns model calls. A model answer starts as a draft.
 
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -15,6 +15,8 @@ import {
   REDTEAM_EXECUTION_MODES,
   REDTEAM_HTTP_METHODS,
   REDTEAM_MODES,
+  REDTEAM_OFFENSIVE_ACTIONS,
+  REDTEAM_OFFENSIVE_BUILD_COMMANDS,
   REDTEAM_REVIEW_STATUSES,
   REDTEAM_STAGES,
   deriveRedteamPlan,
@@ -39,6 +41,7 @@ import {
 } from '@panoptes/core';
 import {
   readModelKeyEncryptionKey,
+  redteamRequestContainsCredentials,
   sanitizeRedteamAgentOutput,
   sealOpaqueSecret,
 } from '@panoptes/models';
@@ -57,6 +60,7 @@ import {
   type HandlerCtx,
 } from './define.js';
 import { fileFinding } from './findings.js';
+import { isWatchableUrl } from './repos.js';
 import { enqueueScanJob } from './scan-queue.js';
 
 const uuid = z.guid();
@@ -71,6 +75,7 @@ const evidenceRow = redteamRecords.redteam_evidence.row;
 const agentRunRow = redteamRecords.redteam_agent_runs.row;
 const findingRow = redteamRecords.redteam_findings.row;
 const artifactRow = redteamRecords.redteam_artifacts.row;
+const PRINCIPAL_AUTHORIZATION_MASK = 'Configured';
 
 const paramOutputSchema = z.strictObject({
   name: outside,
@@ -176,7 +181,14 @@ export const redteamArtifactSchema = artifactRow.extend({
   cleanup: outside,
 });
 export const redteamAgentRunSchema = agentRunRow
-  .omit({ provider: true, model_used: true, output: true, review_note: true, error: true })
+  .omit({
+    provider: true,
+    model_used: true,
+    output: true,
+    review_note: true,
+    error: true,
+    pending_settlement: true,
+  })
   .extend({
     provider: nullableOutside,
     model_used: nullableOutside,
@@ -218,7 +230,7 @@ export function redteamPrincipalFromRow(input: unknown): z.output<typeof redteam
     tenant: untrusted(row.tenant),
     description: row.description === null ? null : untrusted(row.description),
     authorization_masked:
-      row.authorization_masked === null ? null : untrusted(row.authorization_masked),
+      row.authorization_masked === null ? null : untrusted(PRINCIPAL_AUTHORIZATION_MASK),
     authorization_fingerprint: row.authorization_fingerprint,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -385,6 +397,9 @@ export function redteamAgentRunFromRow(input: unknown): z.output<typeof redteamA
 }
 
 const workflowCursorSchema = cursorSchema(z.tuple([cursorTimePart, cursorUuidPart]));
+const checkCursorSchema = cursorSchema(
+  z.tuple([z.string().regex(/^(?:100|[1-9]?\d)$/), cursorUuidPart])
+);
 const nonEmpty = (max: number) =>
   storedTextSchema(1, max).refine((value) => value.trim().length > 0);
 const optionalBaseUrl = storedTextSchema(1, 2000)
@@ -414,7 +429,37 @@ const principalInputSchema = z.strictObject({
   description: storedTextSchema(0, 2000).optional(),
   authorization: storedTextSchema(1, 4096).optional(),
 });
+const principalListSchema = z
+  .array(principalInputSchema)
+  .max(20)
+  .refine(
+    (principals) =>
+      new Set(principals.map((principal) => principal.name.trim())).size === principals.length,
+    'Principal names must be distinct after trimming.'
+  )
+  .default([]);
 const scopeListSchema = z.array(redteamScopeInputSchema).max(100).default([]);
+// Parse only non-content metadata even for refused/malformed calls. Raw body templates and
+// paths can contain credentials under arbitrary keys and never belong in append-only audits.
+const offensiveAuditInputSchema = z
+  .object({
+    workflow_id: uuid.nullable().catch(null),
+    surface_id: uuid.nullable().catch(null),
+    action: z.enum(REDTEAM_OFFENSIVE_ACTIONS).nullable().catch(null),
+    principal_ids: z.array(uuid).max(20).catch([]),
+    attempts: z.int().min(1).max(100).nullable().catch(null),
+    command: z.enum(REDTEAM_OFFENSIVE_BUILD_COMMANDS).nullable().catch(null),
+    acknowledged: z.boolean().catch(false),
+  })
+  .catch({
+    workflow_id: null,
+    surface_id: null,
+    action: null,
+    principal_ids: [],
+    attempts: null,
+    command: null,
+    acknowledged: false,
+  });
 
 function validateScopes(scopes: readonly z.output<typeof redteamScopeInputSchema>[]): void {
   for (const scope of scopes) {
@@ -515,7 +560,10 @@ async function sealPrincipal(ctx: HandlerCtx, workflowId: string, name: string, 
     );
   }
   try {
-    return sealOpaqueSecret(`redteam-principal:${workflowId}:${name}`, plaintext, key);
+    return {
+      ...sealOpaqueSecret(`redteam-principal:${workflowId}:${name}`, plaintext, key),
+      secretMasked: PRINCIPAL_AUTHORIZATION_MASK,
+    };
   } catch {
     throw new PanoptesError(
       'invalid_input',
@@ -552,7 +600,7 @@ export const redteamWorkflowCreate = defineCapability({
     auto_advance: z.boolean().default(true),
     budget_micros: z.int().min(0).max(100_000_000).default(1_000_000),
     scopes: scopeListSchema,
-    principals: z.array(principalInputSchema).max(20).default([]),
+    principals: principalListSchema,
   }),
   output: redteamWorkflowSchema,
   async handler(ctx, input) {
@@ -717,7 +765,7 @@ export const redteamPrincipalUpsert = defineCapability({
          ${sealed?.iv ?? current?.authorization_iv ?? null},
          ${sealed?.ciphertext ?? current?.authorization_ciphertext ?? null},
          ${sealed?.authTag ?? current?.authorization_auth_tag ?? null},
-         ${sealed?.secretMasked ?? current?.authorization_masked ?? null},
+         ${sealed?.secretMasked ?? (current?.authorization_ciphertext == null ? null : PRINCIPAL_AUTHORIZATION_MASK)},
          ${sealed?.secretFingerprint ?? current?.authorization_fingerprint ?? null}, ${now}, ${now})
       on conflict (workflow_id, name) do update set
         role = excluded.role, tenant = excluded.tenant, description = excluded.description,
@@ -837,6 +885,7 @@ export const redteamOffensiveQueue = defineCapability({
   scope: 'admin',
   write: true,
   accountOnly: true,
+  auditInput: (raw) => offensiveAuditInputSchema.parse(raw),
   input: redteamOffensiveInputSchema,
   output: z.object({
     workflow: redteamWorkflowSchema,
@@ -848,6 +897,19 @@ export const redteamOffensiveQueue = defineCapability({
     }),
   }),
   async handler(ctx, input) {
+    const requestText = [
+      ...(input.body_template === undefined ? [] : [input.body_template]),
+      ...(input.steps ?? []).flatMap((step) => [
+        step.path,
+        ...(step.body_template === undefined ? [] : [step.body_template]),
+      ]),
+    ];
+    if (requestText.some(redteamRequestContainsCredentials)) {
+      throw new PanoptesError(
+        'invalid_input',
+        'Use sealed test principals and {{authorization}} placeholders instead of credential literals in offensive requests.'
+      );
+    }
     await requireActiveAdmin(ctx);
     const workflow = await loadWorkflowForUpdate(ctx.db, input.workflow_id);
     if (!workflow.write_acknowledged)
@@ -857,6 +919,19 @@ export const redteamOffensiveQueue = defineCapability({
         throw new PanoptesError(
           'invalid_input',
           'A repository build needs a source repository and branch.'
+        );
+      const [source] = await ctx.db<{ url: string; branches: string[] }[]>`
+        select url, branches from repos
+        where (name = ${workflow.source_repo} or url = ${workflow.source_repo}) and enabled = true
+          and ${workflow.source_branch} = any(branches)`;
+      if (
+        source === undefined ||
+        !isWatchableUrl(source.url) ||
+        !source.branches.includes(workflow.source_branch)
+      )
+        throw new PanoptesError(
+          'invalid_input',
+          'A repository build requires an enabled watched repository and branch.'
         );
     } else {
       if (input.surface_id === undefined)
@@ -1416,6 +1491,9 @@ export const redteamAgentReview = defineCapability({
         }
       }
       if (input.decision === 'rejected' && run.check_id !== null) {
+        // Serialize sibling decisions before reading their committed state. Each reviewer
+        // holds only its own run lock; this query never locks a sibling run.
+        await tx`select id from redteam_checks where id = ${run.check_id} for update`;
         const [other] = await tx<{ id: string }[]>`
           select id from redteam_agent_runs
           where workflow_id = ${run.workflow_id} and check_id = ${run.check_id}
@@ -1467,8 +1545,8 @@ export const redteamArtifactUpdate = defineCapability({
   input: z.strictObject({
     id: uuid,
     status: z.enum(['open', 'done']).optional(),
-    description: storedTextSchema(1, 2000).optional(),
-    cleanup: storedTextSchema(1, 4000).optional(),
+    description: nonEmpty(2000).optional(),
+    cleanup: nonEmpty(4000).optional(),
   }),
   output: redteamArtifactSchema,
   async handler(ctx, input) {
@@ -1556,12 +1634,17 @@ const workflowDetailSchema = z.object({
   scopes: z.array(redteamScopeSchema),
   principals: z.array(redteamPrincipalSchema),
   surfaces: z.array(redteamSurfaceSchema),
+  surfaces_next_cursor: z.string().nullable(),
   checks: z.array(redteamCheckSchema),
+  checks_next_cursor: z.string().nullable(),
   evidence: z.array(redteamEvidenceSchema),
+  evidence_next_cursor: z.string().nullable(),
   agent_runs: z.array(redteamAgentRunSchema),
   agent_runs_next_cursor: z.string().nullable(),
   findings: z.array(redteamFindingSchema),
+  findings_next_cursor: z.string().nullable(),
   artifacts: z.array(redteamArtifactSchema),
+  artifacts_next_cursor: z.string().nullable(),
   metrics: z.object({
     todo: z.int().min(0),
     pass: z.int().min(0),
@@ -1583,9 +1666,19 @@ export const redteamWorkflowGet = defineCapability({
   repeatableRead: true,
   input: z.strictObject({
     id: uuid,
-    // Unwrap the page default so an omitted agent page keeps the existing 500-row bound.
+    // Unwrap page defaults so omitted pages keep the existing 500-row bound.
     agent_limit: pageLimitSchema.unwrap().optional(),
     agent_cursor: workflowCursorSchema.optional(),
+    surface_limit: pageLimitSchema.unwrap().optional(),
+    surface_cursor: workflowCursorSchema.optional(),
+    artifact_limit: pageLimitSchema.unwrap().optional(),
+    artifact_cursor: workflowCursorSchema.optional(),
+    check_limit: pageLimitSchema.unwrap().optional(),
+    check_cursor: checkCursorSchema.optional(),
+    evidence_limit: pageLimitSchema.unwrap().optional(),
+    evidence_cursor: workflowCursorSchema.optional(),
+    finding_limit: pageLimitSchema.unwrap().optional(),
+    finding_cursor: workflowCursorSchema.optional(),
   }),
   output: workflowDetailSchema,
   async handler(ctx, input) {
@@ -1595,6 +1688,11 @@ export const redteamWorkflowGet = defineCapability({
     if (!workflow) throw new PanoptesError('not_found', 'No red-team workflow has this ID.');
     const max = 500;
     const agentLimit = input.agent_limit ?? max;
+    const surfaceLimit = input.surface_limit ?? max;
+    const artifactLimit = input.artifact_limit ?? max;
+    const checkLimit = input.check_limit ?? max;
+    const evidenceLimit = input.evidence_limit ?? max;
+    const findingLimit = input.finding_limit ?? max;
     const [
       scopeRows,
       principalRows,
@@ -1612,15 +1710,33 @@ export const redteamWorkflowGet = defineCapability({
       ctx.db<
         z.output<typeof principalRow>[]
       >`select * from redteam_principals where workflow_id = ${input.id} order by name limit ${max + 1}`,
-      ctx.db<
-        z.output<typeof surfaceRow>[]
-      >`select * from redteam_surfaces where workflow_id = ${input.id} order by created_at, id limit ${max + 1}`,
-      ctx.db<
-        z.output<typeof checkRow>[]
-      >`select * from redteam_checks where workflow_id = ${input.id} order by risk_score desc, id limit ${max + 1}`,
-      ctx.db<
-        z.output<typeof evidenceRow>[]
-      >`select * from redteam_evidence where workflow_id = ${input.id} order by created_at, id limit ${max + 1}`,
+      ctx.db<(z.output<typeof surfaceRow> & { stamp: string })[]>`
+        select *, to_char(created_at at time zone 'UTC', ${CURSOR_TIME_FORMAT}) as stamp
+        from redteam_surfaces where workflow_id = ${input.id}
+          ${
+            input.surface_cursor === undefined
+              ? ctx.db``
+              : ctx.db`and (created_at, id) > (${input.surface_cursor[0]}::timestamptz, ${input.surface_cursor[1]}::uuid)`
+          }
+        order by created_at, id limit ${surfaceLimit + 1}`,
+      ctx.db<z.output<typeof checkRow>[]>`
+        select * from redteam_checks where workflow_id = ${input.id}
+          ${
+            input.check_cursor === undefined
+              ? ctx.db``
+              : ctx.db`and (risk_score < ${input.check_cursor[0]}::int
+                or (risk_score = ${input.check_cursor[0]}::int and id > ${input.check_cursor[1]}::uuid))`
+          }
+        order by risk_score desc, id limit ${checkLimit + 1}`,
+      ctx.db<(z.output<typeof evidenceRow> & { stamp: string })[]>`
+        select *, to_char(created_at at time zone 'UTC', ${CURSOR_TIME_FORMAT}) as stamp
+        from redteam_evidence where workflow_id = ${input.id}
+          ${
+            input.evidence_cursor === undefined
+              ? ctx.db``
+              : ctx.db`and (created_at, id) > (${input.evidence_cursor[0]}::timestamptz, ${input.evidence_cursor[1]}::uuid)`
+          }
+        order by created_at, id limit ${evidenceLimit + 1}`,
       ctx.db<(z.output<typeof agentRunRow> & { stamp: string })[]>`
         select *, to_char(created_at at time zone 'UTC', ${CURSOR_TIME_FORMAT}) as stamp
         from redteam_agent_runs
@@ -1631,12 +1747,24 @@ export const redteamWorkflowGet = defineCapability({
               : ctx.db`and (created_at, id) < (${input.agent_cursor[0]}::timestamptz, ${input.agent_cursor[1]}::uuid)`
           }
         order by created_at desc, id desc limit ${agentLimit + 1}`,
-      ctx.db<
-        z.output<typeof findingRow>[]
-      >`select * from redteam_findings where workflow_id = ${input.id} order by created_at, id limit ${max + 1}`,
-      ctx.db<
-        z.output<typeof artifactRow>[]
-      >`select * from redteam_artifacts where workflow_id = ${input.id} order by created_at, id limit ${max + 1}`,
+      ctx.db<(z.output<typeof findingRow> & { stamp: string })[]>`
+        select *, to_char(created_at at time zone 'UTC', ${CURSOR_TIME_FORMAT}) as stamp
+        from redteam_findings where workflow_id = ${input.id}
+          ${
+            input.finding_cursor === undefined
+              ? ctx.db``
+              : ctx.db`and (created_at, id) > (${input.finding_cursor[0]}::timestamptz, ${input.finding_cursor[1]}::uuid)`
+          }
+        order by created_at, id limit ${findingLimit + 1}`,
+      ctx.db<(z.output<typeof artifactRow> & { stamp: string })[]>`
+        select *, to_char(created_at at time zone 'UTC', ${CURSOR_TIME_FORMAT}) as stamp
+        from redteam_artifacts where workflow_id = ${input.id}
+          ${
+            input.artifact_cursor === undefined
+              ? ctx.db``
+              : ctx.db`and (created_at, id) > (${input.artifact_cursor[0]}::timestamptz, ${input.artifact_cursor[1]}::uuid)`
+          }
+        order by created_at, id limit ${artifactLimit + 1}`,
       ctx.db<{ todo: number; pass: number; finding: number; blocked: number; na: number }[]>`
           select
             count(*) filter (where status = 'todo')::int as todo,
@@ -1649,34 +1777,54 @@ export const redteamWorkflowGet = defineCapability({
     const [pending] = await ctx.db<{ count: number }[]>`
       select count(*)::int as count from redteam_agent_runs
       where workflow_id = ${input.id} and review_status = 'pending'`;
-    const arrays = [
-      scopeRows,
-      principalRows,
-      surfaceRows,
-      checkRows,
-      evidenceRows,
-      agentRows,
-      findingRows,
-      artifactRows,
-    ];
+    const arrays = [scopeRows, principalRows];
     const agentPage = pageFrom(agentRows, agentLimit, redteamAgentRunFromRow, (row) => [
       z.string().parse(row.stamp),
       z.guid().parse(row.id),
     ]);
-    const truncated = arrays.some((rows) => rows.length > max) || agentPage.next_cursor !== null;
+    const surfacePage = pageFrom(surfaceRows, surfaceLimit, redteamSurfaceFromRow, (row) => [
+      z.string().parse(row.stamp),
+      z.guid().parse(row.id),
+    ]);
+    const artifactPage = pageFrom(artifactRows, artifactLimit, redteamArtifactFromRow, (row) => [
+      z.string().parse(row.stamp),
+      z.guid().parse(row.id),
+    ]);
+    const checkPage = pageFrom(checkRows, checkLimit, redteamCheckFromRow, (row) => [
+      String(row.risk_score),
+      z.guid().parse(row.id),
+    ]);
+    const evidencePage = pageFrom(evidenceRows, evidenceLimit, redteamEvidenceFromRow, (row) => [
+      z.string().parse(row.stamp),
+      z.guid().parse(row.id),
+    ]);
+    const findingPage = pageFrom(findingRows, findingLimit, redteamFindingFromRow, (row) => [
+      z.string().parse(row.stamp),
+      z.guid().parse(row.id),
+    ]);
+    const truncated =
+      arrays.some((rows) => rows.length > max) ||
+      [agentPage, surfacePage, artifactPage, checkPage, evidencePage, findingPage].some(
+        (page) => page.next_cursor !== null
+      );
     const take = <T>(rows: readonly T[]): T[] => rows.slice(0, max);
     const metrics = metricRows[0] ?? { todo: 0, pass: 0, finding: 0, blocked: 0, na: 0 };
     return {
       workflow: redteamWorkflowFromRow(workflow),
       scopes: take(scopeRows).map(redteamScopeFromRow),
       principals: take(principalRows).map(redteamPrincipalFromRow),
-      surfaces: take(surfaceRows).map(redteamSurfaceFromRow),
-      checks: take(checkRows).map(redteamCheckFromRow),
-      evidence: take(evidenceRows).map(redteamEvidenceFromRow),
+      surfaces: surfacePage.items,
+      surfaces_next_cursor: surfacePage.next_cursor,
+      checks: checkPage.items,
+      checks_next_cursor: checkPage.next_cursor,
+      evidence: evidencePage.items,
+      evidence_next_cursor: evidencePage.next_cursor,
       agent_runs: agentPage.items,
       agent_runs_next_cursor: agentPage.next_cursor,
-      findings: take(findingRows).map(redteamFindingFromRow),
-      artifacts: take(artifactRows).map(redteamArtifactFromRow),
+      findings: findingPage.items,
+      findings_next_cursor: findingPage.next_cursor,
+      artifacts: artifactPage.items,
+      artifacts_next_cursor: artifactPage.next_cursor,
       metrics: {
         todo: metrics.todo ?? 0,
         pass: metrics.pass ?? 0,

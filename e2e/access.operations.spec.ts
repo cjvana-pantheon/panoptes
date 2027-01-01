@@ -26,6 +26,26 @@ const fits = async (page: Page) =>
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
   ).toBeLessThanOrEqual(1);
+test('keep the keyboard on a control after a revoke, also when the next frame comes early', async ({
+  desk,
+  page,
+}) => {
+  const { button } = operations(page);
+  await desk.app`insert into api_tokens(owner_account_id,name,token_hash,prefix,scopes,expires_at)
+    values(${desk.accountId},'Nightly job',${'a'.repeat(64)},'pat_synthetic',array['read'],now()+interval '1 day')`;
+  await page.goto(desk.origin + '/tokens');
+  await button('Revoke Nightly job').press('Enter');
+  // A busy browser can draw a frame before React closes the dialog. Run frame callbacks at once.
+  await page.evaluate(() => {
+    window.requestAnimationFrame = (run) => {
+      run(performance.now());
+      return 0;
+    };
+  });
+  await button('Revoke token').press('Enter');
+  await expect(button('Revoke Nightly job')).toHaveCount(0);
+  await expect(page.getByRole('main').getByRole('button', { name: 'Create token' })).toBeFocused();
+});
 test('create two independent job grants, recover from failure and revoke a credential', async ({
   desk,
   page,

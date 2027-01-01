@@ -1,5 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,8 +119,8 @@ function isHelmAvailable(): boolean {
   }
 }
 
-function renderHelm(args: string[]): Record<string, unknown>[] {
-  const rendered = execFileSync('helm', ['template', 'panoptes', chartDir, ...args], {
+function renderHelm(args: string[], dir = chartDir): Record<string, unknown>[] {
+  const rendered = execFileSync('helm', ['template', 'panoptes', dir, ...args], {
     encoding: 'utf8',
     timeout: 20_000,
   });
@@ -147,8 +155,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
       apiVersion: z.literal('v2'),
       name: z.literal('panoptes'),
       type: z.literal('application'),
-      version: z.literal('1.5.0'),
-      appVersion: z.literal('1.5.0'),
+      version: z.literal('2.1.0'),
+      appVersion: z.literal('2.1.0'),
       kubeVersion: z.string().min(1),
       home: z.literal('https://github.com/eventools-io/panoptes'),
       sources: z.array(z.literal('https://github.com/eventools-io/panoptes')).min(1),
@@ -537,6 +545,11 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(api).toContain('PANOPTES_TRUSTED_PROXY_PRESET');
     expect(api).toContain('PANOPTES_GATEWAY_JWT_PROVIDER');
     expect(api).toContain('include "panoptes.hasAccessMode"');
+    // The API refuses a directory that others can open, and the root of a volume always is one.
+    const planMount = /name: plan\s+mountPath: (\S+)/.exec(api)?.[1];
+    const planDirectory = /name: PANOPTES_CHATGPT_LOCAL_DIR\s+value: (\S+)/.exec(api)?.[1];
+    expect(planMount).toBe('/var/lib/panoptes/plan');
+    expect(planDirectory).toBe(`${planMount}/private`);
 
     const worker = readChart('templates/deployment-worker.yaml');
     expect(worker).toContain('defaultMode: 288');
@@ -1097,8 +1110,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
     const pinnedBlocks = pinnedCidrPolicy.spec.egress[0]?.to.map((entry) => entry.ipBlock) ?? [];
     expect(pinnedBlocks).toEqual([{ cidr: '203.0.113.20/32' }]);
 
-    // Verify the gateway settings reach all three Deployments, the key and the broker identity only
-    // the two that call it, and that the Scanner can have an identity of its own.
+    // The worker executes red-team model drafts. A scanner needs gateway credentials only for
+    // the separately enabled deep-audit engine; red-team execution alone receives neither.
     const gatewayArgs = (...more: string[]) =>
       renderHelm(
         [
@@ -1139,17 +1152,52 @@ describe('Panoptes Kubernetes Helm chart', () => {
           .containers[0]!.env.filter(({ name }) => name.startsWith('PANOPTES_LITELLM_'))
           .map(({ name, value }) => [name, value])
       );
+    const vaultOnly = gatewayArgs('secrets.modelKeyEncryptionExistingSecret=vault-key');
+    expect(JSON.stringify(podOf(vaultOnly, 'scanner'))).not.toMatch(
+      /vault-key|model-key|PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE/
+    );
+    for (const engine of ['redteam', 'deepAudit']) {
+      const enabledVault = gatewayArgs(
+        'secrets.modelKeyEncryptionExistingSecret=vault-key',
+        `scanner.engines.${engine}=true`
+      );
+      const vaultPod = podOf(enabledVault, 'scanner');
+      expect(vaultPod.containers[0]!.env).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE' }),
+        ])
+      );
+      expect(vaultPod.containers[0]!.volumeMounts).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: 'model-key' })])
+      );
+      const vaultVolume = vaultPod.volumes.find(({ name }) => name === 'model-key');
+      expect(vaultVolume).toMatchObject({ secret: { secretName: 'vault-key' } });
+    }
     const keyed = gatewayArgs('secrets.modelProviders.litellm.existingSecret=gateway-key');
     expect(gatewayEnv(keyed, 'api')).toEqual({
       PANOPTES_LITELLM_BASE_URL: 'https://gateway.example.com',
       PANOPTES_LITELLM_ALLOWED_HOSTS: 'gateway.example.com',
     });
-    for (const component of ['worker', 'scanner']) {
-      expect(gatewayEnv(keyed, component)).toEqual({
-        ...gatewayEnv(keyed, 'api'),
-        PANOPTES_LITELLM_KEY_FILE: '/run/secrets/model-provider-litellm/litellm.key',
-      });
-    }
+    expect(gatewayEnv(keyed, 'worker')).toEqual({
+      ...gatewayEnv(keyed, 'api'),
+      PANOPTES_LITELLM_KEY_FILE: '/run/secrets/model-provider-litellm/litellm.key',
+    });
+    expect(gatewayEnv(keyed, 'scanner')).toEqual({});
+    const redteamOnly = gatewayArgs(
+      'scanner.engines.redteam=true',
+      'secrets.modelProviders.openrouter.existingSecret=openrouter-key',
+      'secrets.modelProviders.litellm.existingSecret=gateway-key'
+    );
+    const scannerPod = podOf(redteamOnly, 'scanner');
+    expect(gatewayEnv(redteamOnly, 'scanner')).toEqual({});
+    expect(JSON.stringify(scannerPod)).not.toMatch(/openrouter-key|gateway-key|model-provider-/);
+    const deepAudit = gatewayArgs(
+      'scanner.engines.deepAudit=true',
+      'secrets.modelProviders.openrouter.existingSecret=openrouter-key',
+      'secrets.modelProviders.litellm.existingSecret=gateway-key'
+    );
+    expect(gatewayEnv(deepAudit, 'scanner')).toEqual(gatewayEnv(deepAudit, 'worker'));
+    expect(JSON.stringify(podOf(deepAudit, 'scanner'))).toContain('openrouter-key');
     const brokered = gatewayArgs(
       'secrets.modelProviders.litellm.oidc.brokerUrl=https://broker.example.com/token',
       'secrets.modelProviders.litellm.oidc.allowedHosts=broker.example.com',
@@ -1161,6 +1209,17 @@ describe('Panoptes Kubernetes Helm chart', () => {
     const identity = (component: string) =>
       podOf(brokered, component).volumes.find(({ name }) => name === 'gateway-identity');
     expect(identity('api')).toBeUndefined();
+    expect(identity('scanner')).toBeUndefined();
+    const deepAuditBrokered = gatewayArgs(
+      'scanner.engines.deepAudit=true',
+      'scanner.serviceAccountName=panoptes-scanner',
+      'secrets.modelProviders.litellm.oidc.brokerUrl=https://broker.example.com/token',
+      'secrets.modelProviders.litellm.oidc.allowedHosts=broker.example.com',
+      'secrets.modelProviders.litellm.oidc.source=k8s_sa_token_file'
+    );
+    expect(
+      podOf(deepAuditBrokered, 'scanner').volumes.some(({ name }) => name === 'gateway-identity')
+    ).toBe(true);
     expect(identity('worker')).toEqual({
       name: 'gateway-identity',
       projected: {
@@ -1362,6 +1421,35 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(pgSts).toBeDefined();
     expect(pgSts.metadata.name).toBe('panoptes-postgresql');
     expect(pgSts.spec.volumeClaimTemplates[0]?.metadata.name).toBe('data');
+
+    // Kubernetes refuses an upgrade that changes a StatefulSet outside these fields.
+    const fixedPart = (docs: Record<string, unknown>[]) => {
+      const { spec } = z
+        .object({ spec: z.record(z.string(), z.unknown()) })
+        .parse(docs.find((d) => d.kind === 'StatefulSet'));
+      return Object.fromEntries(
+        Object.entries(spec).filter(([key]) => !['replicas', 'template'].includes(key))
+      );
+    };
+    const nextDir = mkdtempSync(join(tmpdir(), 'panoptes-chart-'));
+    try {
+      cpSync(chartDir, nextDir, { recursive: true });
+      const next = { ...chartMeta, version: '99.0.0', appVersion: '99.0.0' };
+      writeFileSync(
+        join(nextDir, 'Chart.yaml'),
+        stringify({ ...(parse(readChart('Chart.yaml')) as object), ...next })
+      );
+      const nextDocs = renderHelm(
+        ['--set', 'postgresql.enabled=true', '--set', 'commonLabels.team=security'],
+        nextDir
+      );
+      expect(JSON.stringify(nextDocs)).toContain('panoptes-99.0.0');
+      expect(fixedPart(nextDocs)).toEqual(fixedPart(pgInstallDocs));
+    } finally {
+      rmSync(nextDir, { recursive: true, force: true });
+    }
+    // Charts before 2.0.0 did put their version there. Only a cluster can show the live labels.
+    expect(readChart('templates/_helpers.tpl')).toContain('lookup "apps/v1" "StatefulSet"');
     expect(pgSts.spec.template.spec.automountServiceAccountToken).toBe(false);
     expect(pgSts.spec.template.spec.securityContext.runAsNonRoot).toBe(true);
     expect(pgSts.spec.template.spec.securityContext.runAsUser).toBe(999);

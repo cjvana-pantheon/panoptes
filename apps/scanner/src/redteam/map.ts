@@ -20,7 +20,11 @@ import type { Sql, TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import { parse as parseYaml } from 'yaml';
 import { isWatchableUrl } from '@panoptes/capabilities';
-import { discoverRepoSurface, importOpenApiSurface } from '../dogfood/surface.js';
+import {
+  discoverRepoSurface,
+  importOpenApiSurface,
+  MAX_OPENAPI_SURFACES,
+} from '../dogfood/surface.js';
 import type { SurfaceEntry, SurfaceInput } from '../dogfood/types.js';
 import { writeTree } from '../code/tree.js';
 import { fetchBranch } from '../inventory/git.js';
@@ -124,13 +128,14 @@ function convertSurface(
     sourceLine ?? null,
   ]);
   const tags = [
-    ...entry.tags,
+    ...entry.tags.slice(0, 38),
     entry.authDeclared ? 'auth-declared' : 'auth-not-declared',
     ...(entry.hasTenantParams ? ['tenant-params'] : []),
   ]
     .map((tag) => cut(tag, 100))
     .slice(0, 40);
   const params = entry.inputs
+    .slice(0, 100)
     .map(convertInput)
     .filter((input) => input !== null)
     .slice(0, 100);
@@ -169,7 +174,7 @@ export async function importOpenApiDocuments(
   let truncated = false;
   const scope = [{ id: 'openapi-source', kind: 'glob' as const, pattern: '**', addedAt: at }];
   const walk = async (directory: string, prefix: string): Promise<void> => {
-    if (files >= 100) {
+    if (files >= 100 || entries.length >= MAX_OPENAPI_SURFACES) {
       truncated = true;
       return;
     }
@@ -180,7 +185,7 @@ export async function importOpenApiDocuments(
       return;
     }
     for (const child of children) {
-      if (files >= 100) {
+      if (files >= 100 || entries.length >= MAX_OPENAPI_SURFACES) {
         truncated = true;
         return;
       }
@@ -209,7 +214,14 @@ export async function importOpenApiDocuments(
         const imported = importOpenApiSurface(document as Record<string, unknown>, scope, {
           source: relative,
           now: at,
+          maxSurfaces: MAX_OPENAPI_SURFACES - entries.length,
+          maxInputs: 100,
+          maxTags: 38,
+          maxSchemes: 40,
+          maxLocationLength: 2000,
+          maxDescriptionLength: 4000,
         });
+        truncated ||= imported.stats.truncated;
         for (const entry of imported.surfaces) {
           const converted = convertSurface(entry, workflowId, baseUrl);
           if (converted === null) skipped += 1;
@@ -385,7 +397,8 @@ export function redteamMap(config: RedteamMapConfig): JobHandler {
       if (workflow.source_repo !== null) {
         const [repo] = await ctx.db<MappingRepoSnapshot[]>`
           select id, url, branches, enabled from repos
-          where (name = ${workflow.source_repo} or url = ${workflow.source_repo}) and enabled = true`;
+          where (name = ${workflow.source_repo} or url = ${workflow.source_repo}) and enabled = true
+            and (${workflow.source_branch}::text is null or ${workflow.source_branch} = any(branches))`;
         const repoUrl = repo?.url ?? null;
         const branches = repo?.branches ?? [];
         const branch = workflow.source_branch ?? branches[0];
@@ -491,10 +504,12 @@ export function redteamMap(config: RedteamMapConfig): JobHandler {
         await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
     const at = now();
+    ctx.signal.throwIfAborted();
     const publication = await ctx.db.begin('isolation level read committed', async (tx) => {
       const [rawCurrent] =
         await tx`select * from redteam_workflows where id = ${workflowId} for update`;
       if (!rawCurrent) return { obsolete: true as const };
+      ctx.signal.throwIfAborted();
       const current = workflowRow.parse(rawCurrent);
       if (!sameMappingSnapshot(current, workflow)) return { obsolete: true as const };
       if (workflow.source_repo !== null) {
@@ -515,7 +530,11 @@ export function redteamMap(config: RedteamMapConfig): JobHandler {
           update redteam_workflows set source_commit = ${fetchedCommit}, updated_at = ${at}
           where id = ${workflowId}`;
       }
-      for (const value of mappedEntries) await insertSurface(tx, value);
+      for (const value of mappedEntries) {
+        ctx.signal.throwIfAborted();
+        await insertSurface(tx, value);
+      }
+      ctx.signal.throwIfAborted();
       const planned = await planRedteamWorkflow(tx, workflowId);
       const summary = `Mapped ${mapped} surface rows${skipped > 0 ? `; skipped ${skipped} unsupported or refused entries` : ''}${mappingTruncated ? '; source mapping was truncated' : ''}.`;
       await tx`
@@ -527,6 +546,7 @@ export function redteamMap(config: RedteamMapConfig): JobHandler {
            ${tx.json({ mapped, skipped, planned, truncated: mappingTruncated, commit: fetchedCommit })},
            ${digest({ workflowId, mapped, skipped, planned, mappingTruncated, fetchedCommit })}, ${at})`;
       await tx`update redteam_workflows set summary = ${summary}, updated_at = ${at} where id = ${workflowId}`;
+      ctx.signal.throwIfAborted();
       const automatic = current.auto_advance
         ? await queueAutomaticWork(tx, workflowId, current.execution_mode, at)
         : { test: false, agent: false };

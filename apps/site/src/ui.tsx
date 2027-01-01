@@ -490,7 +490,7 @@ export function Field({
       </label>
       {hintId ? attachDescribedBy(children, htmlFor, hintId) : children}
       {hint === undefined ? null : (
-        <p id={hintId} className="text-xs text-muted">
+        <p id={hintId} className="break-words text-xs text-muted">
           {hint}
         </p>
       )}

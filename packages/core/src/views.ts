@@ -12,8 +12,7 @@ import { untrusted, untrustedJson, untrustedTextSchema } from './untrusted.js';
 
 export const viewKindSchema = z.enum(['search', 'hunt', 'findings']);
 export const FINDINGS_VIEW_GROUP_MODES = ['groups', 'all', 'shared_remediation'] as const;
-export const FINDINGS_VIEW_FAMILIES = [
-  '',
+export const FINDING_FAMILIES = [
   'agent-guard',
   'intent-drift',
   'auth-parity',
@@ -21,6 +20,38 @@ export const FINDINGS_VIEW_FAMILIES = [
   'hndl-pqc',
   'dogfood',
 ] as const;
+export type FindingFamily = (typeof FINDING_FAMILIES)[number];
+export const FINDINGS_VIEW_FAMILIES = ['', ...FINDING_FAMILIES] as const;
+
+// How each family's stored rule IDs start. A scan adds its own namespace, such as `panoptes:`, and
+// a CI upload adds `ci:` before that. Agent Guard names its MCP rules in full because the code
+// checks file other `panoptes:mcp-*` rules.
+const FAMILY_RULES: Record<FindingFamily, string> = {
+  'agent-guard':
+    '(panoptes:)?(agent-|ide-|mcp-(covert|cross|env|launcher|remote|rug-pull|unpinned)-)|agent_guard:',
+  'intent-drift': '(supply:)?intent[-_]drift[-:]',
+  'auth-parity': '(panoptes:)?auth[-_]parity[-:]',
+  'attack-delta': '(panoptes-)?attack[-_]delta:',
+  'hndl-pqc': '(hndl-pqc|hndl|pqc|pqc_tls|pqc_hndl):',
+  dogfood: '(pentest:)?panoptes-dogfood',
+};
+
+/**
+ * Matches the rule IDs of one scanner family, ignoring letter case. The badges read it as a
+ * JavaScript expression and the filter as a PostgreSQL one, so use only syntax that means the same
+ * in both.
+ */
+export function findingFamilyPattern(family: FindingFamily): string {
+  return `^(ci:)?(${FAMILY_RULES[family]})`;
+}
+
+export function findingFamilyOf(ruleId: string): FindingFamily | null {
+  return (
+    FINDING_FAMILIES.find((family) => new RegExp(findingFamilyPattern(family), 'i').test(ruleId)) ??
+    null
+  );
+}
+
 export const viewNameSchema = z
   .string()
   .trim()

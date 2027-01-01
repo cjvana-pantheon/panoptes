@@ -32,6 +32,7 @@ import {
   KpiStrip,
   StatusPill,
   formatMicros,
+  kpi,
   loadAllRepos,
   onSelectableRowKeyDown,
 } from './parity-ui.js';
@@ -230,6 +231,7 @@ export function DeepAuditScreen(): ReactNode {
   );
 
   const runItems = runs.data?.items ?? [];
+  const runCount = kpi(runs.data !== null, runItems.length);
   const findingItems = findings.data?.items ?? [];
   const totalConfirmed = runItems.reduce((sum, r) => sum + r.findings_confirmed, 0);
   const totalPrimitive = runItems.reduce((sum, r) => sum + r.findings_primitive, 0);
@@ -376,18 +378,16 @@ export function DeepAuditScreen(): ReactNode {
       <KpiStrip
         label="Deep audit summary"
         items={[
-          { term: 'Runs shown', value: runItems.length },
+          { term: 'Runs shown', ...runCount },
           {
             term: 'Confirmed',
-            value: totalConfirmed,
-            tone: totalConfirmed > 0 ? 'stop' : 'go',
+            ...kpi(runs.data !== null, totalConfirmed, totalConfirmed > 0 ? 'stop' : 'go'),
           },
           {
             term: 'Primitive',
-            value: totalPrimitive,
-            tone: totalPrimitive > 0 ? 'warn' : 'neutral',
+            ...kpi(runs.data !== null, totalPrimitive, totalPrimitive > 0 ? 'warn' : 'neutral'),
           },
-          { term: 'Spent on runs', value: formatMicros(totalSpent) },
+          { term: 'Spent on runs', ...kpi(runs.data !== null, formatMicros(totalSpent)) },
         ]}
       />
 
@@ -400,7 +400,7 @@ export function DeepAuditScreen(): ReactNode {
           Findings &amp; provenance
         </button>
         <button type="button" aria-pressed={view === 'runs'} onClick={() => setView('runs')}>
-          Audit runs ({runItems.length})
+          Audit runs ({runCount.value})
         </button>
         <button type="button" aria-pressed={view === 'plan'} onClick={() => setView('plan')}>
           Dry-run planner &amp; launch

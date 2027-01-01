@@ -1,0 +1,2 @@
+# Preserve the upstream license byte-for-byte, including its blank-line spaces.
+third-party/scanner/bubblewrap-COPYING -whitespace

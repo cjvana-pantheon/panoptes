@@ -183,6 +183,63 @@ describe('nightly-promo', () => {
     expect(calls[3]?.method).toBe('PATCH');
   });
 
+  it('names the qualified commit and lists only the commits up to it', async () => {
+    const commit = 'c'.repeat(40);
+    const { calls, fetchImpl } = makeFakeFetch([
+      { status: 200, body: { object: { sha: commit } } },
+      {
+        status: 200,
+        body: { ahead_by: 1, commits: [{ sha: commit, commit: { message: 'fix(ci): one' } }] },
+      },
+      { status: 201, body: { name: 'release:promotion' } },
+      { status: 200, body: [] },
+      {
+        status: 201,
+        body: { number: 42, html_url: 'https://github.com/eventools-io/panoptes/pull/42' },
+      },
+      { status: 200, body: [{ name: 'release:promotion' }] },
+    ]);
+    const res = await reconcilePromotionPr({
+      repo: 'eventools-io/panoptes',
+      token: 'fake-token',
+      commit,
+      dateStamp: '2026-12-31',
+      fetchImpl,
+    });
+    expect(res.action).toBe('created');
+    expect(res.body).toContain(`Qualified commit: \`${commit}\``);
+    expect(calls[0]?.url).toMatch(/\/git\/ref\/heads\/nightly$/);
+    expect(calls[1]?.url).toMatch(new RegExp(`/compare/main\\.\\.\\.${commit}$`));
+  });
+
+  it('leaves the Promotion PR alone when nightly has newer commits than the qualified one', async () => {
+    const { calls, fetchImpl } = makeFakeFetch([
+      { status: 200, body: { object: { sha: 'd'.repeat(40) } } },
+    ]);
+    const res = await reconcilePromotionPr({
+      repo: 'eventools-io/panoptes',
+      token: 'fake-token',
+      commit: 'c'.repeat(40),
+      dateStamp: '2026-12-31',
+      fetchImpl,
+    });
+    expect(res.action).toBe('skipped_moved_on');
+    expect(formatPromotionStepSummary(res)).toContain('has newer commits');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('fails when it cannot read where nightly points', async () => {
+    const { fetchImpl } = makeFakeFetch([{ status: 404, body: { message: 'Not Found' } }]);
+    await expect(
+      reconcilePromotionPr({
+        repo: 'eventools-io/panoptes',
+        token: 'fake-token',
+        commit: 'c'.repeat(40),
+        fetchImpl,
+      })
+    ).rejects.toThrow('Failed to read nightly: HTTP 404');
+  });
+
   it('falls back gracefully when GitHub Actions is forbidden from creating pull requests (HTTP 403)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'panoptes-nightly-promo-'));
     const bodyOut = join(dir, 'promotion-pr-body.md');

@@ -41,13 +41,17 @@ it('builds the scanner image with integrity-verified upstream engines, as an unp
   expect(stage).toMatch(/snapshot=\d{8}T\d{6}Z; \\\n/);
   expect(stage).toContain('snapshot.debian.org/archive/debian/%s bookworm main');
   expect(stage).toContain('snapshot.debian.org/archive/debian-security/%s bookworm-security main');
-  expect(stage).toContain('apt-get install --yes --no-install-recommends git ca-certificates;');
-  expect(stage).toMatch(/test "\$\(git --version\)" = "git version \d+\.\d+\.\d+"\n/);
+  expect(stage).toContain(
+    'apt-get install --yes --no-install-recommends git ca-certificates bubblewrap=0.8.0-2+deb12u1;'
+  );
+  expect(stage).toMatch(/test "\$\(git --version\)" = "git version \d+\.\d+\.\d+"; \\\n/);
+  expect(stage).toContain('test "$(bwrap --version)" = "bubblewrap 0.8.0"');
   expect(stage).toContain('rm -rf /var/lib/apt/lists/*;');
   // Only the verified engines, versions manifest, opengrep rules, bundle, vendored audit skill, licence, third-party notices and database CA are copied in.
   expect([...stage.matchAll(/^COPY (.+)$/gm)].map((m) => m[1])).toEqual([
     '--from=engines --chown=root:node --chmod=u=rX,g=rX,o= /engines/opengrep /engines/gitleaks /engines/kingfisher /engines/trivy /engines/syft /engines/osv-scanner /engines/zizmor /engines/actionlint /engines/nuclei /usr/local/bin/',
     '--from=engines --chown=root:node --chmod=u=r,g=r,o= /engines/versions.json /opt/desk/scanner-versions.json',
+    '--from=dependencies --chown=root:node --chmod=u=rX,g=rX,o= /usr/local/lib/pnpm/ /usr/local/lib/pnpm/',
     '--chown=root:node --chmod=u=rX,g=rX,o= rules/opengrep/ rules/opengrep/',
     '--from=build --chown=root:node --chmod=u=rX,g=rX,o= /src/apps/scanner/dist/ scanner/',
     '--from=build --chown=root:node --chmod=u=rX,g=rX,o= /src/vendor/cloudflare-security-audit-skill/ vendor/cloudflare-security-audit-skill/',
@@ -66,7 +70,7 @@ it('builds the scanner image with integrity-verified upstream engines, as an unp
   expect(stage).toContain('PANOPTES_SCANNER_OPENGREP_RULES=/opt/desk/rules/opengrep');
   const dockerignore = readFileSync(resolve(root, '.dockerignore'), 'utf8');
   expect(dockerignore.split('\n')).toContain('!certs/supabase-ca.crt');
-  expect(stage).not.toMatch(/curl|wget|npm |pnpm |ADD /);
+  expect(stage).not.toMatch(/curl|wget|(?:^|[^\w/])(?:npm|pnpm)\s|ADD /);
   expect(stage).toContain('install -d -m 0700 -o node -g node /var/lib/panoptes/scratch');
   expect(stage).toMatch(/\nUSER node\nCMD \["node", "\/opt\/desk\/scanner\/bin\/main\.js"\]\n/);
   // The API, worker and migration image stays as it was: no git, engines or package manager step.
@@ -245,6 +249,7 @@ it('adds one hardened scanner with every engine off, a scratch volume and a file
       PANOPTES_SCANNER_MONITOR_ENABLED: 'false',
       PANOPTES_SCANNER_DEEP_AUDIT_ENABLED: 'false',
       PANOPTES_SCANNER_REDTEAM_ENABLED: 'false',
+      PANOPTES_SCANNER_REDTEAM_BUILD_CGROUP: '',
       PANOPTES_SCANNER_CIEM_ENABLED: 'false',
       PANOPTES_SCANNER_DSPM_ENABLED: 'false',
       PANOPTES_SCANNER_PROBE_ENABLED: 'false',
@@ -325,6 +330,7 @@ it('passes each switch through and takes the token file path from the host setti
     PANOPTES_SCANNER_DISCOVERY_ENABLED: 'true',
     PANOPTES_SCANNER_MONITOR_ENABLED: 'true',
     PANOPTES_SCANNER_DEEP_AUDIT_ENABLED: 'true',
+    PANOPTES_SCANNER_REDTEAM_BUILD_CGROUP: '/sys/fs/cgroup/panoptes-builds',
     PANOPTES_SCANNER_DNS_SERVERS: '1.1.1.1',
     PANOPTES_SCANNER_CIEM_ENABLED: 'true',
     PANOPTES_SCANNER_DSPM_ENABLED: 'true',
@@ -363,6 +369,7 @@ it('passes each switch through and takes the token file path from the host setti
     PANOPTES_SCANNER_DISCOVERY_ENABLED: 'true',
     PANOPTES_SCANNER_MONITOR_ENABLED: 'true',
     PANOPTES_SCANNER_DEEP_AUDIT_ENABLED: 'true',
+    PANOPTES_SCANNER_REDTEAM_BUILD_CGROUP: '/sys/fs/cgroup/panoptes-builds',
     PANOPTES_SCANNER_DNS_SERVERS: '1.1.1.1',
     PANOPTES_SCANNER_CIEM_ENABLED: 'true',
     PANOPTES_SCANNER_DSPM_ENABLED: 'true',
@@ -391,4 +398,31 @@ it('passes each switch through and takes the token file path from the host setti
   });
   expect(model.secrets.scanner_github_token?.file).toBe('/srv/desk/keys/scanner-token');
   expect(JSON.stringify(service)).not.toContain('/srv/desk/keys');
+});
+
+it('keeps mounted model provider keys in the worker while red-team agents delegate', () => {
+  const model = compose(
+    ['compose.yaml', 'compose.scanner.yaml', 'compose.models.yaml', 'compose.litellm.yaml'],
+    {
+      PANOPTES_SCANNER_REDTEAM_ENABLED: 'true',
+      PANOPTES_OPENROUTER_KEY_FILE: '/srv/fixture/openrouter.key',
+      PANOPTES_LITELLM_KEY_FILE: '/srv/fixture/gateway.key',
+    }
+  );
+  const scannerService = scanner.parse(model.services.scanner);
+  expect(scannerService.environment.PANOPTES_SCANNER_REDTEAM_ENABLED).toBe('true');
+  expect(scannerService.secrets.map(({ source }) => source)).toEqual(['scanner_github_token']);
+  expect(scannerService.environment).not.toHaveProperty('PANOPTES_OPENROUTER_KEY_FILE');
+  expect(scannerService.environment).not.toHaveProperty('PANOPTES_LITELLM_KEY_FILE');
+  const worker = model.services.worker!;
+  expect(worker.environment).toMatchObject({
+    PANOPTES_OPENROUTER_KEY_FILE: '/run/secrets/openrouter_key',
+    PANOPTES_LITELLM_KEY_FILE: '/run/secrets/litellm_key',
+  });
+  expect(worker.secrets).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ source: 'openrouter_key' }),
+      expect.objectContaining({ source: 'litellm_key' }),
+    ])
+  );
 });

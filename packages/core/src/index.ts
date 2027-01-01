@@ -12,16 +12,20 @@ export type {
   UncertaintyBand,
 } from './behavioral-ml.js';
 export * from './edr.js';
+export * from './ioc-activity.js';
 export * from './siem.js';
+export * from './log-sources.js';
 export * from './waf-mitigations.js';
 export * from './remediation-followups.js';
 export * from './corpus.js';
 export * from './enums.js';
 export * from './errors.js';
+export * from './endpoint-credentials.js';
 export * from './exploitability.js';
 export * from './advisories.js';
 export * from './fingerprint.js';
 export * from './fleet-inventory.js';
+export * from './forensics.js';
 export * from './gateway-address.js';
 export * from './governance.js';
 export * from './graph.js';

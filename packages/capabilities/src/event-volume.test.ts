@@ -17,6 +17,11 @@ const series = z.object({
     })
   ),
 });
+interface PlanNode {
+  Alias?: string;
+  'Actual Loops': number;
+  Plans?: PlanNode[];
+}
 const n = (items: z.output<typeof series>['items']) =>
   items.reduce((sum, t) => sum + t.success + t.failure + t.denied, 0);
 const at = (minute: number) => new Date(Date.UTC(2026, 3, 17, 6, minute, 0)).toISOString();
@@ -115,4 +120,20 @@ it('counts events with the same instant in a single minute and returns an empty 
         { since: new Date(-60000), until: new Date(0), success: 3000, failure: 0, denied: 0 },
       ],
     });
+  }));
+it('picks the interval once for the query, not again for every event', () =>
+  withRuntimeTestDb(async (db) => {
+    const { volume } = await fixture(db);
+    const sent: { text: string; values: string[] }[] = [];
+    db.options.debug = (_connection, text, values: string[]) => sent.push({ text, values });
+    await volume({});
+    db.options.debug = false;
+    const query = sent.find(({ text }) => text.startsWith('with selected'));
+    const [row] = await db.unsafe<{ 'QUERY PLAN': [{ Plan: PlanNode }] }[]>(
+      `explain (analyze, format json) ${query!.text}`,
+      query!.values
+    );
+    const nodes = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
+    const picks = nodes(row!['QUERY PLAN'][0].Plan).filter((node) => node.Alias === 'choices');
+    expect(picks.map((node) => node['Actual Loops'])).toEqual([1]);
   }));

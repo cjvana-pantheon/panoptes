@@ -98,6 +98,68 @@ it('cancels a blocked refresh, keeps the existing profile and releases the consu
     ]);
   }));
 
+it('rolls back all analysis rows after lease expiry and publishes them with a fresh claim', () =>
+  withRuntimeTestDb(async (db) => {
+    await db`insert into events(source,actor_kind,actor_id,at,action,outcome,ip,user_agent,ingest_key)
+      select 'northwind-ledger','api_key',actor,${now}::timestamptz-g*interval '1 minute',
+        'export','success','192.0.2.10'::inet,'curl/8.0',actor||'-'||g
+      from (values ('poller-1'), ('poller-2')) as actors(actor), generate_series(1,300) g`;
+    const { id } = await enqueueJob(
+      { db, actor, now },
+      { kind: 'behavior.analyze', lease_seconds: 10 }
+    );
+    const expired = new Date(now.getTime() + 10_000);
+    let clock = now;
+    await runNext({
+      db,
+      signal: signal(),
+      now: () => clock,
+      handler(job, ctx) {
+        // Analyze the original window, but reach the lease deadline before acknowledging it.
+        clock = expired;
+        return runActivity(job, { ...ctx, now: () => now });
+      },
+    });
+    expect(await db`select id from behavioral_profiles`).toHaveLength(0);
+    expect(await db`select id from behavioral_campaigns`).toHaveLength(0);
+    expect(await db`select id from behavioral_insights`).toHaveLength(0);
+    expect(await recoverJobs(db, expired)).toBe(1);
+    const retry = new Date(expired.getTime() + 30_000);
+    expect(await runNext({ db, signal: signal(), now: () => retry })).toBe(true);
+    expect(await db`select attempts,state,result from jobs where id=${id}`).toEqual([
+      {
+        attempts: 2,
+        state: 'done',
+        result: { profiles: 2, insights: 2, campaigns: 1, cross_layer_enriched: 0 },
+      },
+    ]);
+    expect(await db`select id from behavioral_profiles`).toHaveLength(2);
+    expect(await db`select id from behavioral_campaigns`).toHaveLength(1);
+    expect(await db`select id from behavioral_insights`).toHaveLength(2);
+  }));
+
+it('releases a cancelled analysis even while another run holds the analysis lock', () =>
+  withRuntimeTestDb(async (db, owner) => {
+    const { id } = await enqueueJob({ db, actor, now }, { kind: 'behavior.analyze' });
+    let pending: Promise<boolean> | undefined;
+    try {
+      await owner.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(hashtextextended('behavioral-analysis', 0))`;
+        pending = runNext({ db, now: () => now, signal: signal(), limitMs: 150 });
+        await vi.waitFor(
+          async () => {
+            expect(await tx`select state,error from jobs where id=${id}`).toEqual([
+              { state: 'queued', error: QUEUE_ERROR.timed_out },
+            ]);
+          },
+          { timeout: 3000 }
+        );
+      });
+    } finally {
+      await pending;
+    }
+  }));
+
 it('stops renewal on abort and escalates if a handler ignores cancellation', () =>
   withRuntimeTestDb(async (db) => {
     const { id } = await enqueueJob(
@@ -175,7 +237,7 @@ it('cancels a pending renewal on shutdown and releases the job for retry', () =>
     ]);
   }));
 
-it('abandons a lost lease without changing the replacement worker’s result', () =>
+it('abandons a lost lease without changing the result of the replacement worker', () =>
   withRuntimeTestDb(async (db) => {
     const { id } = await enqueueJob({ db, actor, now }, { kind: 'baselines.refresh' });
     const stalled = vi.fn();

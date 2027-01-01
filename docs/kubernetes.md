@@ -16,15 +16,15 @@ You can deploy using either of two paths:
 Verify the signed GHCR container digests before deploying:
 
 ```sh
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v1.5.0 --owner eventools-io
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v1.5.0 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v2.1.0 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v2.1.0 --owner eventools-io
 ```
 
-Both paths below work identically with either the OCI registry chart (`oci://ghcr.io/eventools-io/charts/panoptes --version 1.5.0`) or a local checkout (`./charts/panoptes`).
+Both paths below work identically with either the OCI registry chart (`oci://ghcr.io/eventools-io/charts/panoptes --version 2.1.0`) or a local checkout (`./charts/panoptes`).
 
 ## Path A: Fastest single-cluster install (built-in PostgreSQL 17)
 
-When `postgresql.enabled=true`, the chart deploys a hardened single-instance PostgreSQL 17 StatefulSet (`postgres:17@sha256:...`, non-root UID `999`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `PGDATA=/var/lib/postgresql/data/pgdata`, PVC-backed storage, SCRAM-SHA-256 authentication, and a strict NetworkPolicy allowing TCP `5432` only from Panoptes pods). You do not need to assemble DSN strings manually.
+When `postgresql.enabled=true`, the chart deploys a hardened single-instance PostgreSQL 17 StatefulSet (`postgres:17@sha256:...`, non-root UID `999`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `PGDATA=/var/lib/postgresql/data/pgdata`, PVC-backed storage, SCRAM-SHA-256 authentication, and a strict NetworkPolicy allowing TCP `5432` only from Panoptes pods). You do not need to assemble DSN strings manually. The bundled database stays on PostgreSQL 17 while Compose uses 19. Changing `postgresql.image` to a new major does not move its data, and the pod will not start on the old files.
 
 Generate two URL-safe passwords (`[a-zA-Z0-9._~-]`, 16 to 128 characters; always use `openssl rand -hex 24`, not `openssl rand -base64`) and install in two commands:
 
@@ -36,7 +36,7 @@ kubectl -n panoptes create secret generic panoptes-postgresql \
   --from-literal=PANOPTES_APP_DB_PASSWORD="$(openssl rand -hex 24)"
 
 helm upgrade --install panoptes oci://ghcr.io/eventools-io/charts/panoptes \
-  --version 1.5.0 \
+  --version 2.1.0 \
   --namespace panoptes \
   --set postgresql.enabled=true \
   --set config.publicUrl=http://127.0.0.1:58080 \
@@ -180,7 +180,9 @@ networkPolicy:
 
 For authorized [internal red-team workflows](./redteam.md), set `scanner.engines.redteam: true` explicitly. Workflow acknowledgement, exact scope, safe-probe, and model-review boundaries still apply; the default remains off.
 
-For authorized safe probes, add only the target-specific egress required by the workflow with `networkPolicy.extraEgress`. For example, allow TCP `8080` to a private target CIDR and TCP `443` to one public address:
+Red-team model agents run in the worker. Scanner provider key files and gateway identity are mounted only with `scanner.engines.deepAudit=true`; enabling `scanner.engines.redteam` alone grants neither. Repository builds require working Linux Bubblewrap namespaces and a dedicated delegated cgroup-v2 runner; the default scanner pod does not provide that delegation and blocks build actions. Do not grant broader capabilities or mount the host cgroup hierarchy into this pod. The build runner cannot use target egress.
+
+For authorized safe probes and separately acknowledged offensive HTTP actions, add only the target-specific egress required by the workflow with `networkPolicy.extraEgress`. For example, allow TCP `8080` to a private target CIDR and TCP `443` to one public address:
 
 ```yaml
 networkPolicy:
@@ -205,7 +207,7 @@ Deploy Panoptes with Helm. In external-database mode, `job-migrate.yaml` creates
 
 ```sh
 helm upgrade --install panoptes oci://ghcr.io/eventools-io/charts/panoptes \
-  --version 1.5.0 \
+  --version 2.1.0 \
   --namespace panoptes \
   --values values-prod.yaml \
   --wait
@@ -546,7 +548,21 @@ printf '%s\n' 'REPLACE_WITH_STRONG_PASSWORD' | kubectl -n panoptes exec -i deplo
 
 Before every upgrade, take a verified logical PostgreSQL backup per [backup and recovery](recovery.md), pin the exact GHCR digest (`image.digest` and `scanner.image.digest`), and run `helm upgrade` so the `pre-upgrade` migration hook completes before rolling pods.
 
+Charts before 2.0.0 put their version into the volume claim template of the built-in PostgreSQL (`postgresql.enabled=true`). Kubernetes refuses any change there, so `helm upgrade` to a new chart version failed after the migrations had run. From 2.0.0 on, the chart reads the live StatefulSet and keeps its labels, so `helm upgrade` works from any earlier chart. Tools that apply the output of `helm template`, such as Argo CD, cannot read the live object. With those, delete the old StatefulSet once, for the first sync to chart 2.0.0 or later. This keeps the database pod and the volume. Kubernetes does not let anyone change the finished migration Job either, so delete it before every sync to another chart version:
+
+1. Pause automated sync. With `selfHeal: true`, Argo CD can otherwise put the old StatefulSet back.
+2. Set the new chart version, `targetRevision` in Argo CD.
+3. Run the commands below, then sync. Later versions need only the second one.
+4. Turn automated sync on again.
+
+```sh
+kubectl -n panoptes delete statefulset panoptes-postgresql --cascade=orphan
+kubectl -n panoptes delete job panoptes-migrate-1 --ignore-not-found
+```
+
 ## Troubleshooting
+
+If **Analyze behavioral activity** is missing from **Jobs**, check the worker and recent event intake. The scheduler coordinates replicas through PostgreSQL and waits one hour after a failed run. A worker that loses its lease rolls back the analysis.
 
 Both `job-migrate` and `deployment-api` emit secret-safe diagnostic codes and reasons on startup failure without logging URLs, passwords, or SQL. Inspect logs with `kubectl -n panoptes logs job/<job-name>` or `kubectl -n panoptes logs deploy/panoptes-api`.
 
@@ -555,6 +571,8 @@ Both `job-migrate` and `deployment-api` emit secret-safe diagnostic codes and re
 | `serviceaccount "panoptes" not found` on `helm install` | Installing chart `<= 1.1.0` where `job-migrate` referenced the non-hook release ServiceAccount.                 | Upgrade to chart `>= 1.1.2`, which emits an ephemeral `<fullname>-migrate` hook ServiceAccount (weight `-10`) before `job-migrate` (weight `-5`).                         |
 | `CrashLoopBackOff` or `/healthz` HTTP `403`             | Running image `v1.1.0` (which rejected container-bridge kubelet peers on `/healthz`) or curling via Ingress.    | Use image `>= v1.1.2` (chart default), verify probe `Host: 127.0.0.1:58080`, and test `/healthz` via `kubectl port-forward` with `-H "Host: 127.0.0.1:58080"`.            |
 | `job-migrate` fails with password, `42501`, or TLS code | Base64 password chars, non-superuser CloudNativePG `-app` DSN, or self-signed Postgres CA.                      | Generate passwords with `openssl rand -hex 24`, use `<cluster>-superuser` for `DATABASE_URL`, and configure `NODE_EXTRA_CA_CERTS` or `sslmode` per Path B.                |
+| `updates to statefulset spec ... are forbidden`         | Built-in PostgreSQL installed by a chart `< 2.0.0`, upgraded to another chart below 2.0.0 or by Argo CD.        | Upgrade to chart `>= 2.0.0`. With Argo CD, first follow the one-time step in [Verify health and upgrades](#verify-health-and-upgrades).                                   |
+| API restarts, `config.publicUrl` is `http://127.0.0.1`  | Chart `< 2.0.0`. The API wants a private folder for ChatGPT sign-in, and the volume it got was open to others.  | Upgrade to chart `>= 2.0.0`.                                                                                                                                              |
 | Database timeout/refused via LoadBalancer URI           | Hairpin NAT (`externalTrafficPolicy: Local`) on k3s/MetalLB or NetworkPolicy pod/CIDR mismatch on LB IP.        | Point `DATABASE_URL` and `PANOPTES_APP_DATABASE_URL` at cluster-internal Service DNS (`<svc>.<ns>.svc.cluster.local:5432`) and match pods with `databasePodSelector`.     |
 | `504 Gateway Timeout` through Ingress or LoadBalancer   | Default-deny `NetworkPolicy` blocks the Ingress controller namespace or external LB traffic.                    | Set `networkPolicy.ingressControllerNamespaceSelector`, `networkPolicy.ingressFrom`, or `service.type=LoadBalancer`; verify with temporary `networkPolicy.enabled=false`. |
 | `ENOTFOUND` or `EAI_AGAIN` DNS lookup failures          | Non-root CoreDNS listening on port `5353` (GKE Autopilot, Talos, hardened k3s, OpenShift, Cilium).              | Upgrade to chart `>= 1.1.2`, which allows UDP and TCP `5353` alongside `53` in `-dns-and-db`.                                                                             |

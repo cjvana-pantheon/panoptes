@@ -1,6 +1,6 @@
 // Authorized internal red-team panel, hosted by the Pentests screen.
 
-import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react';
+import { type FormEvent, type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useLoad } from '../load.js';
 import {
   Button,
@@ -25,12 +25,13 @@ import {
   redteamActionResultSchema,
   redteamArtifactItemSchema,
   redteamReportResultSchema,
-  redteamOffensiveDraftItemSchema,
+  redteamOffensiveStepInputSchema,
   redteamSurfaceItemSchema,
   redteamWorkflowDetailSchema,
   redteamWorkflowItemSchema,
   redteamWorkflowsListSchema,
   type RedteamOffensiveDraftItem,
+  type RedteamOffensiveStepInput,
   type RedteamWorkflowDetail,
   type RedteamWorkflowItem,
 } from './redteam-api.js';
@@ -52,9 +53,19 @@ function text(value: { text: string } | string | null | undefined): string {
   return typeof value === 'string' ? value : (value?.text ?? '');
 }
 
-function parseOffensiveSteps(raw: string): RedteamOffensiveDraftItem[] {
-  return redteamOffensiveDraftItemSchema.array().parse(JSON.parse(raw));
+export function parseOffensiveSteps(raw: string): RedteamOffensiveStepInput[] {
+  return redteamOffensiveStepInputSchema.array().min(1).max(8).parse(JSON.parse(raw));
 }
+
+const detailLists = ['surfaces', 'checks', 'evidence', 'findings', 'artifacts'] as const;
+type DetailList = (typeof detailLists)[number];
+const detailInputs = {
+  surfaces: 'surface',
+  checks: 'check',
+  evidence: 'evidence',
+  findings: 'finding',
+  artifacts: 'artifact',
+} as const;
 
 function parseScopes(raw: string): { pattern: string; exclude: boolean }[] {
   return raw
@@ -107,14 +118,18 @@ function toneForStatus(status: string): Tone {
 function CheckTable({
   detail,
   onReview,
+  busy,
+  statuses,
+  onSelect,
+  onSaved,
 }: {
   detail: RedteamWorkflowDetail;
-  onReview: (id: string, status: string) => void;
+  onReview: (id: string, status: string, onSaved: () => void) => void;
+  busy: boolean;
+  statuses: Readonly<Record<string, string>>;
+  onSelect: (id: string, status: string) => void;
+  onSaved: (id: string) => void;
 }) {
-  const [statuses, setStatuses] = useState<Record<string, string>>({});
-  useEffect(() => {
-    setStatuses(Object.fromEntries(detail.checks.map((check) => [check.id, check.status])));
-  }, [detail.checks]);
   return (
     <TableFrame label="Red-team coverage checks">
       <thead>
@@ -133,12 +148,12 @@ function CheckTable({
           const evidence = detail.evidence.filter((item) => item.check_id === check.id);
           return (
             <tr key={check.id}>
-              <td className={TD}>
+              <td className={`${TD} min-w-40`}>
                 <strong>{check.check_class}</strong>
                 <br />
                 <span className="text-xs text-muted">{text(check.rationale)}</span>
               </td>
-              <td className={TD}>
+              <td className={`${TD} min-w-40`}>
                 {surface ? (
                   <>
                     <span>{surface.kind}</span>
@@ -149,10 +164,10 @@ function CheckTable({
                   check.surface_id
                 )}
               </td>
-              <td className={TD}>
+              <td className={`${TD} whitespace-nowrap`}>
                 {check.risk_score} / {check.priority}
               </td>
-              <td className={TD}>
+              <td className={`${TD} min-w-48`}>
                 <StatusPill tone={toneForStatus(check.status)}>{check.status}</StatusPill>
                 {check.unblock_reason ? (
                   <p className="text-xs text-muted">{text(check.unblock_reason)}</p>
@@ -180,15 +195,17 @@ function CheckTable({
                   )}
                 </details>
               </td>
-              <td className={TD}>{check.required_principals}</td>
-              <td className={TD}>
+              <td className={`${TD} whitespace-nowrap`}>{check.required_principals}</td>
+              <td className={`${TD} min-w-48`}>
+                <StatusPill tone={toneForStatus(check.review_status)}>
+                  Human review: {check.review_status}
+                </StatusPill>
                 <select
                   className={INPUT}
+                  disabled={busy}
                   aria-label={`Review ${check.check_class}`}
                   value={statuses[check.id] ?? check.status}
-                  onChange={(event) =>
-                    setStatuses((current) => ({ ...current, [check.id]: event.target.value }))
-                  }
+                  onChange={(event) => onSelect(check.id, event.target.value)}
                 >
                   {[
                     'todo',
@@ -205,9 +222,13 @@ function CheckTable({
                 <Button
                   className="mt-2"
                   disabled={
-                    check.status === 'finding' && (statuses[check.id] ?? check.status) === 'finding'
+                    busy ||
+                    (check.status === 'finding' &&
+                      (statuses[check.id] ?? check.status) === 'finding')
                   }
-                  onClick={() => onReview(check.id, statuses[check.id] ?? check.status)}
+                  onClick={() =>
+                    onReview(check.id, statuses[check.id] ?? check.status, () => onSaved(check.id))
+                  }
                 >
                   Save review
                 </Button>
@@ -230,11 +251,26 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
   const [surfaceOpen, setSurfaceOpen] = useState(false);
   const [artifactOpen, setArtifactOpen] = useState(false);
   const [acceptCandidate, setAcceptCandidate] = useState<string | null>(null);
+  const acceptedDraft = useRef(false);
+  const draftHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (acceptCandidate !== null || !acceptedDraft.current) return;
+    acceptedDraft.current = false;
+    draftHeading.current?.focus({ preventScroll: true });
+  }, [acceptCandidate]);
   const [selectedId, setSelectedId] = useState('');
+  const [checkSelections, setCheckSelections] = useState<{
+    workflowId: string;
+    values: Record<string, string>;
+  }>({ workflowId: '', values: {} });
   const [agentPages, setAgentPages] = useState<{ workflowId: string; cursors: string[] }>({
     workflowId: '',
     cursors: [],
   });
+  const [detailPages, setDetailPages] = useState<{
+    workflowId: string;
+    cursors: Partial<Record<DetailList, string[]>>;
+  }>({ workflowId: '', cursors: {} });
   const [agentProvider, setAgentProvider] = useState<(typeof providerOptions)[number]>('');
   const [agentProfile, setAgentProfile] =
     useState<(typeof profileOptions)[number]>('investigation');
@@ -317,6 +353,14 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
   const agentCursors =
     active !== null && agentPages.workflowId === active.id ? agentPages.cursors : [];
   const agentCursor = agentCursors.at(-1);
+  const listCursors = active && detailPages.workflowId === active.id ? detailPages.cursors : {};
+  const detailPageQuery: Record<string, string | number> = {};
+  for (const list of detailLists) {
+    const input = detailInputs[list];
+    const cursor = listCursors[list]?.at(-1);
+    detailPageQuery[`${input}_limit`] = 50;
+    if (cursor !== undefined) detailPageQuery[`${input}_cursor`] = cursor;
+  }
   const detailLoad = useLoad(
     () =>
       active
@@ -325,15 +369,50 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
             {
               id: active.id,
               agent_limit: 50,
+              ...detailPageQuery,
               ...(agentCursor === undefined ? {} : { agent_cursor: agentCursor }),
             },
             redteamWorkflowDetailSchema
           )
         : Promise.resolve(null),
-    JSON.stringify({ workflowId: active?.id ?? '', agentCursor: agentCursor ?? null }),
+    JSON.stringify({
+      workflowId: active?.id ?? '',
+      agentCursor: agentCursor ?? null,
+      ...detailPageQuery,
+    }),
     { enabled: active !== null }
   );
   const detail = detailLoad.data;
+
+  function listPager(list: DetailList): ReactNode {
+    const cursors = listCursors[list] ?? [];
+    const next = detail?.[`${list}_next_cursor`];
+    if (cursors.length === 0 && !next) return null;
+    function move(nextCursors: string[]): void {
+      if (!active) return;
+      setDetailPages({
+        workflowId: active.id,
+        cursors: { ...listCursors, [list]: nextCursors },
+      });
+    }
+    return (
+      <div role="group" aria-label={`${list[0]?.toUpperCase()}${list.slice(1)} pages`}>
+        <p className="text-sm font-medium">
+          {list[0]?.toUpperCase()}
+          {list.slice(1)} pages
+        </p>
+        <Pager
+          canPrevious={cursors.length > 0}
+          canNext={next !== null && next !== undefined}
+          busy={detailLoad.loading || action.busy}
+          onPrevious={() => move(cursors.slice(0, -1))}
+          onNext={() => {
+            if (next) move([...cursors, next]);
+          }}
+        />
+      </div>
+    );
+  }
 
   function reload(): void {
     workflowsLoad.reload();
@@ -356,6 +435,17 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
         actionSchema
       );
       return 'Recorded active-testing acknowledgement. Start remains a separate action.';
+    });
+  }
+  function revokeConsent(): void {
+    if (!active) return;
+    perform(async () => {
+      await api.call(
+        'redteam.workflow_update',
+        { id: active.id, write_acknowledged: false },
+        actionSchema
+      );
+      return 'Revoked execution consent. Future dispatches are blocked; an in-flight request or build may finish.';
     });
   }
   function start(): void {
@@ -396,27 +486,35 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
   }
   function queueOffensiveDraft(draft: RedteamOffensiveDraftItem): void {
     if (!active) return;
-    const payload = {
-      ...draft,
-      ...(draft.steps === undefined
-        ? {}
-        : {
-            steps: draft.steps.map((step) => ({
-              ...step,
-              path: text(step.path),
-              ...(step.body_template === undefined
-                ? {}
-                : { body_template: text(step.body_template) }),
-            })),
-          }),
-      ...(draft.body_template === undefined ? {} : { body_template: text(draft.body_template) }),
-      workflow_id: active.id,
-      acknowledged: true,
-    };
-    perform(async () => {
-      await api.call('redteam.offensive_queue', payload, actionSchema);
-      return `Queued ${draft.action} for authorized execution.`;
+    setOffensiveForm({
+      action: draft.action,
+      surface_id: draft.surface_id ?? '',
+      principal_ids: draft.principal_ids ?? [],
+      attempts: String(draft.attempts ?? 10),
+      command:
+        draft.command === 'npm run build' || draft.command === 'yarn build'
+          ? draft.command
+          : 'pnpm build',
+      steps: JSON.stringify(
+        (draft.steps ?? []).map((step) => ({
+          ...step,
+          path: text(step.path),
+          ...(step.body_template === undefined ? {} : { body_template: text(step.body_template) }),
+        })),
+        null,
+        2
+      ),
+      body_template: text(draft.body_template),
+      content_type:
+        draft.content_type === 'application/x-www-form-urlencoded' ||
+        draft.content_type === 'text/plain'
+          ? draft.content_type
+          : 'application/json',
+      acknowledge: false,
     });
+    action.reset();
+    setFormError(null);
+    setOffensiveOpen(true);
   }
   function submitOffensive(event: FormEvent): void {
     event.preventDefault();
@@ -467,6 +565,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
   }
   function reviewAgent(id: string, decision: 'accepted' | 'rejected'): void {
     if (decision === 'accepted') {
+      action.reset();
       setAcceptCandidate(id);
       return;
     }
@@ -478,9 +577,10 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
   function confirmAccept(): void {
     if (acceptCandidate === null) return;
     const id = acceptCandidate;
-    setAcceptCandidate(null);
     perform(async () => {
       await api.call('redteam.agent_review', { id, decision: 'accepted' }, actionSchema);
+      acceptedDraft.current = true;
+      setAcceptCandidate(null);
       return 'Accepted agent draft.';
     });
   }
@@ -490,7 +590,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
       return `${decision} surface.`;
     });
   }
-  function reviewCheck(id: string, status: string): void {
+  function reviewCheck(id: string, status: string, onSaved: () => void): void {
     perform(async () => {
       await api.call(
         'redteam.check_update',
@@ -503,6 +603,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
         },
         actionSchema
       );
+      onSaved();
       return `Saved ${status} review.`;
     });
   }
@@ -640,7 +741,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
   const pendingSurfaces =
     detail?.surfaces.filter((surface) => surface.review_status === 'pending') ?? [];
   return (
-    <div className="parity-page flex flex-col gap-4">
+    <div className="parity-page ph-no-capture flex min-w-0 flex-col gap-4 [overflow-wrap:anywhere]">
       <ScreenHeader
         title="Internal red team"
         chips={
@@ -650,15 +751,23 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           </>
         }
       >
-        <Button onClick={onClose}>Engagements &amp; retests</Button>
-        <Button onClick={reload} busy={workflowsLoad.loading || detailLoad.loading}>
+        <Button disabled={action.busy} onClick={onClose}>
+          Engagements &amp; retests
+        </Button>
+        <Button
+          onClick={reload}
+          disabled={action.busy}
+          busy={workflowsLoad.loading || detailLoad.loading || engagementsLoad.loading}
+        >
           Refresh
         </Button>
         {isAdmin ? (
           <Button
             variant="primary"
+            disabled={action.busy}
             onClick={() => {
               setFormError(null);
+              action.reset();
               setCreateOpen(true);
             }}
           >
@@ -688,6 +797,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           <select
             id={`${createId}-workflow`}
             className={INPUT}
+            disabled={action.busy}
             value={active?.id ?? ''}
             onChange={(event) => setSelectedId(event.target.value)}
           >
@@ -704,37 +814,64 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
         </Field>
         {active ? (
           <>
+            <p className="text-sm">
+              Engagement:{' '}
+              {text(
+                engagements.find((engagement) => engagement.id === active.engagement_id)?.title
+              ) || active.engagement_id}
+            </p>
             <StatusPill tone={toneForStatus(active.stage)}>{active.stage}</StatusPill>
             {isAdmin ? (
               <>
                 {!active.write_acknowledged ? (
-                  <Button onClick={acknowledge}>Acknowledge active testing</Button>
-                ) : null}
-                <Button onClick={start} disabled={!active.write_acknowledged}>
+                  <Button disabled={action.busy} onClick={acknowledge}>
+                    Acknowledge active testing
+                  </Button>
+                ) : (
+                  <Button disabled={action.busy} onClick={revokeConsent}>
+                    Revoke execution consent
+                  </Button>
+                )}
+                <Button onClick={start} disabled={action.busy || !active.write_acknowledged}>
                   Start
                 </Button>
-                <Button onClick={test}>Safe probes</Button>
+                <Button disabled={action.busy || !active.write_acknowledged} onClick={test}>
+                  Safe probes
+                </Button>
                 <Button
                   onClick={() => {
                     setFormError(null);
+                    action.reset();
+                    setOffensiveForm((current) => ({ ...current, acknowledge: false }));
                     setOffensiveOpen(true);
                   }}
-                  disabled={!active.write_acknowledged}
+                  disabled={action.busy || !active.write_acknowledged}
                 >
                   Offensive action
                 </Button>
-                <Button onClick={() => queueAgent('recon')}>Recon agent</Button>
+                <Button disabled={action.busy} onClick={() => queueAgent('recon')}>
+                  Recon agent
+                </Button>
               </>
             ) : null}
-            <Button onClick={report}>Report</Button>
+            <Button disabled={action.busy} onClick={report}>
+              Report
+            </Button>
           </>
         ) : null}
       </div>
+      {active && isAdmin ? (
+        <p className="text-xs text-muted">
+          Revoking execution consent blocks future dispatches. An in-flight request or build may
+          finish. Recon drafts remain available without active-testing consent.
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-end gap-2">
         <Field label="Agent provider (blank = active)" htmlFor={`${createId}-provider`}>
           <select
             id={`${createId}-provider`}
             className={INPUT}
+            disabled={action.busy || !isAdmin}
             value={agentProvider}
             onChange={(event) =>
               setAgentProvider(event.target.value as (typeof providerOptions)[number])
@@ -751,6 +888,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           <select
             id={`${createId}-profile`}
             className={INPUT}
+            disabled={action.busy || !isAdmin}
             value={agentProfile}
             onChange={(event) =>
               setAgentProfile(event.target.value as (typeof profileOptions)[number])
@@ -765,8 +903,26 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
         </Field>
         {active ? (
           <>
-            <Button onClick={() => setSurfaceOpen(true)}>Add surface</Button>
-            <Button onClick={() => setArtifactOpen(true)}>Record artifact</Button>
+            <Button
+              disabled={action.busy}
+              onClick={() => {
+                action.reset();
+                setFormError(null);
+                setSurfaceOpen(true);
+              }}
+            >
+              Add surface
+            </Button>
+            <Button
+              disabled={action.busy}
+              onClick={() => {
+                action.reset();
+                setFormError(null);
+                setArtifactOpen(true);
+              }}
+            >
+              Record artifact
+            </Button>
           </>
         ) : null}
       </div>
@@ -827,6 +983,22 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
               </div>
             </div>
           </section>
+          <section aria-label="Workflow surfaces">
+            <h2 className="text-lg font-semibold">Surfaces</h2>
+            {detail.surfaces.length === 0 ? (
+              <p className="text-sm text-muted">No surfaces on this page.</p>
+            ) : (
+              detail.surfaces.map((surface) => (
+                <div key={surface.id} className="border-b border-line py-2 text-sm">
+                  {surface.method ?? surface.kind} {text(surface.location)}{' '}
+                  <StatusPill tone={toneForStatus(surface.review_status)}>
+                    {surface.review_status}
+                  </StatusPill>
+                  {surface.note ? <p className="text-xs text-muted">{text(surface.note)}</p> : null}
+                </div>
+              ))
+            )}
+          </section>
           {pendingSurfaces.length > 0 ? (
             <section>
               <h2 className="text-lg font-semibold">Agent-suggested surfaces</h2>
@@ -838,8 +1010,19 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                   <span>
                     {surface.kind} {text(surface.location)}
                   </span>
-                  <Button onClick={() => reviewSurface(surface.id, 'accepted')}>Accept</Button>
-                  <Button onClick={() => reviewSurface(surface.id, 'rejected')}>Reject</Button>
+                  <span className="text-xs text-muted">{text(surface.note)}</span>
+                  <Button
+                    disabled={action.busy}
+                    onClick={() => reviewSurface(surface.id, 'accepted')}
+                  >
+                    Accept
+                  </Button>
+                  <Button
+                    disabled={action.busy}
+                    onClick={() => reviewSurface(surface.id, 'rejected')}
+                  >
+                    Reject
+                  </Button>
                 </div>
               ))}
             </section>
@@ -852,16 +1035,41 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                   onClick={() =>
                     queueAgent('hunt', detail.checks[0]?.id, detail.checks[0]?.surface_id)
                   }
-                  disabled={detail.checks.length === 0}
+                  disabled={action.busy || !active.write_acknowledged || detail.checks.length === 0}
                 >
                   Hunt first check
                 </Button>
               ) : null}
             </div>
-            <CheckTable detail={detail} onReview={reviewCheck} />
+            <CheckTable
+              key={active?.id}
+              detail={detail}
+              onReview={reviewCheck}
+              busy={action.busy || detailLoad.loading}
+              statuses={checkSelections.workflowId === active?.id ? checkSelections.values : {}}
+              onSelect={(id, status) => {
+                if (!active) return;
+                setCheckSelections((current) => ({
+                  workflowId: active.id,
+                  values: {
+                    ...(current.workflowId === active.id ? current.values : {}),
+                    [id]: status,
+                  },
+                }));
+              }}
+              onSaved={(id) => {
+                setCheckSelections((current) => {
+                  const values = { ...current.values };
+                  delete values[id];
+                  return { ...current, values };
+                });
+              }}
+            />
           </section>
           <section>
-            <h2 className="text-lg font-semibold">Agent drafts</h2>
+            <h2 ref={draftHeading} tabIndex={-1} className="text-lg font-semibold">
+              Agent drafts
+            </h2>
             {agentRuns.length === 0 ? (
               <p className="text-sm text-muted">No agent runs.</p>
             ) : (
@@ -875,10 +1083,13 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                     <strong>{run.role}</strong>
                     <span className="text-xs text-muted">
                       {run.provider ? text(run.provider) : 'provider not recorded'} /{' '}
-                      {run.requested_profile}
+                      {run.requested_profile}; model:{' '}
+                      {run.model_used ? text(run.model_used) : 'not recorded'}; billed:{' '}
+                      {run.billed_micros} micro-dollars
                     </span>
                     {isAdmin && run.check_id ? (
                       <Button
+                        disabled={action.busy || !active?.write_acknowledged}
                         onClick={() =>
                           queueAgent(
                             'verify',
@@ -922,6 +1133,9 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                               {run.output.new_surfaces.map((surface, index) => (
                                 <li key={`${surface.kind}:${text(surface.location)}:${index}`}>
                                   {surface.kind} {text(surface.location)}
+                                  <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                                    {JSON.stringify(surface, null, 2)}
+                                  </pre>
                                 </li>
                               ))}
                             </ul>
@@ -939,9 +1153,15 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                                   <span>
                                     {draft.action} {draft.command ?? draft.surface_id ?? ''}
                                   </span>
+                                  <pre className="w-full whitespace-pre-wrap [overflow-wrap:anywhere]">
+                                    {JSON.stringify(draft, null, 2)}
+                                  </pre>
                                   {isAdmin && run.review_status === 'accepted' ? (
-                                    <Button onClick={() => queueOffensiveDraft(draft)}>
-                                      Queue action
+                                    <Button
+                                      disabled={action.busy || !active?.write_acknowledged}
+                                      onClick={() => queueOffensiveDraft(draft)}
+                                    >
+                                      Review and queue action
                                     </Button>
                                   ) : null}
                                 </li>
@@ -961,11 +1181,42 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                   )}
                   {run.review_status === 'pending' ? (
                     <div className="mt-2 flex flex-wrap gap-2">
-                      <Button onClick={() => reviewAgent(run.id, 'accepted')}>Accept draft</Button>
-                      <Button onClick={() => reviewAgent(run.id, 'rejected')}>Reject draft</Button>
+                      <Button
+                        disabled={action.busy}
+                        onClick={() => reviewAgent(run.id, 'accepted')}
+                      >
+                        Accept draft
+                      </Button>
+                      <Button
+                        disabled={action.busy}
+                        onClick={() => reviewAgent(run.id, 'rejected')}
+                      >
+                        Reject draft
+                      </Button>
                     </div>
                   ) : null}
                 </div>
+              ))
+            )}
+          </section>
+          <section>
+            <h2 className="text-lg font-semibold">Evidence</h2>
+            {detail.evidence.length === 0 ? (
+              <p className="text-sm text-muted">No evidence on this page.</p>
+            ) : (
+              detail.evidence.map((item) => (
+                <details key={item.id} className="border-b border-line py-2 text-sm">
+                  <summary>{text(item.summary)}</summary>
+                  <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    Request: {text(item.request_meta)}
+                  </pre>
+                  <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    Response: {text(item.response_meta)}
+                  </pre>
+                  <p>
+                    Check: {item.check_id ?? 'Workflow'}; digest: {item.digest_sha256}
+                  </p>
+                </details>
               ))
             )}
           </section>
@@ -980,6 +1231,10 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                     <strong>{text(finding.title)}</strong> - {finding.severity} /{' '}
                     {finding.confidence}
                     <p className="text-muted">{text(finding.impact)}</p>
+                    <p className="whitespace-pre-wrap">
+                      Reproduction: {text(finding.reproduction)}
+                    </p>
+                    <p className="whitespace-pre-wrap">Remediation: {text(finding.remediation)}</p>
                   </li>
                 ))}
               </ul>
@@ -992,7 +1247,11 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                 </div>
                 <p className="text-xs text-muted">Cleanup: {text(artifact.cleanup)}</p>
                 {artifact.status === 'open' ? (
-                  <Button className="mt-2" onClick={() => cleanupArtifact(artifact.id)}>
+                  <Button
+                    disabled={action.busy}
+                    className="mt-2"
+                    onClick={() => cleanupArtifact(artifact.id)}
+                  >
                     Mark cleaned
                   </Button>
                 ) : null}
@@ -1001,8 +1260,8 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           </section>
           {detail.truncated ? (
             <p className="text-sm text-warn" role="status">
-              Some detail lists are truncated. Use the agent draft pages for older drafts or
-              generate the coverage report for the remaining records.
+              Additional records are available. Use the pages for each list to review the remaining
+              surfaces, checks, evidence, findings, artifacts, and agent drafts.
             </p>
           ) : null}
         </>
@@ -1012,37 +1271,45 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
             ? 'Loading workflow details...'
             : 'Workflow details are unavailable. Retry or choose another page.'}
         </p>
-      ) : (
+      ) : workflowsLoad.loading ? (
+        <p className="text-sm text-muted" role="status">
+          Loading workflows...
+        </p>
+      ) : workflowsLoad.error ? null : (
         <p className="text-sm text-muted">
           Create a workflow to begin. Mapping is deterministic; no target traffic is sent by this
           panel.
         </p>
       )}
       {active ? (
-        <Pager
-          canPrevious={agentCursors.length > 0}
-          canNext={
-            detail?.agent_runs_next_cursor !== null && detail?.agent_runs_next_cursor !== undefined
-          }
-          busy={detailLoad.loading}
-          onPrevious={() => {
-            if (!active) return;
-            setAgentPages({
-              workflowId: active.id,
-              cursors: agentCursors.slice(0, -1),
-            });
-          }}
-          onNext={() => {
-            if (!active) return;
-            const next = detail?.agent_runs_next_cursor;
-            if (next)
+        <div role="group" aria-label="Agent draft pages">
+          <Pager
+            canPrevious={agentCursors.length > 0}
+            canNext={
+              detail?.agent_runs_next_cursor !== null &&
+              detail?.agent_runs_next_cursor !== undefined
+            }
+            busy={detailLoad.loading || action.busy}
+            onPrevious={() => {
+              if (!active) return;
               setAgentPages({
                 workflowId: active.id,
-                cursors: [...agentCursors, next],
+                cursors: agentCursors.slice(0, -1),
               });
-          }}
-        />
+            }}
+            onNext={() => {
+              if (!active) return;
+              const next = detail?.agent_runs_next_cursor;
+              if (next)
+                setAgentPages({
+                  workflowId: active.id,
+                  cursors: [...agentCursors, next],
+                });
+            }}
+          />
+        </div>
       ) : null}
+      {active ? detailLists.map((list) => <div key={list}>{listPager(list)}</div>) : null}
 
       <Dialog
         open={createOpen}
@@ -1054,6 +1321,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
         <form className="flex flex-col gap-3" onSubmit={submitCreate}>
           <Field label="PTaaS engagement" htmlFor={`${createId}-engagement`}>
             <select
+              disabled={action.busy}
               id={`${createId}-engagement`}
               className={INPUT}
               required
@@ -1072,6 +1340,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           </Field>
           <Field label="Workflow name" htmlFor={`${createId}-name`}>
             <input
+              disabled={action.busy}
               id={`${createId}-name`}
               className={INPUT}
               required
@@ -1082,6 +1351,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           <div className="grid gap-3 md:grid-cols-2">
             <Field label="Mode" htmlFor={`${createId}-mode`}>
               <select
+                disabled={action.busy}
                 id={`${createId}-mode`}
                 className={INPUT}
                 value={createForm.mode}
@@ -1093,6 +1363,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
             </Field>
             <Field label="Environment" htmlFor={`${createId}-environment`}>
               <select
+                disabled={action.busy}
                 id={`${createId}-environment`}
                 className={INPUT}
                 value={createForm.environment}
@@ -1109,6 +1380,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           <div className="grid gap-3 md:grid-cols-2">
             <Field label="Source repository (optional)" htmlFor={`${createId}-repo`}>
               <input
+                disabled={action.busy}
                 id={`${createId}-repo`}
                 className={INPUT}
                 value={createForm.source_repo}
@@ -1119,6 +1391,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
             </Field>
             <Field label="Branch" htmlFor={`${createId}-branch`}>
               <input
+                disabled={action.busy}
                 id={`${createId}-branch`}
                 className={INPUT}
                 value={createForm.source_branch}
@@ -1130,6 +1403,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           </div>
           <Field label="Base URL (optional for source-only drafts)" htmlFor={`${createId}-base`}>
             <input
+              disabled={action.busy}
               id={`${createId}-base`}
               className={INPUT}
               value={createForm.base_url}
@@ -1142,6 +1416,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
             hint="One rule per line: include example.test or exclude example.test/admin/*"
           >
             <textarea
+              disabled={action.busy}
               id={`${createId}-scopes`}
               className={INPUT}
               rows={4}
@@ -1162,6 +1437,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                   htmlFor={`${createId}-principal-${index}-name`}
                 >
                   <input
+                    disabled={action.busy}
                     id={`${createId}-principal-${index}-name`}
                     className={INPUT}
                     value={principal.name}
@@ -1170,6 +1446,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                 </Field>
                 <Field label="Role" htmlFor={`${createId}-principal-${index}-role`}>
                   <input
+                    disabled={action.busy}
                     id={`${createId}-principal-${index}-role`}
                     className={INPUT}
                     value={principal.role}
@@ -1178,6 +1455,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                 </Field>
                 <Field label="Tenant" htmlFor={`${createId}-principal-${index}-tenant`}>
                   <input
+                    disabled={action.busy}
                     id={`${createId}-principal-${index}-tenant`}
                     className={INPUT}
                     value={principal.tenant}
@@ -1189,6 +1467,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                   htmlFor={`${createId}-principal-${index}-authorization`}
                 >
                   <input
+                    disabled={action.busy}
                     id={`${createId}-principal-${index}-authorization`}
                     type="password"
                     autoComplete="new-password"
@@ -1200,11 +1479,15 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                   />
                 </Field>
                 <div className="flex items-end">
-                  <Button onClick={() => removePrincipal(index)}>Remove principal</Button>
+                  <Button disabled={action.busy} onClick={() => removePrincipal(index)}>
+                    Remove principal
+                  </Button>
                 </div>
               </div>
             ))}
-            <Button onClick={addPrincipal}>Add principal</Button>
+            <Button disabled={action.busy} onClick={addPrincipal}>
+              Add principal
+            </Button>
             <p className="text-xs text-muted">
               Authorization values are masked and cleared after successful creation. Use two tenants
               or roles for object/role checks.
@@ -1213,6 +1496,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           <div className="grid gap-3 md:grid-cols-3">
             <Field label="Execution" htmlFor={`${createId}-execution`}>
               <select
+                disabled={action.busy}
                 id={`${createId}-execution`}
                 className={INPUT}
                 value={createForm.execution_mode}
@@ -1228,6 +1512,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
             </Field>
             <Field label="Requests / second / host" htmlFor={`${createId}-rate`}>
               <input
+                disabled={action.busy}
                 id={`${createId}-rate`}
                 type="number"
                 min={1}
@@ -1241,6 +1526,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
             </Field>
             <Field label="Model budget (micro-dollars)" htmlFor={`${createId}-budget`}>
               <input
+                disabled={action.busy}
                 id={`${createId}-budget`}
                 type="number"
                 min={0}
@@ -1254,6 +1540,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           </div>
           <label className="flex items-center gap-2 text-sm">
             <input
+              disabled={action.busy}
               type="checkbox"
               checked={createForm.acknowledge}
               onChange={(event) =>
@@ -1269,7 +1556,9 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           ) : null}
           {action.feedback}
           <div className="flex justify-end gap-2">
-            <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
+            <Button disabled={action.busy} onClick={() => setCreateOpen(false)}>
+              Cancel
+            </Button>
             <Button type="submit" variant="primary" busy={action.busy}>
               Create draft
             </Button>
@@ -1286,6 +1575,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
         <form className="flex flex-col gap-3" onSubmit={submitArtifact}>
           <Field label="Artifact description" htmlFor={`${createId}-artifact-description`}>
             <input
+              disabled={action.busy}
               id={`${createId}-artifact-description`}
               className={INPUT}
               required
@@ -1297,6 +1587,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           </Field>
           <Field label="Cleanup instructions" htmlFor={`${createId}-artifact-cleanup`}>
             <textarea
+              disabled={action.busy}
               id={`${createId}-artifact-cleanup`}
               className={INPUT}
               rows={3}
@@ -1309,7 +1600,9 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           </Field>
           {action.feedback}
           <div className="flex justify-end gap-2">
-            <Button onClick={() => setArtifactOpen(false)}>Cancel</Button>
+            <Button disabled={action.busy} onClick={() => setArtifactOpen(false)}>
+              Cancel
+            </Button>
             <Button type="submit" variant="primary" busy={action.busy}>
               Record artifact
             </Button>
@@ -1326,6 +1619,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
         <form className="flex flex-col gap-3" onSubmit={submitSurface}>
           <Field label="Kind" htmlFor={`${surfaceId}-kind`}>
             <select
+              disabled={action.busy}
               id={`${surfaceId}-kind`}
               className={INPUT}
               value={surfaceForm.kind}
@@ -1354,6 +1648,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           </Field>
           <Field label="Location" htmlFor={`${surfaceId}-location`}>
             <input
+              disabled={action.busy}
               id={`${surfaceId}-location`}
               className={INPUT}
               required
@@ -1364,6 +1659,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           <div className="grid gap-3 md:grid-cols-2">
             <Field label="Method" htmlFor={`${surfaceId}-method`}>
               <select
+                disabled={action.busy}
                 id={`${surfaceId}-method`}
                 className={INPUT}
                 value={surfaceForm.method}
@@ -1379,6 +1675,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
             </Field>
             <Field label="Reach" htmlFor={`${surfaceId}-reach`}>
               <select
+                disabled={action.busy}
                 id={`${surfaceId}-reach`}
                 className={INPUT}
                 value={surfaceForm.reach}
@@ -1402,6 +1699,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           </div>
           <Field label="Note" htmlFor={`${surfaceId}-note`}>
             <textarea
+              disabled={action.busy}
               id={`${surfaceId}-note`}
               className={INPUT}
               value={surfaceForm.note}
@@ -1415,7 +1713,9 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           ) : null}
           {action.feedback}
           <div className="flex justify-end gap-2">
-            <Button onClick={() => setSurfaceOpen(false)}>Cancel</Button>
+            <Button disabled={action.busy} onClick={() => setSurfaceOpen(false)}>
+              Cancel
+            </Button>
             <Button type="submit" variant="primary" busy={action.busy}>
               Add surface
             </Button>
@@ -1432,6 +1732,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
         <form className="flex flex-col gap-3" onSubmit={submitOffensive}>
           <Field label="Action" htmlFor={`${createId}-offensive-action`}>
             <select
+              disabled={action.busy}
               id={`${createId}-offensive-action`}
               className={INPUT}
               value={offensiveForm.action}
@@ -1449,8 +1750,13 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
             </select>
           </Field>
           {offensiveForm.action === 'repository_build' ? (
-            <Field label="Allowlisted build command" htmlFor={`${createId}-offensive-command`}>
+            <Field
+              label="Allowlisted build command"
+              htmlFor={`${createId}-offensive-command`}
+              hint="The standard scanner image includes npm and pnpm. Yarn requires a custom toolchain."
+            >
               <select
+                disabled={action.busy}
                 id={`${createId}-offensive-command`}
                 className={INPUT}
                 value={offensiveForm.command}
@@ -1469,6 +1775,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           ) : (
             <Field label="Reviewed surface" htmlFor={`${createId}-offensive-surface`}>
               <select
+                disabled={action.busy}
                 id={`${createId}-offensive-surface`}
                 className={INPUT}
                 required
@@ -1498,6 +1805,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
               hint="Up to eight steps. Each step needs method, path, and optional body_template/content_type."
             >
               <textarea
+                disabled={action.busy}
                 id={`${createId}-offensive-steps`}
                 className={`${INPUT} ph-no-capture`}
                 rows={6}
@@ -1512,6 +1820,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           {offensiveForm.action === 'brute_force' ? (
             <Field label="Attempts (1-100)" htmlFor={`${createId}-offensive-attempts`}>
               <input
+                disabled={action.busy}
                 id={`${createId}-offensive-attempts`}
                 className={INPUT}
                 type="number"
@@ -1533,6 +1842,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                 .map((principal) => (
                   <label key={principal.id} className="flex items-center gap-2 text-sm">
                     <input
+                      disabled={action.busy}
                       type="checkbox"
                       checked={offensiveForm.principal_ids.includes(principal.id)}
                       onChange={(event) =>
@@ -1558,6 +1868,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                 hint="Optional placeholders: {{authorization}}, {{principal}}, {{role}}, {{tenant}}."
               >
                 <textarea
+                  disabled={action.busy}
                   id={`${createId}-offensive-body`}
                   className={`${INPUT} ph-no-capture`}
                   rows={3}
@@ -1569,6 +1880,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
               </Field>
               <Field label="Content type" htmlFor={`${createId}-offensive-content-type`}>
                 <select
+                  disabled={action.busy}
                   id={`${createId}-offensive-content-type`}
                   className={INPUT}
                   value={offensiveForm.content_type}
@@ -1590,6 +1902,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           ) : null}
           <label className="flex items-center gap-2 text-sm">
             <input
+              disabled={action.busy}
               type="checkbox"
               checked={offensiveForm.acknowledge}
               onChange={(event) =>
@@ -1605,7 +1918,9 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           ) : null}
           {action.feedback}
           <div className="flex justify-end gap-2">
-            <Button onClick={() => setOffensiveOpen(false)}>Cancel</Button>
+            <Button disabled={action.busy} onClick={() => setOffensiveOpen(false)}>
+              Cancel
+            </Button>
             <Button type="submit" variant="primary" busy={action.busy}>
               Queue offensive action
             </Button>
@@ -1623,8 +1938,11 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           Acceptance files a global pentest finding when the draft contains one and updates the
           linked check. This records a human review decision.
         </p>
+        {action.feedback}
         <div className="flex justify-end gap-2">
-          <Button onClick={() => setAcceptCandidate(null)}>Cancel</Button>
+          <Button disabled={action.busy} onClick={() => setAcceptCandidate(null)}>
+            Cancel
+          </Button>
           <Button variant="primary" onClick={confirmAccept} busy={action.busy}>
             Accept draft
           </Button>

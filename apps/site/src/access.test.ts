@@ -37,6 +37,8 @@ describe('shared desk sign-in', () => {
 
   it('opens once with an empty body, checks by GET and signs out locally before leaving Access', async () => {
     const { api, transport, onUnauthenticated, onTaskStart } = setup();
+    const setItem = vi.fn();
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem });
     const replace = vi.fn();
     const postMessage = vi.fn();
     const close = vi.fn();
@@ -64,6 +66,7 @@ describe('shared desk sign-in', () => {
       locks: { request: (_name: string, run: () => Promise<void>) => run() },
     });
     await signOutOfAccess();
+    expect(setItem).toHaveBeenCalledExactlyOnceWith('desk.signouts', '1');
     expect(postMessage).toHaveBeenCalledExactlyOnceWith('signed-out');
     expect(postMessage).toHaveBeenCalledBefore(replace);
     expect(close).toHaveBeenCalledTimes(1);

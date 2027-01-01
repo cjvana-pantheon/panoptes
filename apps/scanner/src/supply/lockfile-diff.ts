@@ -8,6 +8,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { parse as parseToml } from 'smol-toml';
 import { LineCounter, isMap, isPair, isScalar, isSeq, parseAllDocuments } from 'yaml';
+import { PNPM_5_KEY, npmAlias, yarnClassicName } from '../inventory/parse.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -59,6 +60,12 @@ export interface LockedPackage {
   integrity: string | null;
   /** All normalized integrity digests sorted lexicographically. */
   integrities: readonly string[];
+  /**
+   * Addresses of the lockfile entries behind this package that have no digest, '' when an entry has
+   * no address either. Set where one package stands for several entries: the digest of one entry
+   * says nothing about another.
+   */
+  unverifiedUrls?: readonly string[];
   /** Resolved download/registry/git URL when recorded in the lockfile. */
   resolvedUrl: string | null;
   /** Lowercase hostname parsed from resolvedUrl, or null when local/absent. */
@@ -498,14 +505,19 @@ function parsePnpmPackageKey(rawKey: string): {
   isUrlKey: boolean;
 } | null {
   let key = rawKey.trim();
-  if (key.startsWith('/')) key = key.slice(1);
-  if (key === '') return null;
   let peerSuffix: string | null = null;
   const parenIdx = key.indexOf('(');
-  if (parenIdx > 0) {
+  if (parenIdx > 1) {
     peerSuffix = key.slice(parenIdx);
     key = key.slice(0, parenIdx);
   }
+  // Lockfile 5: `/name/1.2.3`, its peers after a `_` (`/react-dom/17.0.2_react@17.0.2`).
+  const five = PNPM_5_KEY.exec(key);
+  if (five?.[1] !== undefined && five[2] !== undefined) {
+    return { name: five[1], version: five[2], peerSuffix: five[3] ?? peerSuffix, isUrlKey: false };
+  }
+  if (key.startsWith('/')) key = key.slice(1);
+  if (key === '') return null;
   const atIdx = key.indexOf('@', 1);
   if (atIdx > 0) {
     const name = key.slice(0, atIdx);
@@ -518,7 +530,7 @@ function parsePnpmPackageKey(rawKey: string): {
       SCP_GIT_URL_RE.test(version);
     return { name, version, peerSuffix, isUrlKey };
   }
-  // Legacy pnpm v5 `/name/1.2.3`
+  // A lockfile 5 key that starts with a registry's host: `npm.example.com/name/1.2.3`.
   const slashIdx = key.lastIndexOf('/');
   if (slashIdx > 0) {
     return {
@@ -546,6 +558,7 @@ export function parsePnpmLockfile(text: string, file = 'pnpm-lock.yaml'): Locked
     name: string;
     version: string;
     integrities: Set<string>;
+    unverifiedUrls: Set<string>;
     urls: Set<string>;
     gitUrl: string | null;
     dev: boolean;
@@ -568,6 +581,9 @@ export function parsePnpmLockfile(text: string, file = 'pnpm-lock.yaml'): Locked
   const pkgMap = new Map<string, RawPnpmPkg>();
   const snapshotDeps = new Map<string, RawSnapshot>();
   const patchedByKey = new Map<string, Set<string>>();
+  // Lockfiles 5 and 6 flag each package: `dev: true` or `dev: false`, and no flag on one that both
+  // groups install. Lockfile 9 has no flags at all.
+  let hasDevFlags = false;
 
   const ensurePkg = (rawKey: string): RawPnpmPkg | null => {
     const parsed = parsePnpmPackageKey(rawKey);
@@ -582,6 +598,7 @@ export function parsePnpmLockfile(text: string, file = 'pnpm-lock.yaml'): Locked
         name,
         version,
         integrities: new Set<string>(),
+        unverifiedUrls: new Set<string>(),
         urls: new Set<string>(),
         gitUrl: null,
         dev: false,
@@ -636,6 +653,9 @@ export function parsePnpmLockfile(text: string, file = 'pnpm-lock.yaml'): Locked
       const integrity = stringOf(resolution.integrity);
       if (integrity !== undefined && integrity.trim() !== '') {
         pkg.integrities.add(clampText(integrity.trim()));
+      } else {
+        const address = stringOf(resolution.tarball) ?? stringOf(resolution.repo) ?? '';
+        pkg.unverifiedUrls.add(clampText(address.trim()));
       }
       const tarball = stringOf(resolution.tarball);
       if (tarball !== undefined && tarball.trim() !== '') {
@@ -654,8 +674,9 @@ export function parsePnpmLockfile(text: string, file = 'pnpm-lock.yaml'): Locked
         pkg.gitUrl = 'git+unknown';
         pkg.urls.add(pkg.gitUrl);
       }
+      if (typeof entry.dev === 'boolean') hasDevFlags = true;
       if (entry.dev === true) pkg.dev = true;
-      else if (entry.dev === false) pkg.sawNonDev = true;
+      else pkg.sawNonDev = true;
       if (entry.optional === true) pkg.optional = true;
       else pkg.sawNonOptional = true;
 
@@ -730,7 +751,10 @@ export function parsePnpmLockfile(text: string, file = 'pnpm-lock.yaml'): Locked
     const isDirectDev = directDev.has(pkg.name);
     const isDirectOpt = directOptional.has(pkg.name);
     const direct = isDirectProd || isDirectDev || isDirectOpt;
-    const dev = (pkg.dev && !pkg.sawNonDev) || (isDirectDev && !isDirectProd && !isDirectOpt);
+    // One entry stands for every peer variant, so it is dev only when each of them is.
+    const dev = hasDevFlags
+      ? pkg.dev && !pkg.sawNonDev
+      : isDirectDev && !isDirectProd && !isDirectOpt;
     const optionalFromSnap = snap !== undefined && snap.sawOptionalTrue && !snap.sawNonOptional;
     const optional =
       (pkg.optional && !pkg.sawNonOptional) || optionalFromSnap || (isDirectOpt && !isDirectProd);
@@ -741,6 +765,7 @@ export function parsePnpmLockfile(text: string, file = 'pnpm-lock.yaml'): Locked
       version: pkg.version,
       integrity: sortedIntegrities.length > 0 ? clampText(sortedIntegrities.join('|'), 1024) : null,
       integrities: sortedIntegrities,
+      unverifiedUrls: [...pkg.unverifiedUrls].sort(),
       resolvedUrl,
       sourceHost,
       isGitOrUrl,
@@ -928,7 +953,10 @@ export function parsePackageLockfile(text: string, file = 'package-lock.json'): 
     for (const [name, rawEntry] of Object.entries(deps)) {
       if (results.length >= MAX_PACKAGES_PER_LOCKFILE) return;
       if (!isRecord(rawEntry)) continue;
-      const version = typeof rawEntry.version === 'string' ? clampText(rawEntry.version) : null;
+      const written = typeof rawEntry.version === 'string' ? clampText(rawEntry.version) : null;
+      // An alias keeps the package it installs in its version: `npm:lodash@4.17.20`.
+      const alias = written === null ? undefined : npmAlias(written);
+      const version = alias?.version ?? written;
       if (version !== null && version !== '') {
         const rawResolved =
           typeof rawEntry.resolved === 'string' && rawEntry.resolved.trim() !== ''
@@ -943,7 +971,7 @@ export function parsePackageLockfile(text: string, file = 'package-lock.json'): 
         const sourceHost = extractHostFromUrl(resolvedUrl);
         results.push({
           ecosystem: 'npm',
-          name: clampText(name),
+          name: clampText(alias?.name ?? name),
           version,
           integrity,
           integrities: integrity === null ? [] : [integrity],
@@ -983,6 +1011,7 @@ export function parseYarnLockfile(text: string, file = 'yarn.lock'): LockedPacka
     name: string;
     version: string;
     integrities: Set<string>;
+    unverifiedUrls: Set<string>;
     urls: Set<string>;
     deps: Set<string>;
     isGitOrUrl: boolean;
@@ -1001,6 +1030,7 @@ export function parseYarnLockfile(text: string, file = 'yarn.lock'): LockedPacka
         name,
         version,
         integrities: new Set<string>(),
+        unverifiedUrls: new Set<string>(),
         urls: new Set<string>(),
         deps: new Set<string>(),
         isGitOrUrl: false,
@@ -1064,6 +1094,7 @@ export function parseYarnLockfile(text: string, file = 'yarn.lock'): LockedPacka
         const pkg = ensurePkg(curName, curVersion);
         if (pkg !== null) {
           if (curIntegrity !== null) pkg.integrities.add(curIntegrity);
+          else pkg.unverifiedUrls.add(curResolved ?? '');
           if (curResolved !== null) {
             pkg.urls.add(curResolved);
             if (!isCanonicalSource('npm', curResolved, extractHostFromUrl(curResolved))) {
@@ -1088,19 +1119,19 @@ export function parseYarnLockfile(text: string, file = 'yarn.lock'): LockedPacka
         if (!trimmed.endsWith(':')) continue;
         flushClassic();
         const firstDesc = trimmed.slice(0, -1).split(',')[0] ?? '';
-        curName = descriptorName(firstDesc);
+        curName = yarnClassicName(unquoteScalar(firstDesc));
         continue;
       }
       if (curName === '') continue;
       const indent = line.length - line.trimStart().length;
       if (indent <= 2) {
         inDeps = trimmed === 'dependencies:' || trimmed === 'optionalDependencies:';
-        const verMatch = /^version\s+(.+)$/.exec(trimmed);
+        const verMatch = /^version\s+(\S.*)$/.exec(trimmed);
         if (verMatch?.[1] !== undefined) {
           curVersion = clampText(unquoteScalar(verMatch[1]));
           continue;
         }
-        const resMatch = /^resolved\s+(.+)$/.exec(trimmed);
+        const resMatch = /^resolved\s+(\S.*)$/.exec(trimmed);
         if (resMatch?.[1] !== undefined) {
           const full = unquoteScalar(resMatch[1]);
           const hashIdx = full.indexOf('#');
@@ -1111,14 +1142,14 @@ export function parseYarnLockfile(text: string, file = 'yarn.lock'): LockedPacka
           }
           continue;
         }
-        const intMatch = /^integrity\s+(.+)$/.exec(trimmed);
+        const intMatch = /^integrity\s+(\S.*)$/.exec(trimmed);
         if (intMatch?.[1] !== undefined) {
           curIntegrity = clampText(unquoteScalar(intMatch[1]));
         }
         continue;
       }
       if (inDeps) {
-        const depMatch = /^("[^"]+"|\S+)\s+(.+)$/.exec(trimmed);
+        const depMatch = /^("[^"]+"|\S+)\s+(\S.*)$/.exec(trimmed);
         if (depMatch?.[1] !== undefined && depMatch[2] !== undefined) {
           curDeps.push(`${unquoteScalar(depMatch[1])}@${unquoteScalar(depMatch[2])}`);
         }
@@ -1146,6 +1177,7 @@ export function parseYarnLockfile(text: string, file = 'yarn.lock'): LockedPacka
       version: pkg.version,
       integrity: sortedIntegrities.length > 0 ? clampText(sortedIntegrities.join('|'), 1024) : null,
       integrities: sortedIntegrities,
+      unverifiedUrls: [...pkg.unverifiedUrls].sort(),
       resolvedUrl,
       sourceHost,
       isGitOrUrl,
@@ -1637,6 +1669,7 @@ function exactSignature(pkg: LockedPackage): string {
   return JSON.stringify([
     pkg.version,
     integritiesDigest(pkg),
+    pkg.unverifiedUrls ?? [],
     pkg.resolvedUrl,
     pkg.hasInstallScript,
     pkg.peerSignature,
@@ -1659,6 +1692,58 @@ function sameIntegrity(a: LockedPackage, b: LockedPackage): boolean {
   return a.integrity === b.integrity;
 }
 
+/** True when an entry behind `after` has no digest, and an address no such entry had `before`. */
+function hasNewUnverifiedUrl(before: LockedPackage, after: LockedPackage): boolean {
+  const known = new Set(before.unverifiedUrls);
+  return (after.unverifiedUrls ?? []).some((url) => !known.has(url));
+}
+
+function digestAlgorithm(integrity: string): string {
+  return /^[a-z0-9]+/i.exec(integrity)?.[0].toLowerCase() ?? '';
+}
+
+/**
+ * Finds the entry a further copy of a known npm version changed from. That version has one tarball,
+ * so a digest that no old entry of it has is a change, and so is a new address without one. A digest
+ * of another algorithm cannot be compared.
+ */
+function changedCopyOf(
+  list: readonly LockedPackage[]
+): (pkg: LockedPackage) => LockedPackage | null {
+  const byVersion = new Map<
+    string,
+    {
+      first: LockedPackage;
+      digests: Set<string>;
+      algorithms: Set<string>;
+      urls: Set<string | null>;
+    }
+  >();
+  for (const pkg of list) {
+    let known = byVersion.get(pkg.version);
+    if (known === undefined) {
+      known = { first: pkg, digests: new Set(), algorithms: new Set(), urls: new Set([null]) };
+      byVersion.set(pkg.version, known);
+    }
+    for (const digest of pkg.integrities) {
+      known.digests.add(digest);
+      known.algorithms.add(digestAlgorithm(digest));
+    }
+    known.urls.add(pkg.resolvedUrl);
+  }
+  return (pkg) => {
+    const known = byVersion.get(pkg.version);
+    if (known === undefined || known.digests.size === 0) return null;
+    const changed =
+      pkg.integrities.length === 0
+        ? !known.urls.has(pkg.resolvedUrl)
+        : pkg.integrities.some(
+            (digest) => !known.digests.has(digest) && known.algorithms.has(digestAlgorithm(digest))
+          );
+    return changed ? known.first : null;
+  };
+}
+
 function diffWorkflowPackages(
   beforePkgs: readonly LockedPackage[],
   afterPkgs: readonly LockedPackage[],
@@ -1668,143 +1753,122 @@ function diffWorkflowPackages(
   const beforePool = [...beforePkgs];
   const afterPool = [...afterPkgs];
 
-  // 1. Remove exact unchanged matches (same action name + same ref + same comment).
+  // Each step takes the first entry with the same key that is still free, through an index: a
+  // workflow can use one action many times.
   const matchedBefore = new Set<number>();
   const matchedAfter = new Set<number>();
-  for (let ai = 0; ai < afterPool.length; ai += 1) {
-    const a = afterPool[ai];
-    if (a === undefined) continue;
-    for (let bi = 0; bi < beforePool.length; bi += 1) {
-      if (matchedBefore.has(bi)) continue;
-      const b = beforePool[bi];
-      if (b === undefined) continue;
-      if (
-        b.name.toLowerCase() === a.name.toLowerCase() &&
-        exactSignature(b) === exactSignature(a)
-      ) {
-        matchedBefore.add(bi);
-        matchedAfter.add(ai);
-        break;
-      }
-    }
+  const nameOf = (pkg: LockedPackage): string => pkg.name.toLowerCase();
+
+  // 1. Remove exact unchanged matches (same action name + same ref + same comment).
+  const takeUnchanged = lowestUnused(
+    beforePool,
+    matchedBefore,
+    (pkg) => `${nameOf(pkg)}\0${exactSignature(pkg)}`
+  );
+  for (const [ai, a] of afterPool.entries()) {
+    if (takeUnchanged(a) !== undefined) matchedAfter.add(ai);
   }
 
   // 2. Pair same action `owner/repo[/subpath]` with changed ref / SHA / tag.
-  for (let ai = 0; ai < afterPool.length; ai += 1) {
+  const takeSameName = lowestUnused(beforePool, matchedBefore, nameOf);
+  for (const [ai, a] of afterPool.entries()) {
     if (matchedAfter.has(ai)) continue;
-    const a = afterPool[ai];
-    if (a === undefined) continue;
-    for (let bi = 0; bi < beforePool.length; bi += 1) {
-      if (matchedBefore.has(bi)) continue;
-      const b = beforePool[bi];
-      if (b === undefined) continue;
-      if (b.name.toLowerCase() !== a.name.toLowerCase()) continue;
-      matchedBefore.add(bi);
-      matchedAfter.add(ai);
+    const b = takeSameName(a);
+    if (b === undefined) continue;
+    matchedAfter.add(ai);
 
-      const bAct = b.action;
-      const aAct = a.action;
-      const sameTagDifferentSha =
-        bAct !== undefined &&
-        aAct !== undefined &&
-        bAct.pinnedBySha &&
-        aAct.pinnedBySha &&
-        bAct.ref.toLowerCase() !== aAct.ref.toLowerCase() &&
-        bAct.versionComment !== null &&
-        bAct.versionComment === aAct.versionComment;
+    const bAct = b.action;
+    const aAct = a.action;
+    const sameTagDifferentSha =
+      bAct !== undefined &&
+      aAct !== undefined &&
+      bAct.pinnedBySha &&
+      aAct.pinnedBySha &&
+      bAct.ref.toLowerCase() !== aAct.ref.toLowerCase() &&
+      bAct.versionComment !== null &&
+      bAct.versionComment === aAct.versionComment;
 
-      const shaMutatedWithoutTag =
-        bAct !== undefined &&
-        aAct !== undefined &&
-        bAct.pinnedBySha &&
-        aAct.pinnedBySha &&
-        bAct.ref.toLowerCase() !== aAct.ref.toLowerCase() &&
-        aAct.versionComment === null;
+    const shaMutatedWithoutTag =
+      bAct !== undefined &&
+      aAct !== undefined &&
+      bAct.pinnedBySha &&
+      aAct.pinnedBySha &&
+      bAct.ref.toLowerCase() !== aAct.ref.toLowerCase() &&
+      aAct.versionComment === null;
 
-      const integrityChanged = !sameIntegrity(b, a);
-      const cmp =
-        bAct?.versionComment !== null &&
-        aAct?.versionComment !== null &&
-        bAct !== undefined &&
-        aAct !== undefined
-          ? compareSemver(bAct.versionComment, aAct.versionComment)
-          : compareSemver(b.version, a.version);
+    const integrityChanged = !sameIntegrity(b, a);
+    const cmp =
+      bAct?.versionComment !== null &&
+      aAct?.versionComment !== null &&
+      bAct !== undefined &&
+      aAct !== undefined
+        ? compareSemver(bAct.versionComment, aAct.versionComment)
+        : compareSemver(b.version, a.version);
 
-      let kind: DeltaKind = 'source_changed';
-      let semverJump: SemverJumpKind = 'git_or_url';
-      if (sameTagDifferentSha) {
-        kind = 'integrity_changed_same_version';
-        semverJump = 'same_version';
-      } else if (shaMutatedWithoutTag) {
-        kind = 'source_changed';
-        semverJump = 'git_or_url';
-      } else if (cmp !== null && cmp !== 0) {
-        kind = cmp < 0 ? 'upgraded' : 'downgraded';
-        semverJump = classifySemverJump(
-          bAct?.versionComment ?? b.version,
-          aAct?.versionComment ?? a.version,
-          false
-        );
-      }
-
-      const actionTagPrecision = classifyActionVersionComment(
-        aAct?.versionComment ?? bAct?.versionComment
+    let kind: DeltaKind = 'source_changed';
+    let semverJump: SemverJumpKind = 'git_or_url';
+    if (sameTagDifferentSha) {
+      kind = 'integrity_changed_same_version';
+      semverJump = 'same_version';
+    } else if (shaMutatedWithoutTag) {
+      kind = 'source_changed';
+      semverJump = 'git_or_url';
+    } else if (cmp !== null && cmp !== 0) {
+      kind = cmp < 0 ? 'upgraded' : 'downgraded';
+      semverJump = classifySemverJump(
+        bAct?.versionComment ?? b.version,
+        aAct?.versionComment ?? a.version,
+        false
       );
-
-      deltas.push({
-        ecosystem: 'github-actions',
-        lockfileKind: 'github-workflow',
-        file,
-        name: a.name,
-        kind,
-        semverJump,
-        before: b,
-        after: a,
-        integrityChanged,
-        sourceChanged: bAct?.ref !== aAct?.ref,
-        installScriptAddedInLockfile: false,
-        peerOrTransitiveChanged: false,
-        actionTagPrecision,
-      });
-      break;
     }
+
+    const actionTagPrecision = classifyActionVersionComment(
+      aAct?.versionComment ?? bAct?.versionComment
+    );
+
+    deltas.push({
+      ecosystem: 'github-actions',
+      lockfileKind: 'github-workflow',
+      file,
+      name: a.name,
+      kind,
+      semverJump,
+      before: b,
+      after: a,
+      integrityChanged,
+      sourceChanged: bAct?.ref !== aAct?.ref,
+      installScriptAddedInLockfile: false,
+      peerOrTransitiveChanged: false,
+      actionTagPrecision,
+    });
   }
 
   // 3. Detect owner transfer / fork hijack: same repo name (and optional subpath), different owner!
-  for (let ai = 0; ai < afterPool.length; ai += 1) {
-    if (matchedAfter.has(ai)) continue;
-    const a = afterPool[ai];
-    if (a === undefined || a.action === undefined) continue;
-    for (let bi = 0; bi < beforePool.length; bi += 1) {
-      if (matchedBefore.has(bi)) continue;
-      const b = beforePool[bi];
-      if (b === undefined || b.action === undefined) continue;
-      if (
-        b.action.repo.toLowerCase() === a.action.repo.toLowerCase() &&
-        b.action.subpath === a.action.subpath &&
-        b.action.owner.toLowerCase() !== a.action.owner.toLowerCase()
-      ) {
-        matchedBefore.add(bi);
-        matchedAfter.add(ai);
-        deltas.push({
-          ecosystem: 'github-actions',
-          lockfileKind: 'github-workflow',
-          file,
-          name: a.name,
-          kind: 'source_changed',
-          semverJump: 'git_or_url',
-          before: b,
-          after: a,
-          integrityChanged: !sameIntegrity(b, a),
-          sourceChanged: true,
-          installScriptAddedInLockfile: false,
-          peerOrTransitiveChanged: false,
-          actionOwnerChanged: true,
-          actionPreviousOwner: b.action.owner,
-        });
-        break;
-      }
-    }
+  // With the same owner the name would be the same too, and step 2 leaves no such pair.
+  const takeSameRepo = lowestUnused(beforePool, matchedBefore, (pkg) =>
+    JSON.stringify([pkg.action?.repo.toLowerCase(), pkg.action?.subpath])
+  );
+  for (const [ai, a] of afterPool.entries()) {
+    if (matchedAfter.has(ai) || a.action === undefined) continue;
+    const b = takeSameRepo(a);
+    if (b?.action === undefined) continue;
+    matchedAfter.add(ai);
+    deltas.push({
+      ecosystem: 'github-actions',
+      lockfileKind: 'github-workflow',
+      file,
+      name: a.name,
+      kind: 'source_changed',
+      semverJump: 'git_or_url',
+      before: b,
+      after: a,
+      integrityChanged: !sameIntegrity(b, a),
+      sourceChanged: true,
+      installScriptAddedInLockfile: false,
+      peerOrTransitiveChanged: false,
+      actionOwnerChanged: true,
+      actionPreviousOwner: b.action.owner,
+    });
   }
 
   // 4. Remaining newly added or removed actions.
@@ -1850,6 +1914,33 @@ function diffWorkflowPackages(
 }
 
 /**
+ * Takes entries out of `list` by key: each call returns the first entry with the key of `pkg` that
+ * is not in `used`, and adds its index there. The list is indexed once, so a call does not scan it.
+ */
+function lowestUnused(
+  list: readonly LockedPackage[],
+  used: Set<number>,
+  keyOf: (pkg: LockedPackage) => string
+): (pkg: LockedPackage) => LockedPackage | undefined {
+  const byKey = new Map<string, number[]>();
+  // Last to first, so that `pop` gives the lowest index.
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const entry = list[index];
+    if (entry === undefined || used.has(index)) continue;
+    const key = keyOf(entry);
+    const indexes = byKey.get(key);
+    if (indexes === undefined) byKey.set(key, [index]);
+    else indexes.push(index);
+  }
+  return (pkg) => {
+    const index = byKey.get(keyOf(pkg))?.pop();
+    if (index === undefined) return undefined;
+    used.add(index);
+    return list[index];
+  };
+}
+
+/**
  * Computes exact structured `DependencyDelta[]` between two lockfile snapshots of the same kind.
  */
 export function diffParsedLockfiles(
@@ -1888,73 +1979,66 @@ export function diffParsedLockfiles(
     const usedB = new Set<number>();
     const usedA = new Set<number>();
 
+    // One name can have as many entries as a lockfile holds (npm aliases of one package), so passes
+    // 1 and 2 look an entry up by its key and never compare each entry with every other.
     // Pass 1: Remove completely identical entries.
+    const takeSame = lowestUnused(bList, usedB, exactSignature);
     for (let ai = 0; ai < aList.length; ai += 1) {
       const a = aList[ai];
-      if (a === undefined) continue;
-      for (let bi = 0; bi < bList.length; bi += 1) {
-        if (usedB.has(bi)) continue;
-        const b = bList[bi];
-        if (b !== undefined && exactSignature(b) === exactSignature(a)) {
-          usedB.add(bi);
-          usedA.add(ai);
-          break;
-        }
-      }
+      if (a !== undefined && takeSame(a) !== undefined) usedA.add(ai);
     }
 
     // Pass 2: Same-version mutations (CRITICAL: integrity or tarball changed on identical version!).
+    // A copy left over, such as one behind an npm alias, is compared with every old copy.
+    const takeSameVersion = lowestUnused(bList, usedB, (pkg) => pkg.version);
+    const changedCopy = changedCopyOf(ecosystem === 'npm' ? bList : []);
     for (let ai = 0; ai < aList.length; ai += 1) {
       if (usedA.has(ai)) continue;
       const a = aList[ai];
       if (a === undefined) continue;
-      for (let bi = 0; bi < bList.length; bi += 1) {
-        if (usedB.has(bi)) continue;
-        const b = bList[bi];
-        if (b === undefined || b.version !== a.version) continue;
-        usedB.add(bi);
-        usedA.add(ai);
+      const b = takeSameVersion(a) ?? changedCopy(a);
+      if (b === null) continue;
+      usedA.add(ai);
 
-        const integrityChanged =
-          !sameIntegrity(b, a) &&
+      const integrityChanged =
+        hasNewUnverifiedUrl(b, a) ||
+        (!sameIntegrity(b, a) &&
           (b.integrity !== null ||
             a.integrity !== null ||
             b.integrities.length > 0 ||
-            a.integrities.length > 0);
-        const sourceChanged = b.resolvedUrl !== a.resolvedUrl;
-        const installScriptAddedInLockfile =
-          b.hasInstallScript === false && a.hasInstallScript === true;
-        const peerOrTransitiveChanged = b.peerSignature !== a.peerSignature;
+            a.integrities.length > 0));
+      const sourceChanged = b.resolvedUrl !== a.resolvedUrl;
+      const installScriptAddedInLockfile =
+        b.hasInstallScript === false && a.hasInstallScript === true;
+      const peerOrTransitiveChanged = b.peerSignature !== a.peerSignature;
 
-        // Ignore purely benign metadata flips (e.g. dev/optional only) when nothing security-relevant changed.
-        if (
-          !integrityChanged &&
-          !sourceChanged &&
-          !installScriptAddedInLockfile &&
-          !peerOrTransitiveChanged
-        ) {
-          break;
-        }
-
-        const deltaKind: DeltaKind =
-          integrityChanged || sourceChanged ? 'integrity_changed_same_version' : 'source_changed';
-
-        deltas.push({
-          ecosystem,
-          lockfileKind: kind,
-          file,
-          name,
-          kind: deltaKind,
-          semverJump: 'same_version',
-          before: b,
-          after: a,
-          integrityChanged,
-          sourceChanged,
-          installScriptAddedInLockfile,
-          peerOrTransitiveChanged,
-        });
-        break;
+      // Ignore purely benign metadata flips (e.g. dev/optional only) when nothing security-relevant changed.
+      if (
+        !integrityChanged &&
+        !sourceChanged &&
+        !installScriptAddedInLockfile &&
+        !peerOrTransitiveChanged
+      ) {
+        continue;
       }
+
+      const deltaKind: DeltaKind =
+        integrityChanged || sourceChanged ? 'integrity_changed_same_version' : 'source_changed';
+
+      deltas.push({
+        ecosystem,
+        lockfileKind: kind,
+        file,
+        name,
+        kind: deltaKind,
+        semverJump: 'same_version',
+        before: b,
+        after: a,
+        integrityChanged,
+        sourceChanged,
+        installScriptAddedInLockfile,
+        peerOrTransitiveChanged,
+      });
     }
 
     // Pass 3: Pair remaining version changes greedily by closest semver distance

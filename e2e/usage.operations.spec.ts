@@ -59,6 +59,8 @@ test('open usage sharing from the account menu and dismiss it by keyboard, point
   const plan = page.getByRole('link', { name: 'My draft usage' });
   await expect(plan).toBeFocused();
   await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Account security', exact: true })).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(disclosure(page)).toBeFocused();
   await page.keyboard.press('Enter');
   const panel = sharing(page);

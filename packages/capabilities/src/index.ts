@@ -87,7 +87,9 @@ import {
   ingestEdrEvents,
   recordEdrHeartbeat,
 } from './edr.js';
+import { iocActivityCapabilities } from './ioc-activity.js';
 import { ingestSiemRecords, siemCapabilities, siemIngest } from './siem.js';
+import { logSourceCapabilities } from './log-sources.js';
 import * as accounts from './accounts.js';
 import * as audit from './audit.js';
 import * as cases from './cases.js';
@@ -97,6 +99,8 @@ import * as hunts from './hunts.js';
 import * as tokens from './tokens.js';
 import * as overview from './overview.js';
 import { rundownList } from './rundown.js';
+import { forensicsCapabilities } from './forensics.js';
+import { endpointCredentialCapabilities } from './endpoint-credentials.js';
 import { workspaceList, workspaceComponents, workspacePackages } from './workspaces.js';
 import * as people from './people.js';
 
@@ -195,6 +199,8 @@ export * from './ci-gate.js';
 export * from './arch-diff.js';
 export * from './license-policies.js';
 export * from './fleet-inventory.js';
+export * from './forensics.js';
+export * from './endpoint-credentials.js';
 export * from './fleet-admin.js';
 export * from './classification-preview.js';
 export * from './fleet-ingest.js';
@@ -220,7 +226,9 @@ export * from './behavior.js';
 export * from './mitigations.js';
 export * from './remediation-followups.js';
 export * from './edr.js';
+export * from './ioc-activity.js';
 export * from './siem.js';
+export * from './log-sources.js';
 export { INVOKE_TIMEOUT_MS, UNKNOWN_CAPABILITY, isAbandonedCall } from './invoke.js';
 export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   health.healthGet,
@@ -322,6 +330,10 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...remediationFollowupsCapabilities,
   ...edrCapabilities,
   ...siemCapabilities,
+  ...iocActivityCapabilities,
+  ...logSourceCapabilities,
+  ...forensicsCapabilities,
+  ...endpointCredentialCapabilities,
   inventorySearch,
   sbomExport,
   ...searchCapabilities,

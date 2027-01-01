@@ -234,6 +234,8 @@ test('avoid incomplete exports after a failed page, a large selection or a chang
   if (viewport?.width === 820) await page.setViewportSize({ ...viewport, width: 680 });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   const excess = page.waitForResponse(tickets);
+  // On a phone the buttons start below the fold. Scroll first, so only a layout shift moves them.
+  await save.scrollIntoViewIfNeeded();
   const resetAt = await reset.boundingBox();
   const original = await save.boundingBox();
   await save.press('Enter');
@@ -324,6 +326,7 @@ test('cancel a queue export before and after the count, then retry from the keyb
   const progress = page.getByRole('progressbar', { name: 'Tickets loaded' });
   await expect(save).toBeEnabled();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await save.scrollIntoViewIfNeeded();
   const original = await save.boundingBox();
   const requests: unknown[] = [];
   const files: string[] = [];

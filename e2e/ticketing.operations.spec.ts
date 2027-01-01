@@ -410,6 +410,9 @@ test('lets a member read policies, runs and tickets without changing them', asyn
 
 test('says why a sink without a credential cannot be tested or enabled', async ({ page, desk }) => {
   await seedConnection(desk.owner);
+  // The form does not show the issue type, so an edit has to leave it alone.
+  await desk.owner`
+    update alert_sinks set target_config = target_config || '{"issue_type":"Bug"}'::jsonb`;
   await page.goto(desk.origin + '/providers');
   const send = button(page, 'Send test alert to Acme Jira');
   await expect(send).toBeDisabled();
@@ -420,6 +423,7 @@ test('says why a sink without a credential cannot be tested or enabled', async (
 
   await button(page, 'Edit sink Acme Jira').click();
   const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('Jira account email')).toHaveValue('desk@example.com');
   await dialog.getByLabel('Jira project key').fill('SEC');
   await dialog.getByLabel('Enable delivery for this sink').check();
   await dialog.getByRole('button', { name: 'Save sink' }).click();
@@ -427,6 +431,14 @@ test('says why a sink without a credential cannot be tested or enabled', async (
   await dialog.getByLabel('Enable delivery for this sink').uncheck();
   await dialog.getByRole('button', { name: 'Save sink' }).click();
   await expect(dialog).toHaveCount(0);
+  const [saved] = await desk.owner<{ target_config: Record<string, unknown> }[]>`
+    select target_config from alert_sinks`;
+  expect(saved?.target_config).toEqual({
+    site_url: 'https://jira.example.com',
+    project_key: 'SEC',
+    email: 'desk@example.com',
+    issue_type: 'Bug',
+  });
 
   await desk.owner`
     insert into alert_sink_secrets

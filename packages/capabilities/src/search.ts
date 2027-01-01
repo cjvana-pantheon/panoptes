@@ -190,6 +190,19 @@ async function requireActiveAccount(ctx: HandlerCtx, lock: boolean): Promise<str
 }
 
 /**
+ * Requires every whitespace-separated word of a plan's `q` to match a record, in any order and in
+ * any of the fields `matches` compares. Words are bound as literal text, never as patterns.
+ */
+function everyWord(
+  db: TransactionSql,
+  q: string | null | undefined,
+  matches: (word: string) => ReturnType<TransactionSql>
+) {
+  const words = [...new Set((q ?? '').split(/\s+/).filter((word) => word !== ''))];
+  return words.reduce((all, word) => db`${all} and (${matches(word)})`, db``);
+}
+
+/**
  * Executes a strictly validated read-only SearchPlan against findings, cases, assets and events.
  * Every filter is bound through parameterized SQL; no raw SQL string is ever accepted or built.
  */
@@ -211,7 +224,6 @@ export async function executeSearchPlan(
       ...(f?.overdue !== null && f?.overdue !== undefined ? { overdue: f.overdue } : {}),
       ...(f?.repo ? { repo: f.repo } : {}),
       ...(f?.asset_key ? { asset_key: f.asset_key } : {}),
-      ...(f?.q ? { q: f.q } : {}),
     };
     const rank = db`array_position(${SEVERITIES}::text[],f.severity)`;
     const seen = db`coalesce(observation.seen_at,f.last_seen_at)`;
@@ -219,6 +231,13 @@ export async function executeSearchPlan(
       a.key as asset_key,coalesce(t.due_at<${now},false) as overdue,
       f.first_seen_at,${seen} as last_seen_at
       ${members(db, filter, now, false, findingObservation(db))}
+      ${everyWord(
+        db,
+        f?.q,
+        (word) => db`strpos(lower(f.title),lower(${word}))>0
+          or strpos(lower(f.rule_id),lower(${word}))>0
+          or strpos(lower(a.key),lower(${word}))>0`
+      )}
       order by ${rank} desc,f.last_seen_at desc,f.id desc limit ${limit + 1}`;
     findings = {
       truncated: rows.length > limit,
@@ -243,7 +262,11 @@ export async function executeSearchPlan(
         ${c?.status ? db`and c.status=${c.status}` : db``}
         ${levels ? db`and c.severity=any(${levels}::text[])` : db``}
         ${c?.verdict ? db`and c.verdict=${c.verdict}` : db``}
-        ${c?.q ? db`and (strpos(lower(c.title),lower(${c.q}))>0 or c.id::text=lower(${c.q}))` : db``}
+        ${everyWord(
+          db,
+          c?.q,
+          (word) => db`strpos(lower(c.title),lower(${word}))>0 or c.id::text=lower(${word})`
+        )}
       order by c.last_alert_at desc,c.id desc limit ${limit + 1}`;
     cases = {
       truncated: rows.length > limit,
@@ -265,7 +288,12 @@ export async function executeSearchPlan(
       where a.retired_at is null
         ${kinds ? db`and a.kind=any(${kinds}::text[])` : db``}
         ${a?.parent_key ? db`and p.key=${a.parent_key}` : db``}
-        ${a?.q ? db`and (strpos(lower(a.name),lower(${a.q}))>0 or strpos(lower(a.key),lower(${a.q}))>0)` : db``}
+        ${everyWord(
+          db,
+          a?.q,
+          (word) => db`strpos(lower(a.name),lower(${word}))>0
+            or strpos(lower(a.key),lower(${word}))>0`
+        )}
       order by a.last_seen_at desc,a.key asc limit ${limit + 1}`;
     assets = {
       truncated: rows.length > limit,

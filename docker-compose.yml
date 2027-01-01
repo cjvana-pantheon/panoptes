@@ -4,7 +4,7 @@
 # Quickstart:
 #   1. Create a private .env (mode 0600) with POSTGRES_PASSWORD and
 #      PANOPTES_APP_DB_PASSWORD (or run: pnpm run setup).
-#   2. Start core services (PostgreSQL 17, migrations, API/UI, worker):
+#   2. Start core services (PostgreSQL 19, migrations, API/UI, worker):
 #      docker compose -f docker-compose.yml up -d --wait
 #   3. Optional: include the read-only multi-engine scanner (all engines off by default):
 #      docker compose -f docker-compose.yml --profile scanner up -d --wait
@@ -66,7 +66,7 @@ x-common-settings: &common-settings
 
 services:
   db:
-    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    image: postgres:19@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
     user: postgres
     restart: unless-stopped
     # PostgreSQL stays internal to the Compose network by default (db:5432).
@@ -76,7 +76,9 @@ services:
       POSTGRES_DB: ${PANOPTES_DB_NAME:-panoptes}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
-      - database:/var/lib/postgresql/data
+      # PostgreSQL 19 keeps its files in 19/docker on this volume. It refuses to start beside
+      # PostgreSQL 17 files until pnpm db:upgrade has moved them. See docs/operations-runbook.md.
+      - database:/var/lib/postgresql
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 3s

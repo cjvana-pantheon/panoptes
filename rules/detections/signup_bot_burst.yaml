@@ -1,0 +1,44 @@
+key: 'signup_bot_burst'
+title: 'Automated account signup burst'
+description: 'At least twenty successful or failed signup attempts sharing one user agent within 15 minutes, indicating automated account registration abuse.'
+severity: 'medium'
+events: { 'actions': ['account_created'], 'where': [{ 'field': 'user_agent', 'exists': true }] }
+match: { 'threshold': { 'window': '15m', 'group_by': ['user_agent'], 'count': 20 } }
+alert: { 'title': 'Automated account signup burst ({count} attempts)', 'subject': ['user_agent'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'account_created',
+            'outcome': 'success',
+            'actor': { 'kind': 'anonymous' },
+            'ip': '198.51.100.40',
+            'user_agent': 'SyntheticSignupBot/1.0',
+            'repeat': 20,
+            'every': '30s',
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'account_created',
+            'outcome': 'success',
+            'actor': { 'kind': 'anonymous' },
+            'ip': '198.51.100.40',
+            'user_agent': 'SyntheticSignupBot/1.0',
+            'repeat': 19,
+            'every': '30s',
+          },
+        ],
+    },
+  ]

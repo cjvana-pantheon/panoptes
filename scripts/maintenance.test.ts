@@ -1,9 +1,11 @@
-import { readFileSync, readdirSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { posix } from 'node:path';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { delimiter, join, posix } from 'node:path';
 import { parse, parseAllDocuments } from 'yaml';
 import { it, expect } from 'vitest';
 import { z } from 'zod';
+import { SOURCE_IMAGE } from './db-upgrade.mjs';
 
 const read = (path: string) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const updates = z
@@ -239,7 +241,6 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   const nightlySource = read('.github/workflows/nightly.yml');
   expect(nightlySource).toContain('group: nightly-qualification');
   expect(nightlySource.match(/uses:\s+actions\/checkout@/g)?.length).toBe(6);
-  expect(nightlySource.match(/^\s+ref:\s+nightly$/gm)?.length).toBe(6);
   expect(nightlySource).toContain(
     'OPENGREP_VERSION=${{ needs.scanner-live-compat.outputs.opengrep }}'
   );
@@ -270,9 +271,118 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(releaseSource).toContain('panoptes-release.sigstore.json');
   expect(releaseSource).toContain('release-assets/SHA256SUMS.txt');
   expect(releaseSource).toContain('oci://ghcr.io/eventools-io/charts');
+  expect(releaseSource).toContain('source/.github/release-notes/$RELEASE_TAG.md');
 
   const pagesSource = read('.github/workflows/pages.yml');
   expect(pagesSource).not.toContain('continue-on-error: true');
+});
+
+it('tests, publishes and promotes one single commit in a nightly run', () => {
+  const job = z.object({
+    needs: z.union([z.string().transform((name) => [name]), z.array(z.string())]).default([]),
+    if: z.string().optional(),
+    permissions: z.record(z.string(), z.string()),
+    steps: z.array(
+      z.object({
+        uses: z.string().optional(),
+        run: z.string().optional(),
+        env: z.record(z.string(), z.unknown()).optional(),
+        with: z.record(z.string(), z.unknown()).optional(),
+      })
+    ),
+  });
+  const { jobs } = z
+    .object({ jobs: z.record(z.string(), job) })
+    .parse(parse(read('.github/workflows/nightly.yml')));
+
+  // A scheduled run belongs to main. It only starts a run on nightly, where GitHub gives every job
+  // the same commit.
+  const { 'start-on-nightly': start, ...onNightly } = jobs;
+  expect(start?.if).toBe("${{ github.ref != 'refs/heads/nightly' }}");
+  expect(start?.permissions).toEqual({ actions: 'write' });
+  expect(start?.steps.map(({ run }) => run).join('\n')).toContain('--ref nightly');
+  for (const [name, { needs, if: condition, steps }] of Object.entries(onNightly)) {
+    if (needs.length === 0) {
+      expect(condition, name).toBe("${{ github.ref == 'refs/heads/nightly' }}");
+    }
+    // With a branch name here, each job would start from whatever was pushed in the meantime.
+    for (const { with: options } of steps.filter(({ uses }) =>
+      uses?.startsWith('actions/checkout@')
+    )) {
+      expect(options, name).not.toHaveProperty('ref');
+    }
+  }
+
+  // Running an old run again must not put an older image back on the channel.
+  const tests = ['verify', 'e2e-and-recovery', 'buttonmash', 'scanner-live-compat'];
+  expect(jobs['still-current']?.needs.sort()).toEqual([...tests].sort());
+  expect(jobs['publish-nightly']?.needs).toEqual(
+    expect.arrayContaining(['still-current', ...tests])
+  );
+  expect(jobs['publish-nightly']?.if).toBe("${{ needs.still-current.outputs.answer == 'true' }}");
+  expect(jobs['promote-pr']?.needs).toContain('publish-nightly');
+  expect(jobs['promote-pr']?.steps.map(({ run }) => run).join('\n')).toContain(
+    '--commit "$GITHUB_SHA"'
+  );
+});
+
+it('compares the commit with the tip of nightly again in the job that publishes', () => {
+  const { jobs } = z
+    .object({
+      jobs: z.object({
+        'publish-nightly': z.object({
+          steps: z.array(
+            z.object({
+              run: z.string().optional(),
+              env: z.record(z.string(), z.unknown()).optional(),
+              if: z.string().optional(),
+              'continue-on-error': z.unknown().optional(),
+            })
+          ),
+        }),
+      }),
+    })
+    .parse(parse(read('.github/workflows/nightly.yml')));
+  const [first, ...later] = jobs['publish-nightly'].steps;
+  expect(first?.env).toEqual({ GH_TOKEN: '${{ github.token }}' });
+  expect(first).not.toHaveProperty('if');
+  expect(first).not.toHaveProperty('continue-on-error');
+  // A step without a condition does not run after a failure.
+  for (const step of later) expect(step).not.toHaveProperty('if');
+
+  // "Re-run failed jobs" keeps the commit and the answer of still-current from the first attempt.
+  const directory = mkdtempSync(join(tmpdir(), 'nightly-tip-'));
+  try {
+    const qualified = 'a'.repeat(40);
+    const publishWith = (gh: string) => {
+      writeFileSync(join(directory, 'gh'), `#!/bin/sh\n${gh}\n`, { mode: 0o755 });
+      return spawnSync('bash', ['-c', first?.run ?? ''], {
+        encoding: 'utf8',
+        timeout: 20_000,
+        env: {
+          PATH: `${directory}${delimiter}${process.env.PATH ?? ''}`,
+          GITHUB_REPOSITORY: 'example/panoptes',
+          GITHUB_SHA: qualified,
+        },
+      });
+    };
+    expect(publishWith(`echo ${qualified}`).status).toBe(0);
+    const moved = publishWith(`echo ${'b'.repeat(40)}`);
+    expect(moved.status).toBe(1);
+    expect(moved.stdout).toContain('::error title=Nothing published::');
+    expect(publishWith('exit 4').status).not.toBe(0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('ships written release notes with a major version', () => {
+  const { version } = z
+    .object({ version: z.string().regex(/^\d+\.\d+\.\d+$/) })
+    .parse(parse(read('charts/panoptes/Chart.yaml')));
+  if (!version.endsWith('.0.0')) return;
+  const notes = read('.github/release-notes/v' + version + '.md');
+  expect(notes).toContain('### Before you upgrade');
 });
 
 it('checks installed package notices before a database or site build is needed', () => {
@@ -304,9 +414,40 @@ it('runs notice and maintenance checks in verify static lane before lint, typech
   expect(jobs.static.steps[install + 1]?.run).toContain('scripts/opengrep-rules.test.ts');
 });
 
+it('runs every browser spec file on pull requests and before a nightly image', () => {
+  const step = z.object({ name: z.string().optional(), run: z.string().optional() });
+  const lane = z.object({
+    strategy: z.object({
+      'fail-fast': z.literal(false),
+      matrix: z.strictObject({ shard: z.array(z.int()) }),
+    }),
+    steps: z.array(step),
+  });
+  for (const [file, job] of [
+    ['verify.yml', 'browser-e2e'],
+    ['nightly.yml', 'e2e-and-recovery'],
+  ] as const) {
+    const { jobs } = z
+      .object({ jobs: z.record(z.string(), z.unknown()) })
+      .parse(parse(read('.github/workflows/' + file)));
+    const { strategy, steps } = lane.parse(jobs[job]);
+    const { shard } = strategy.matrix;
+    expect(shard, file).toEqual(shard.map((_, index) => index + 1));
+    // A list of files or a filter here would leave specs out without a failure.
+    expect(
+      steps.flatMap(({ run }) => (run?.includes('pnpm e2e') ? [run.trim()] : [])),
+      file
+    ).toEqual(['pnpm e2e --shard=${{ matrix.shard }}/' + String(shard.length)]);
+  }
+  const specs = readdirSync('e2e').filter((name) => name.endsWith('.spec.ts'));
+  expect(specs.length).toBeGreaterThan(0);
+  expect(specs.filter((name) => !name.endsWith('.operations.spec.ts'))).toEqual([]);
+  expect(read('e2e/operations.config.ts')).toContain("testMatch: '*.operations.spec.ts'");
+});
+
 it('locks every Node stage and the database to multi-platform image digests', () => {
-  const stages = [...read('Dockerfile').matchAll(/^FROM (\S+) AS (\S+)$/gm)];
-  const bases = stages.map((m) => m[1]);
+  const stages = [...read('Dockerfile').matchAll(/^FROM (?:--platform=(\S+) )?(\S+) AS (\S+)$/gm)];
+  const bases = stages.map((m) => m[2]);
   expect([...read('Dockerfile').matchAll(/^FROM /gm)]).toHaveLength(5);
   expect(bases[0]).toMatch(/^node:[^@]+@sha256:[0-9a-f]{64}$/);
   expect(bases[1]).toBe('dependencies');
@@ -316,36 +457,42 @@ it('locks every Node stage and the database to multi-platform image digests', ()
   // Compose builds the last stage for the API and worker. The optional scanner and its engine
   // stage must stay named targets before it, so the default image never gains git, opengrep,
   // gitleaks or a package manager step.
-  expect(stages.map((m) => m[2])).toEqual([
-    'dependencies',
-    'build',
-    'engines',
-    'scanner',
-    'runtime',
+  // Only the engine stage, which just downloads files, runs on the build machine's own platform.
+  // Node can crash there under emulation. The other stages must run on the target platform.
+  expect(stages.map((m) => [m[3], m[1]])).toEqual([
+    ['dependencies', undefined],
+    ['build', undefined],
+    ['engines', '$BUILDPLATFORM'],
+    ['scanner', undefined],
+    ['runtime', undefined],
   ]);
   const database = z.object({
     image: z.string(),
     volumes: z.array(z.string()),
-    environment: z.object({ PGDATA: z.literal('/var/lib/postgresql/data').optional() }),
+    // PostgreSQL only refuses older files on the volume while this keeps the image's default.
+    environment: z.object({ PGDATA: z.never().optional() }),
   });
-  const {
-    services: { db },
-  } = z.object({ services: z.object({ db: database }) }).parse(parse(read('compose.yaml')));
+  const [source, installed] = ['compose.yaml', 'docker-compose.yml'].map(
+    (file) =>
+      z.object({ services: z.object({ db: database }) }).parse(parse(read(file))).services.db
+  );
   expect(
-    db.image,
+    source?.image,
     'A PostgreSQL major change requires a tested data migration. See docs/runners.md.'
-  ).toMatch(/^postgres:17@sha256:[0-9a-f]{64}$/);
-  expect(db.volumes).toEqual(['database:/var/lib/postgresql/data']);
+  ).toMatch(/^postgres:19@sha256:[0-9a-f]{64}$/);
+  expect(source?.volumes).toEqual(['database:/var/lib/postgresql']);
+  expect(installed).toEqual(source);
+  expect(SOURCE_IMAGE).toMatch(/^postgres:17@sha256:[0-9a-f]{64}$/);
 });
 
 it('keeps the browser database on the same major with temporary storage', () => {
   const db = z.object({
     image: z.never().optional(),
-    environment: z.object({ PGDATA: z.literal('/var/lib/postgresql/data/browser') }),
+    environment: z.never().optional(),
     volumes: z.tuple([
       z.object({
         type: z.literal('tmpfs'),
-        target: z.literal('/var/lib/postgresql/data'),
+        target: z.literal('/var/lib/postgresql'),
         tmpfs: z.object({ size: z.literal(3 * 1024 ** 3) }),
       }),
     ]),

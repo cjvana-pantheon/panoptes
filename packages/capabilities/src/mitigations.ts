@@ -18,6 +18,7 @@ import {
   analyzeWafMitigationTelemetry,
   consolidateWafSuggestions,
   isActiveMitigationMode,
+  isHostMitigationKind,
   isOpenFollowupStatus,
   resolveBoundedMitigationExpiry,
   simulateWafRule,
@@ -246,6 +247,9 @@ export const mitigationViewSchema = z.object({
   expires_at: z.date(),
   retired_at: z.date().nullable(),
   retirement_reason: untrustedTextSchema.nullable(),
+  checked_at: z.date().nullable(),
+  checked_by_account_id: uuid.nullable(),
+  check_evidence: untrustedTextSchema.nullable(),
   expiring_soon: z.boolean(),
   expired: z.boolean(),
   waf_cleanup_needed: z.boolean(),
@@ -277,6 +281,9 @@ const rawMitigationJoinRowSchema = z.object({
   expires_at: z.date(),
   retired_at: z.date().nullable(),
   retirement_reason: z.string().nullable(),
+  checked_at: z.date().nullable(),
+  checked_by_account_id: uuid.nullable(),
+  check_evidence: z.string().nullable(),
   paired_followup_id: uuid.nullable(),
   paired_followup_status: z.enum(REMEDIATION_FOLLOWUP_STATUSES).nullable(),
   created_at: z.date(),
@@ -319,6 +326,9 @@ function toMitigationView(rawRow: unknown, at: Date): MitigationView {
     expires_at: row.expires_at,
     retired_at: row.retired_at,
     retirement_reason: row.retirement_reason === null ? null : untrusted(row.retirement_reason),
+    checked_at: row.checked_at,
+    checked_by_account_id: row.checked_by_account_id,
+    check_evidence: row.check_evidence === null ? null : untrusted(row.check_evidence),
     expiring_soon: expiringSoon,
     expired,
     waf_cleanup_needed: wafCleanupNeeded,
@@ -356,6 +366,9 @@ async function loadMitigationViewById(
       m.expires_at,
       m.retired_at,
       m.retirement_reason,
+      m.checked_at,
+      m.checked_by_account_id,
+      m.check_evidence,
       pf.id as paired_followup_id,
       pf.status as paired_followup_status,
       m.created_at,
@@ -591,6 +604,9 @@ export const mitigationsList = defineCapability({
           m.expires_at,
           m.retired_at,
           m.retirement_reason,
+          m.checked_at,
+          m.checked_by_account_id,
+          m.check_evidence,
           pf.id as paired_followup_id,
           pf.status as paired_followup_status,
           m.created_at,
@@ -651,7 +667,7 @@ export const mitigationsCreate = defineCapability({
   write: true,
   mcp: false,
   description:
-    'Records a bounded temporary WAF or edge mitigation on a finding and atomically pairs it with either an existing open remediation follow-up on the same finding or a newly created root-cause remediation follow-up inside the same transaction. Enforces severity TTL ceilings (30 days for critical, 60 days for high, 90 days otherwise). Temporary mitigations never change finding status, resolved_at, or remediation SLA deadlines.',
+    'Records a bounded temporary mitigation on a finding, such as a WAF rule, a host firewall rule, a seccomp profile or a Kubernetes network policy, and atomically pairs it with either an existing open remediation follow-up on the same finding or a newly created root-cause remediation follow-up inside the same transaction. Enforces severity TTL ceilings (30 days for critical, 60 days for high, 90 days otherwise). Temporary mitigations never change finding status, resolved_at, or remediation SLA deadlines.',
   input: z.strictObject({
     finding_id: uuid,
     case_id: uuid.optional(),
@@ -689,6 +705,9 @@ export const mitigationsCreate = defineCapability({
     is_remediation: z.literal(false),
   }),
   async handler({ db, actor, now }, input) {
+    if (isHostMitigationKind(input.mitigation_kind) && input.provider !== 'other') {
+      throw new PanoptesError('invalid_input', 'use provider other for a host or cluster control');
+    }
     const at = now();
     const creator = actorMeta(actor);
 
@@ -944,7 +963,7 @@ export const mitigationsUpdateMode = defineCapability({
   write: true,
   mcp: false,
   description:
-    'Transitions a recorded temporary mitigation through valid lifecycle modes (suggested, audit_only, enforcing, retired, rejected). Requires retirement_reason when retiring a rule and clears waf_cleanup_required on linked follow-ups when no active mitigations remain on the finding. Never changes finding status or remediation SLA clocks.',
+    'Transitions a recorded temporary mitigation through valid lifecycle modes (suggested, audit_only, enforcing, retired, rejected). Requires retirement_reason when retiring a rule, removes the last recorded check because it was about the earlier mode, and clears waf_cleanup_required on linked follow-ups when no active mitigations remain on the finding. Never changes finding status or remediation SLA clocks.',
   input: z.strictObject({
     id: uuid,
     rule_mode: z.enum(MITIGATION_RULE_MODES),
@@ -1035,6 +1054,9 @@ export const mitigationsUpdateMode = defineCapability({
           deployed_reference = ${nextDeployedRef},
           retired_at = ${nextRetiredAt}::timestamptz,
           retirement_reason = ${nextRetirementReason},
+          checked_at = null,
+          checked_by_account_id = null,
+          check_evidence = null,
           updated_at = ${at}::timestamptz
       where id = ${current.id}::uuid`;
 
@@ -1078,6 +1100,56 @@ export const mitigationsUpdateMode = defineCapability({
       mitigation,
       warning: check.warning,
     };
+  },
+});
+
+export const mitigationsRecordCheck = defineCapability({
+  name: 'mitigations.record_check',
+  title: 'Record a check of a temporary mitigation',
+  scope: 'triage',
+  write: true,
+  mcp: false,
+  accountOnly: true,
+  description:
+    'Records that the signed-in person tested an audit_only or enforcing mitigation before it expires, with the time and what the test showed. A new check replaces the last one, and a mode change removes it. The finding comments keep every check. Never changes finding status or remediation SLA clocks. API tokens cannot record a check.',
+  input: z.strictObject({ id: uuid, evidence: multilineTextInput(1, 2000) }),
+  output: z.object({ mitigation: mitigationViewSchema }),
+  async handler({ db, actor, now }, { id, evidence }) {
+    if (actor.kind !== 'account') {
+      throw new PanoptesError('forbidden', 'a signed-in person must record the check');
+    }
+    const at = now();
+    // The finding first, as in mitigations.update_mode, so that the two cannot deadlock.
+    await db`
+      select f.id from findings f
+      join finding_mitigations m on m.finding_id = f.id
+      where m.id = ${id}::uuid
+      for share of f`;
+    const [updated] = await db<{ finding_id: string; rule_name: string }[]>`
+      update finding_mitigations
+      set checked_at = ${at}::timestamptz,
+          checked_by_account_id = ${actor.id}::uuid,
+          check_evidence = ${evidence},
+          updated_at = ${at}::timestamptz
+      where id = ${id}::uuid
+        and rule_mode in ('audit_only', 'enforcing')
+        and expires_at > ${at}::timestamptz
+      returning finding_id, rule_name`;
+    if (!updated) {
+      await loadMitigationViewById(db, id, at);
+      throw new PanoptesError(
+        'conflict',
+        'only an active mitigation that has not expired can be checked'
+      );
+    }
+    await addComment(
+      db,
+      updated.finding_id,
+      actor,
+      `Temporary mitigation "${normalizeCommentSnippet(updated.rule_name, 120)}" checked: ${normalizeCommentSnippet(evidence, 2000)} Finding status and SLA clocks are unchanged.`,
+      at
+    );
+    return { mitigation: await loadMitigationViewById(db, id, at) };
   },
 });
 
@@ -1131,6 +1203,7 @@ export const mitigationsTelemetry = defineCapability({
       {
         id: string;
         finding_id: string;
+        mitigation_kind: string;
         rule_name: string;
         rule_mode: MitigationRuleMode;
         target_scope: string;
@@ -1144,6 +1217,7 @@ export const mitigationsTelemetry = defineCapability({
       select
         m.id,
         m.finding_id,
+        m.mitigation_kind,
         m.rule_name,
         m.rule_mode,
         m.target_scope,
@@ -1157,6 +1231,9 @@ export const mitigationsTelemetry = defineCapability({
       ${pairedFollowupLateralSql(db)}
       where m.id = ${id}::uuid`;
     if (!mit) throw new PanoptesError('not_found', 'no matching mitigation');
+    if (isHostMitigationKind(mit.mitigation_kind)) {
+      throw new PanoptesError('conflict', 'web logs cannot show a host or cluster control');
+    }
 
     const windowStart = new Date(at.getTime() - window_hours * MS_PER_HOUR);
     const effectiveDeployedAt = mit.deployed_at ?? at;
@@ -1694,6 +1771,7 @@ export const mitigationsCapabilities = [
   mitigationsList,
   mitigationsCreate,
   mitigationsUpdateMode,
+  mitigationsRecordCheck,
   mitigationsTelemetry,
   mitigationsConsolidatePreview,
 ] as const;

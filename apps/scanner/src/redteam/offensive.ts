@@ -18,10 +18,18 @@ import {
 import { readModelKeyEncryptionKey } from '@panoptes/models';
 import type { Sql } from '@panoptes/db';
 import { z } from 'zod';
+import { isWatchableUrl } from '@panoptes/capabilities';
 import { fetchBranch } from '../inventory/git.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
 import { redteamProbeInternals, type RedteamResponse } from './probe.js';
+import {
+  assertBuildSandbox,
+  assertBuildToolchainSecretPaths,
+  MAX_BUILD_SCRATCH_BYTES,
+  sandboxBuildCommand,
+} from './build-sandbox.js';
+import { createBuildCgroup, type BuildCgroup } from './build-cgroup.js';
 
 const workflowRow = redteamRecords.redteam_workflows.row;
 const scopeRow = redteamRecords.redteam_scope_rules.row;
@@ -31,6 +39,20 @@ const MAX_BUILD_OUTPUT_BYTES = 1024 * 1024;
 const BUILD_TIMEOUT_MS = 10 * 60_000;
 const BUILD_KILL_GRACE_MS = 2_000;
 const OFFENSIVE_USER_AGENT = 'panoptes-redteam/1 (authorized offensive action)';
+// This trusted wrapper waits before spawning bubblewrap, so every namespace child inherits the
+// already-verified resource group. Bubblewrap's own --block-fd runs after its namespace fork.
+const RESOURCE_GATE_SCRIPT = [
+  "const fs = require('node:fs');",
+  "const {spawn} = require('node:child_process');",
+  "if (process.argv[1] !== '') fs.writeFileSync(process.argv[1] + '/cgroup.procs', String(process.pid));",
+  'fs.writeSync(4, Buffer.from([1])); fs.closeSync(4);',
+  'const gate = Buffer.alloc(1);',
+  'if (fs.readSync(3, gate, 0, 1, null) !== 1) process.exit(125);',
+  'fs.closeSync(3);',
+  "const child = spawn(process.argv[2], process.argv.slice(3), {stdio: ['ignore', 'inherit', 'inherit'], shell: false});",
+  "child.on('error', () => process.exit(125));",
+  "child.on('close', code => process.exit(code ?? 125));",
+].join('\n');
 
 type Workflow = z.output<typeof workflowRow>;
 type Scope = z.output<typeof scopeRow>;
@@ -54,6 +76,10 @@ export interface BuildRunOptions extends BuildCommand {
   readonly cwd: string;
   readonly signal: AbortSignal;
   readonly timeoutMs: number;
+  /** Opens the sandbox start gate only after verified resource-group attachment. */
+  readonly beforeStart?: (pid: number) => Promise<void>;
+  /** A verified private cgroup; the trusted wrapper attaches itself before readiness. */
+  readonly resourceDirectory?: string;
 }
 
 export interface BuildResult {
@@ -304,6 +330,32 @@ async function sendOne(
     if (final === null) return blocked('the workflow, surface or scope changed', slot);
     if (!sameNetworkPolicy(beforeReservation, final))
       return blocked('the workflow policy changed', slot);
+    if (ctx.signal.aborted) return blocked('the offensive job was cancelled', slot);
+    if (authorization !== undefined && target.protocol !== 'https:')
+      return blocked('principal authorization requires HTTPS', slot);
+    if (principal !== null) {
+      const [rawPrincipal] = await db`
+        select * from redteam_principals
+        where id = ${principal.id} and workflow_id = ${workflow.id}`;
+      const freshPrincipal =
+        rawPrincipal === undefined ? undefined : principalRow.parse(rawPrincipal);
+      const sameBytes = (left: Uint8Array | null, right: Uint8Array | null) =>
+        left === null || right === null
+          ? left === right
+          : Buffer.from(left).equals(Buffer.from(right));
+      if (
+        freshPrincipal === undefined ||
+        freshPrincipal.authorization_fingerprint !== principal.authorization_fingerprint ||
+        !sameBytes(freshPrincipal.authorization_ciphertext, principal.authorization_ciphertext) ||
+        !sameBytes(freshPrincipal.authorization_iv, principal.authorization_iv) ||
+        !sameBytes(freshPrincipal.authorization_auth_tag, principal.authorization_auth_tag) ||
+        freshPrincipal.name !== principal.name ||
+        freshPrincipal.role !== principal.role ||
+        freshPrincipal.tenant !== principal.tenant
+      )
+        return blocked('the selected principal authorization changed', slot);
+    }
+    if (ctx.signal.aborted) return blocked('the offensive job was cancelled', slot);
     try {
       const response = await config.request({
         url: target,
@@ -443,7 +495,18 @@ export async function runBuildCommand(options: BuildRunOptions): Promise<BuildRe
       reject(new Error('the repository build was aborted'));
       return;
     }
-    const child = spawn(options.command, [...options.args], {
+    const executable = options.beforeStart === undefined ? options.command : process.execPath;
+    const args =
+      options.beforeStart === undefined
+        ? [...options.args]
+        : [
+            '-e',
+            RESOURCE_GATE_SCRIPT,
+            options.resourceDirectory ?? '',
+            options.command,
+            ...options.args,
+          ];
+    const child = spawn(executable, args, {
       cwd: options.cwd,
       env: {
         PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
@@ -456,7 +519,10 @@ export async function runBuildCommand(options: BuildRunOptions): Promise<BuildRe
         GIT_CONFIG_GLOBAL: '/dev/null',
         PANOPTES_OFFENSIVE_BUILD: '1',
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio:
+        options.beforeStart === undefined
+          ? ['ignore', 'pipe', 'pipe']
+          : ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
       shell: false,
     });
@@ -490,14 +556,14 @@ export async function runBuildCommand(options: BuildRunOptions): Promise<BuildRe
     const finish = (exitCode: number | null): void => {
       if (settled) return;
       settled = true;
-      if (aborted) killTree('SIGKILL');
+      killTree('SIGKILL');
       disarm();
       resolve({ exitCode, stdoutBytes, stderrBytes, timedOut, tooLarge, aborted });
     };
     const fail = (error: Error): void => {
       if (settled) return;
       settled = true;
-      if (aborted) killTree('SIGKILL');
+      killTree('SIGKILL');
       disarm();
       reject(error);
     };
@@ -515,14 +581,14 @@ export async function runBuildCommand(options: BuildRunOptions): Promise<BuildRe
     timeoutTimer.unref();
     options.signal.addEventListener('abort', onAbort, { once: true });
     if (options.signal.aborted) onAbort();
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout?.on('data', (chunk: Buffer) => {
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_BUILD_OUTPUT_BYTES) {
         tooLarge = true;
         killTree('SIGKILL');
       }
     });
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr?.on('data', (chunk: Buffer) => {
       stderrBytes += chunk.length;
       if (stderrBytes > MAX_BUILD_OUTPUT_BYTES) {
         tooLarge = true;
@@ -530,11 +596,57 @@ export async function runBuildCommand(options: BuildRunOptions): Promise<BuildRe
       }
     });
     child.on('error', fail);
+    // The leader can exit successfully while a helper keeps running or holds a pipe open.
+    // Terminate its remaining group at exit, before waiting for all stdio handles to close.
+    child.on('exit', () => killTree('SIGKILL'));
     child.on('close', (code) => finish(code));
+    if (options.beforeStart !== undefined) {
+      const gate = child.stdio[3];
+      const ready = child.stdio[4];
+      if (
+        gate === null ||
+        gate === undefined ||
+        !('write' in gate) ||
+        ready === null ||
+        ready === undefined ||
+        !('read' in ready) ||
+        child.pid === undefined
+      ) {
+        fail(new Error('The repository build resource gate could not be created.'));
+        return;
+      }
+      gate.on('error', () => undefined);
+      ready.on('error', () => undefined);
+      ready.once('data', (value: Buffer) => {
+        if (settled || options.signal.aborted) return;
+        if (value[0] !== 1) {
+          fail(new Error('The repository build resource gate was invalid.'));
+          return;
+        }
+        void options.beforeStart!(child.pid!)
+          .then(() => {
+            if (settled || options.signal.aborted) return;
+            gate.end('ready');
+          })
+          .catch((error: unknown) => {
+            fail(
+              error instanceof Error
+                ? error
+                : new Error('The repository build resource gate failed.')
+            );
+          });
+      });
+    }
   });
 }
 
-async function assertBuildAdmission(db: Sql, expected: Workflow): Promise<void> {
+type BuildSource = { id: string; url: string; branches: string[]; enabled: boolean };
+
+async function assertBuildAdmission(
+  db: Sql,
+  expected: Workflow,
+  source?: BuildSource
+): Promise<void> {
   const [current] = await db<
     {
       write_acknowledged: boolean;
@@ -553,6 +665,19 @@ async function assertBuildAdmission(db: Sql, expected: Workflow): Promise<void> 
     current.source_commit !== expected.source_commit
   )
     throw new Error('the workflow authorization or source changed before the build');
+  if (source !== undefined) {
+    const [repo] = await db<BuildSource[]>`
+      select id, url, branches, enabled from repos where id = ${source.id}`;
+    if (
+      !repo ||
+      !repo.enabled ||
+      repo.url !== source.url ||
+      JSON.stringify(repo.branches) !== JSON.stringify(source.branches) ||
+      expected.source_branch === null ||
+      !repo.branches.includes(expected.source_branch)
+    )
+      throw new Error('The watched repository authorization changed before the build.');
+  }
 }
 
 async function runRepositoryBuild(
@@ -562,41 +687,102 @@ async function runRepositoryBuild(
   config: RedteamOffensiveConfig,
   now: () => Date
 ): Promise<Record<string, unknown>> {
+  if (config.runBuild === undefined)
+    await assertBuildToolchainSecretPaths(config.env ?? process.env);
+  const resources =
+    config.runBuild === undefined
+      ? await createBuildCgroup((config.env ?? process.env).PANOPTES_SCANNER_REDTEAM_BUILD_CGROUP)
+      : undefined;
+  try {
+    return await runRepositoryBuildWithResources(ctx, workflow, input, config, now, resources);
+  } finally {
+    await resources?.cleanup();
+  }
+}
+
+async function runRepositoryBuildWithResources(
+  ctx: { db: Sql; signal: AbortSignal },
+  workflow: Workflow,
+  input: RedteamOffensiveInput,
+  config: RedteamOffensiveConfig,
+  now: () => Date,
+  resources: BuildCgroup | undefined
+): Promise<Record<string, unknown>> {
   if (config.scratchDir === undefined)
     throw new Error('a scratch directory is required for builds');
   if (workflow.source_repo === null || workflow.source_branch === null)
     throw new Error('a repository build needs a source repository and branch');
+  const scratchLimit = Math.min(
+    config.checkoutMaxBytes ?? MAX_BUILD_SCRATCH_BYTES,
+    MAX_BUILD_SCRATCH_BYTES
+  );
+  if (config.runBuild === undefined)
+    await assertBuildSandbox(runBuildCommand, ctx.signal, scratchLimit);
   const fetch = config.fetchBranch ?? fetchBranch;
   await assertBuildAdmission(ctx.db, workflow);
-  const token = config.token === undefined ? undefined : await config.token();
-  await assertBuildAdmission(ctx.db, workflow);
+  const [source] = await ctx.db<BuildSource[]>`
+    select id, url, branches, enabled from repos
+    where (name = ${workflow.source_repo} or url = ${workflow.source_repo}) and enabled = true
+      and ${workflow.source_branch} = any(branches)`;
+  if (
+    source === undefined ||
+    !isWatchableUrl(source.url) ||
+    !source.branches.includes(workflow.source_branch)
+  )
+    throw new Error(
+      'The repository build source and branch must be enabled in the watched repository list.'
+    );
+  const token = source.url.startsWith('https://github.com/') ? await config.token?.() : undefined;
+  await assertBuildAdmission(ctx.db, workflow, source);
   const fetched = await fetch({
     scratchDir: config.scratchDir,
-    url: workflow.source_repo,
+    url: source.url,
     branch: workflow.source_branch,
     ...(token === undefined ? {} : { token }),
     signal: ctx.signal,
     prefix: 'redteam-build-',
-    ...(config.checkoutMaxBytes === undefined ? {} : { maxBytes: config.checkoutMaxBytes }),
+    maxBytes: scratchLimit,
   });
   let checkoutRoot: string | undefined;
   try {
     if (workflow.source_commit !== null && fetched.commit !== workflow.source_commit)
       throw new Error('the watched branch moved; the pinned commit was not built');
-    await assertBuildAdmission(ctx.db, workflow);
+    if (
+      config.runBuild === undefined &&
+      fetched.files.reduce((bytes, file) => bytes + file.size, 0) > scratchLimit
+    )
+      throw new Error('The expanded repository exceeds the private build scratch limit.');
+    await assertBuildAdmission(ctx.db, workflow, source);
     await mkdir(config.scratchDir, { recursive: true });
     checkoutRoot = await mkdtemp(path.join(config.scratchDir, 'redteam-build-'));
-    await assertBuildAdmission(ctx.db, workflow);
+    await assertBuildAdmission(ctx.db, workflow, source);
     const checkoutDir = path.resolve(checkoutRoot, 'repo');
-    await fetched.checkout(checkoutDir);
-    await assertBuildAdmission(ctx.db, workflow);
+    // The real runner reads the bare source into its private, size-limited tmpfs. It
+    // never expands a repository-controlled tree onto the scanner scratch volume.
+    if (config.runBuild !== undefined) await fetched.checkout(checkoutDir);
+    await assertBuildAdmission(ctx.db, workflow, source);
     const command = buildCommandFor(input.command ?? '');
     const runBuild = config.runBuild ?? runBuildCommand;
+    if (config.runBuild === undefined && fetched.directory === undefined)
+      throw new Error('The fetched repository cannot be mounted into the build sandbox.');
+    const execution =
+      config.runBuild === undefined
+        ? sandboxBuildCommand(command, fetched.directory!, fetched.commit, scratchLimit)
+        : command;
     const result = await runBuild({
-      ...command,
-      cwd: checkoutDir,
+      ...execution,
+      cwd: config.runBuild === undefined ? '/' : checkoutDir,
       signal: ctx.signal,
       timeoutMs: config.buildTimeoutMs ?? BUILD_TIMEOUT_MS,
+      ...(resources === undefined
+        ? {}
+        : {
+            resourceDirectory: resources.directory,
+            beforeStart: async (pid: number) => {
+              await resources.verifyAttached(pid);
+              await assertBuildAdmission(ctx.db, workflow, source);
+            },
+          }),
     });
     const ok = result.exitCode === 0 && !result.timedOut && !result.tooLarge && !result.aborted;
     const summary = ok

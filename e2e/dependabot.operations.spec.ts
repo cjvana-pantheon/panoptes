@@ -332,6 +332,8 @@ test('long package and manifest names, narrow widths and labeled controls', asyn
   await expect(panel.getByText(path)).toBeVisible();
   await expect(panel.getByRole('listitem')).toContainText('<b>example</b>');
   await expect(panel.locator('b')).toHaveCount(0);
+  // The sign-in form below holds the longest unbroken word on this page.
+  await expect(page.getByLabel('Client secret', { exact: true })).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   const widths =
     testInfo.project.name === 'desktop'
@@ -339,9 +341,9 @@ test('long package and manifest names, narrow widths and labeled controls', asyn
       : [page.viewportSize()?.width ?? 390];
   for (const width of widths) {
     await page.setViewportSize({ width, height: 900 });
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
-    ).toBe(true);
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+      .toBe(true);
     if (width <= 640) {
       expect(
         await panel.locator('button,a').evaluateAll((controls) =>
@@ -365,9 +367,9 @@ test('long package and manifest names, narrow widths and labeled controls', asyn
       .analyze();
     expect(audit.violations.map((v) => v.id)).toEqual([]);
     await page.addStyleTag({ content: 'html {font-size:150% !important;}' });
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
-    ).toBe(true);
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+      .toBe(true);
   }
 });
 

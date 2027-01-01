@@ -19,6 +19,7 @@ import {
   withEmptyTestDb,
   withRuntimeTestDb,
   withScannerTestDb,
+  withTestDb,
   testDatabaseUrl,
 } from './testing.js';
 
@@ -4701,6 +4702,421 @@ describe('database contract', () => {
           sc_exec: false,
           pub_exec: false,
         });
+      });
+    }));
+
+  it('starts unanswered reminders only for people who hear about new alerts or cases', () =>
+    Promise.all(
+      [
+        { off: ['alert', 'case_opened'], inbox: false },
+        { off: ['alert'], inbox: true },
+        { off: [], inbox: true },
+      ].map(({ off, inbox }) =>
+        withEmptyTestDb((owner) =>
+          temporaryDirectory(async (dir) => {
+            const step = '0093_detection_notices.sql';
+            const copy = async (name: string) =>
+              writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+            for (const name of await readdir(MIGRATIONS_DIR))
+              if (name.endsWith('.sql') && name < step) await copy(name);
+            await migrate(owner, dir);
+            await owner`update inbox_topics set inbox = false where kind = any(${off})`;
+            await copy(step);
+            expect(await migrate(owner, dir)).toEqual([step]);
+            expect(
+              await owner`select inbox, discord from inbox_topics where kind = 'unanswered'`
+            ).toEqual([{ inbox, discord: false }]);
+          })
+        )
+      )
+    ));
+
+  it('upgrades to 0094 atomically, enforces forensic checks and cross-case FK, and keeps least privilege', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0094_forensic_holds_and_preservation.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0094_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0095_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0095_rollback_test.sql');
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        const violates = (code: string) => ({ code });
+
+        const [acct] = await owner<{ id: string }[]>`
+          insert into accounts (email, display_name, role)
+          values ('lead@example.test', 'Lead', 'admin') returning id`;
+        const [caseA] = await owner<{ id: string }[]>`
+          insert into cases (title, severity, status, written_by_kind)
+          values ('Case A', 'high', 'open', 'system') returning id`;
+        const [caseB] = await owner<{ id: string }[]>`
+          insert into cases (title, severity, status, written_by_kind)
+          values ('Case B', 'high', 'open', 'system') returning id`;
+
+        // Requested preservation cannot have retention_expires_at <= created_at, and verified requires verified_by/at.
+        await expect(
+          owner`
+            insert into case_evidence_preservations
+              (case_id, source_kind, source_ref, retention_expires_at, status)
+            values (${caseA!.id}, 'cdn_logs', 'edge-prod', now() - interval '1 hour', 'requested')`
+        ).rejects.toMatchObject(violates('23514'));
+        await expect(
+          owner`
+            insert into case_evidence_preservations
+              (case_id, source_kind, source_ref, retention_expires_at, status)
+            values (${caseA!.id}, 'cdn_logs', 'edge-prod', now() + interval '1 day', 'verified')`
+        ).rejects.toMatchObject(violates('23514'));
+
+        // Asset hold active uniqueness and release consistency.
+        await owner`
+          insert into case_asset_holds (case_id, resource_uid, hold_kind, reason, placed_by)
+          values (${caseA!.id}, 'vm-01', 'no_reboot', 'Preserve memory and disk', ${acct!.id})`;
+        await expect(
+          owner`
+            insert into case_asset_holds (case_id, resource_uid, hold_kind, reason, placed_by)
+            values (${caseA!.id}, 'vm-01', 'no_reboot', 'Duplicate active hold', ${acct!.id})`
+        ).rejects.toMatchObject(violates('23505'));
+        await expect(
+          owner`
+            insert into case_asset_holds
+              (case_id, resource_uid, hold_kind, reason, placed_by, released_at)
+            values (${caseA!.id}, 'vm-02', 'no_delete', 'Missing released_by', ${acct!.id}, now())`
+        ).rejects.toMatchObject(violates('23514'));
+
+        // Containment step same-case FK and self-dependency check.
+        const [stepA] = await owner<{ id: string }[]>`
+          insert into case_containment_steps (case_id, step_order, phase, title)
+          values (${caseA!.id}, 1, 'preserve_evidence', 'Snapshot host') returning id`;
+        await expect(
+          owner`
+            insert into case_containment_steps
+              (case_id, step_order, phase, title, depends_on_step_id)
+            values (${caseB!.id}, 1, 'revoke_root_identity', 'Cross-case dependency', ${stepA!.id})`
+        ).rejects.toMatchObject(violates('23503'));
+        await expect(
+          owner`
+            update case_containment_steps set depends_on_step_id = id where id = ${stepA!.id}`
+        ).rejects.toMatchObject(violates('23514'));
+
+        const privileges = await owner<{ role: string; name: string; held: string }[]>`
+          select r.role, t.name, string_agg(p.name, ',' order by p.name) as held
+          from (values ('panoptes_app'), ('panoptes_scanner')) r(role)
+          cross join (values
+            ('case_evidence_preservations'),
+            ('case_asset_holds'),
+            ('case_containment_steps')
+          ) t(name)
+          cross join (values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) p(name)
+          where has_table_privilege(r.role, 'public.' || t.name, p.name)
+          group by 1, 2 order by 1, 2`;
+        expect([...privileges]).toEqual(
+          (
+            [
+              ['case_asset_holds', 'INSERT,SELECT,UPDATE'],
+              ['case_containment_steps', 'INSERT,SELECT,UPDATE'],
+              ['case_evidence_preservations', 'INSERT,SELECT,UPDATE'],
+            ] as const
+          ).map(([name, held]) => ({ role: 'panoptes_app', name, held }))
+        );
+      });
+    }));
+
+  it('upgrades existing mitigations and evidence to 0098 and limits host controls and checks', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const names = (await readdir(MIGRATIONS_DIR))
+          .filter((name) => name.endsWith('.sql'))
+          .sort();
+        const steps = names.filter((name) => /^009[78]_/.test(name));
+        expect(steps).toHaveLength(2);
+        const copy = async (name: string) =>
+          writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        for (const name of names.filter((name) => name < steps[0]!)) await copy(name);
+        await migrate(owner, dir);
+
+        const [admin] = await owner<{ id: string }[]>`
+          insert into accounts (role, email, display_name)
+          values ('admin', 'checks@example.test', 'Check admin') returning id`;
+        const [mitigation] = await owner<{ id: string }[]>`
+          with asset as (
+            insert into assets (kind, key, name) values ('repo', 'repo:demo/api', 'demo/api')
+            returning id
+          ), finding as (
+            insert into findings (asset_id, fingerprint, source, rule_id, severity, title)
+            select id, 'fp-0098', 'scanner', 'demo:rule', 'high', 'Demo finding' from asset
+            returning id
+          )
+          insert into finding_mitigations
+            (finding_id, mitigation_kind, provider, rule_name, rule_expression, rule_mode,
+             target_scope, false_positive_risk, expires_at, created_by_kind)
+          select id, 'waf_rule', 'cloudflare', 'Demo rule', 'expr', 'enforcing', '/a', 'low',
+                 now() + interval '7 days', 'system' from finding
+          returning id`;
+        await owner`
+          with created as (
+            insert into cases (title, severity, written_by_kind)
+            values ('Demo case', 'high', 'system') returning id
+          )
+          insert into case_evidence_preservations
+            (case_id, source_kind, source_ref, retention_expires_at)
+          select id, 'cdn_logs', 'edge', now() + interval '1 day' from created`;
+
+        for (const step of steps) await copy(step);
+        expect(await migrate(owner, dir)).toEqual(steps);
+        expect(await migrate(owner, dir)).toEqual([]);
+        expect(
+          await owner`
+            select m.mitigation_kind, m.checked_at, m.checked_by_account_id, m.check_evidence,
+                   e.reminded_for
+            from finding_mitigations m cross join case_evidence_preservations e`
+        ).toEqual([
+          {
+            mitigation_kind: 'waf_rule',
+            checked_at: null,
+            checked_by_account_id: null,
+            check_evidence: null,
+            reminded_for: null,
+          },
+        ]);
+
+        const set = (values: Record<string, unknown>) =>
+          owner`update finding_mitigations set ${owner(values)} where id = ${mitigation!.id}`;
+        const now = new Date();
+        for (const invalid of [
+          { mitigation_kind: 'host_firewall' },
+          { mitigation_kind: 'permanent_patch', provider: 'other' },
+          { checked_at: now },
+          { check_evidence: 'It worked.' },
+          { checked_by_account_id: admin!.id },
+          { checked_at: now, check_evidence: ' ' },
+          { checked_at: now, check_evidence: 'x'.repeat(2001) },
+        ])
+          await expect(set(invalid)).rejects.toMatchObject({ code: '23514' });
+        await set({
+          mitigation_kind: 'host_firewall',
+          provider: 'other',
+          checked_at: now,
+          checked_by_account_id: admin!.id,
+          check_evidence: 'It worked.',
+        });
+      });
+    }));
+
+  it('upgrades to 0095 atomically, enforces endpoint credential checks, and keeps events append-only', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0095_endpoint_credential_hygiene.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0095_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0096_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0096_rollback_test.sql');
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        const violates = (code: string) => ({ code });
+
+        // Reject reminder_days > due_days and non-HTTPS or whitespace guide_url.
+        await expect(
+          owner`
+            insert into endpoint_credential_policies
+              (credential_class, mode, due_days, reminder_days, remediation_summary)
+            values ('cloud_sa_key', 'enforce_notify', 5, 10, 'Revoke key')`
+        ).rejects.toMatchObject(violates('23514'));
+        await expect(
+          owner`
+            insert into endpoint_credential_policies
+              (credential_class, mode, due_days, reminder_days, remediation_summary, guide_url)
+            values ('cloud_sa_key', 'enforce_notify', 7, 2, 'Revoke key', 'https://docs.example.com/\nbad')`
+        ).rejects.toMatchObject(violates('23514'));
+
+        // Reject duplicate open case on same (machine_key, path_hash) and closed_manual without actor/reason.
+        const hash = 'a'.repeat(64);
+        await owner`
+          insert into endpoint_credential_cases
+            (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
+             first_seen_at, last_write_at, last_event_at)
+          values ('laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, 'open',
+                  'enforce_notify', now(), now(), now())`;
+        await expect(
+          owner`
+            insert into endpoint_credential_cases
+              (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
+               first_seen_at, last_write_at, last_event_at)
+            values ('laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, 'open',
+                    'enforce_notify', now(), now(), now())`
+        ).rejects.toMatchObject(violates('23505'));
+        await expect(
+          owner`
+            insert into endpoint_credential_cases
+              (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
+               first_seen_at, last_write_at, last_event_at, closed_at)
+            values ('laptop-02', 'ssh_private_key', '~/.ssh/id_rsa', ${hash}, ${hash}, 'closed_manual',
+                    'enforce_notify', now(), now(), now(), now())`
+        ).rejects.toMatchObject(violates('23514'));
+
+        // Reject duplicate (source, event_id) on append-only events table.
+        await owner`
+          insert into endpoint_credential_events
+            (source, event_id, event_kind, machine_key, credential_class, normalized_path, path_hash, exact_path_hash, observed_at)
+          values ('edr:acme', 'evt-1', 'created', 'laptop-01', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, now())`;
+        await expect(
+          owner`
+            insert into endpoint_credential_events
+              (source, event_id, event_kind, machine_key, credential_class, normalized_path, path_hash, exact_path_hash, observed_at)
+            values ('edr:acme', 'evt-1', 'created', 'laptop-02', 'ssh_private_key', '~/.ssh/id_ed25519', ${hash}, ${hash}, now())`
+        ).rejects.toMatchObject(violates('23505'));
+
+        // Least privilege: endpoint_credential_events has INSERT,SELECT only (no UPDATE/DELETE/TRUNCATE); scanner has zero grants.
+        const privileges = await owner<{ role: string; name: string; held: string }[]>`
+          select r.role, t.name, string_agg(p.name, ',' order by p.name) as held
+          from (values ('panoptes_app'), ('panoptes_scanner')) r(role)
+          cross join (values
+            ('endpoint_credential_policies'),
+            ('endpoint_credential_cases'),
+            ('endpoint_credential_events')
+          ) t(name)
+          cross join (values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) p(name)
+          where has_table_privilege(r.role, 'public.' || t.name, p.name)
+          group by 1, 2 order by 1, 2`;
+        expect([...privileges]).toEqual(
+          (
+            [
+              ['endpoint_credential_cases', 'INSERT,SELECT,UPDATE'],
+              ['endpoint_credential_events', 'INSERT,SELECT'],
+              ['endpoint_credential_policies', 'INSERT,SELECT,UPDATE'],
+            ] as const
+          ).map(([name, held]) => ({ role: 'panoptes_app', name, held }))
+        );
+      });
+    }));
+
+  it('deletes a prerequisite step alone and keeps accounts that forensic records name as the actor', () =>
+    withTestDb(async (owner) => {
+      const account = async (name: string) => {
+        const [row] = await owner<{ id: string }[]>`
+          insert into accounts (email, display_name, role)
+          values (${name + '@example.test'}, ${name}, 'admin') returning id`;
+        return row!.id;
+      };
+      const [incident] = await owner<{ id: string }[]>`
+        insert into cases (title, severity, status, written_by_kind)
+        values ('Northwind Ledger', 'high', 'open', 'system') returning id`;
+      const caseId = incident!.id;
+
+      // Only the link goes. case_id is part of the same foreign key and is not null.
+      const author = await account('author');
+      const [first] = await owner<{ id: string }[]>`
+        insert into case_containment_steps (case_id, step_order, phase, title, created_by)
+        values (${caseId}, 1, 'preserve_evidence', 'Snapshot host', ${author}) returning id`;
+      await owner`
+        insert into case_containment_steps (case_id, step_order, phase, title, depends_on_step_id, created_by)
+        values (${caseId}, 2, 'revoke_root_identity', 'Revoke certificate', ${first!.id}, ${author})`;
+      await owner`delete from case_containment_steps where id = ${first!.id}`;
+      const steps = () => owner`
+        select case_id, step_order, depends_on_step_id, created_by from case_containment_steps`;
+      expect([...(await steps())]).toEqual([
+        { case_id: caseId, step_order: 2, depends_on_step_id: null, created_by: author },
+      ]);
+
+      // Who placed or created a record is optional, so that account can go.
+      await owner`
+        insert into case_asset_holds (case_id, resource_uid, hold_kind, reason, placed_by)
+        values (${caseId}, 'vm-01', 'no_reboot', 'Preserve memory', ${author})`;
+      await owner`delete from accounts where id = ${author}`;
+      expect((await steps())[0]).toMatchObject({ created_by: null });
+
+      // Who verified, released or completed one is required by a CHECK, so that account stays.
+      const verifier = await account('verifier');
+      await owner`
+        insert into case_evidence_preservations
+          (case_id, source_kind, source_ref, retention_expires_at, status, verified_by, verified_at)
+        values (${caseId}, 'cdn_logs', 'edge', now() + interval '1 day', 'verified', ${verifier}, now())`;
+      const releaser = await account('releaser');
+      await owner`
+        update case_asset_holds
+        set released_by = ${releaser}, released_at = now(), release_reason = 'Evidence exported'`;
+      const completer = await account('completer');
+      await owner`
+        update case_containment_steps
+        set status = 'completed', completed_by = ${completer}, completed_at = now()`;
+      for (const id of [verifier, releaser, completer])
+        await expect(owner`delete from accounts where id = ${id}`).rejects.toMatchObject({
+          code: '23503',
+        });
+    }));
+
+  it('upgrades to 0099, mirrors provider_stale topic settings to log_source_stopped, and checks inbox_health label', () =>
+    Promise.all(
+      [
+        { providerInbox: false, providerDiscord: false },
+        { providerInbox: true, providerDiscord: true },
+      ].map(({ providerInbox, providerDiscord }) =>
+        withEmptyTestDb((owner) =>
+          temporaryDirectory(async (dir) => {
+            const step = '0099_log_source_notices.sql';
+            const copy = async (name: string) =>
+              writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+            for (const name of await readdir(MIGRATIONS_DIR))
+              if (name.endsWith('.sql') && name < step) await copy(name);
+            await migrate(owner, dir);
+            await owner`
+              update inbox_topics set inbox = ${providerInbox}, discord = ${providerDiscord}
+              where kind = 'provider_stale'`;
+            await owner`
+              insert into alert_sinks (kind, name, enabled, min_severity, topics, target_config)
+              values
+                ('slack', 'Ops Feed', false, 'high', ${['finding', 'provider_stale']}, '{}'::jsonb),
+                ('slack', 'Findings Only', false, 'high', ${['finding']}, '{}'::jsonb)`;
+            await copy(step);
+            expect(await migrate(owner, dir)).toEqual([step]);
+            expect(
+              await owner`select inbox, discord from inbox_topics where kind = 'log_source_stopped'`
+            ).toEqual([{ inbox: providerInbox, discord: providerDiscord }]);
+            const sinks = await owner<{ name: string; topics: string[] }[]>`
+              select name, topics from alert_sinks order by name`;
+            expect(sinks).toEqual([
+              { name: 'Findings Only', topics: ['finding'] },
+              { name: 'Ops Feed', topics: ['finding', 'provider_stale', 'log_source_stopped'] },
+            ]);
+            await expect(
+              owner`insert into inbox_health (kind, fingerprint, since_at, label)
+                values ('log_source', gen_random_uuid(), now(), '   ')`
+            ).rejects.toMatchObject({ code: '23514' });
+            await expect(
+              owner`insert into inbox_health (kind, fingerprint, since_at, label)
+                values ('log_source', gen_random_uuid(), now(), E'bad\nlabel')`
+            ).rejects.toMatchObject({ code: '23514' });
+          })
+        )
+      )
+    ));
+
+  it('keeps an account that a manually closed endpoint credential case names', () =>
+    withTestDb(async (owner) => {
+      const [closer] = await owner<{ id: string }[]>`
+        insert into accounts (email, display_name, role)
+        values ('closer@example.test', 'Closer', 'admin') returning id`;
+      await owner`
+        insert into endpoint_credential_cases
+          (machine_key, credential_class, normalized_path, path_hash, exact_path_hash, status, policy_mode,
+           first_seen_at, last_write_at, last_event_at, closed_at, closed_by, close_reason)
+        values ('laptop-01', 'netrc', '~/.netrc', ${'a'.repeat(64)}, ${'a'.repeat(64)}, 'closed_manual',
+                'report_only', now(), now(), now(), now(), ${closer!.id}, 'Laptop wiped')`;
+      await expect(owner`delete from accounts where id = ${closer!.id}`).rejects.toMatchObject({
+        code: '23503',
       });
     }));
 

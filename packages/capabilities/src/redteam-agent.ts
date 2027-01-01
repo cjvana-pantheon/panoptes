@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto';
 import {
   effectiveModelProfiles,
+  MODEL_CALL_ERRORS,
   modelProfileOverridesSchema,
   modelSettingsFromRow,
   redactBriefProse,
@@ -20,6 +21,7 @@ import type { Sql, TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import {
   loadModelProvider,
+  recordMultiModelSettlement,
   runMultiModelCallTracked,
   type LoadedModelProvider,
 } from './models-multi.js';
@@ -45,6 +47,32 @@ const principalRow = redteamRecords.redteam_principals.row;
 const surfaceRow = redteamRecords.redteam_surfaces.row;
 const checkRow = redteamRecords.redteam_checks.row;
 const evidenceRow = redteamRecords.redteam_evidence.row;
+const pendingSettlementSchema = z.strictObject({
+  callId: z.guid(),
+  state: z.enum(['settled', 'released', 'failed']),
+  usage: z
+    .strictObject({
+      modelUsed: z.string().nullable(),
+      tokensIn: z.int().nonnegative().nullable(),
+      tokensOut: z.int().nonnegative().nullable(),
+      tokensCached: z.int().nonnegative().nullable(),
+      costMicros: z.int().nonnegative().nullable(),
+      providerRequestId: z.string().nullable(),
+    })
+    .nullable(),
+  error: z.enum(MODEL_CALL_ERRORS).nullable(),
+  finishedAt: z.iso.datetime(),
+});
+
+async function settlePending(tx: TransactionSql, pending: unknown): Promise<void> {
+  if (pending === null || pending === undefined) return;
+  const settlement = pendingSettlementSchema.parse(pending);
+  await recordMultiModelSettlement(tx, settlement);
+  const [call] = await tx<{ state: string }[]>`
+    select state from model_calls where id = ${settlement.callId}`;
+  if (!call || call.state === 'reserved')
+    throw new Error('The red-team model settlement is still pending.');
+}
 
 const contextReferences: Record<string, true> = {
   id: true,
@@ -97,21 +125,32 @@ async function finishRun(
   workflowId: string,
   billed: number | string | null,
   at: Date,
-  terminal: (tx: TransactionSql, charge: string) => Promise<boolean>
+  terminal: (tx: TransactionSql, charge: string) => Promise<boolean>,
+  complete?: (tx: TransactionSql) => Promise<void>
 ): Promise<boolean> {
   return db.begin('isolation level read committed', async (tx) => {
-    const [current] = await tx<{ budget_bound_micros: string }[]>`
-      select budget_bound_micros from redteam_agent_runs
+    // Match reservation/hold lock order before locking a run or workflow row.
+    await tx`select pg_advisory_xact_lock(hashtextextended('model_calls.spend', 0))`;
+    const [current] = await tx<{ budget_bound_micros: string; pending_settlement: unknown }[]>`
+      select budget_bound_micros, pending_settlement from redteam_agent_runs
       where id = ${runId} and state = 'running' for update`;
     if (!current) return false;
+    // Human finding acceptance locks its run, workflow, then check. Match that row order
+    // before publishing evidence for a different run that belongs to the same check.
+    const [workflowLock] =
+      await tx`select id from redteam_workflows where id=${workflowId} for update`;
+    if (!workflowLock) throw new Error('The red-team workflow no longer exists.');
+    await settlePending(tx, current.pending_settlement);
     const bound = current.budget_bound_micros;
     const charge = microsText(billed ?? bound);
     if (!(await terminal(tx, charge))) return false;
+    await tx`update redteam_agent_runs set pending_settlement = null where id = ${runId}`;
     const [workflow] = await tx`
       update redteam_workflows
       set spent_micros = greatest(0, spent_micros - ${bound} + ${charge}), updated_at = ${at}
       where id = ${workflowId} returning id`;
     if (!workflow) throw new Error('The red-team workflow no longer exists.');
+    if (complete) await complete(tx);
     return true;
   });
 }
@@ -156,13 +195,17 @@ async function recoverStaleReservations(
 ): Promise<void> {
   const cutoff = new Date(now.getTime() - 5 * 60_000);
   await db.begin('isolation level read committed', async (tx) => {
-    const stale = await tx<{ id: string; budget_bound_micros: string }[]>`
-      select id, budget_bound_micros from redteam_agent_runs
+    await tx`select pg_advisory_xact_lock(hashtextextended('model_calls.spend', 0))`;
+    const stale = await tx<
+      { id: string; budget_bound_micros: string; pending_settlement: unknown }[]
+    >`
+      select id, budget_bound_micros, pending_settlement from redteam_agent_runs
       where workflow_id = ${workflowId}
         and (${currentRunId}::uuid is null or id <> ${currentRunId}::uuid)
         and state = 'running' and coalesce(started_at, created_at) < ${cutoff}
       for update`;
     for (const row of stale) {
+      await settlePending(tx, row.pending_settlement);
       // The purpose is unique to this run. Reconcile the shared ledger before releasing the
       // workflow bound: a reserved call may already have reached a provider and must remain
       // charged at its bound. A call that never reserved anything is safe to release.
@@ -189,6 +232,7 @@ async function recoverStaleReservations(
       const chargeText = microsText(charge);
       const [terminated] = await tx`
         update redteam_agent_runs set state = 'failed', billed_micros = ${chargeText},
+          pending_settlement = null,
           output = null, review_status = 'not_required',
           model_call_id = coalesce(model_call_id, ${call?.id ?? null}::uuid),
           error = 'Interrupted model call reservation recovered; the run was not accepted.',
@@ -242,6 +286,8 @@ export interface RedteamAgentJob {
 export interface RedteamAgentContext {
   readonly db: Sql;
   readonly signal: AbortSignal;
+  /** The worker validates its current lease and commits the queue receipt with draft writes. */
+  readonly finishInTransaction?: (tx: TransactionSql, result: unknown) => Promise<Date>;
 }
 
 export type RedteamAgentHandler = (
@@ -263,6 +309,7 @@ export interface RedteamAgentConfig {
 export function redteamAgentExecution(config: RedteamAgentConfig): RedteamAgentHandler {
   const now = config.now ?? ((): Date => new Date());
   return async (job, ctx) => {
+    ctx.signal.throwIfAborted();
     const input = readAgentPayload(job.payload.text);
     const [claimed] = await ctx.db`
       update redteam_agent_runs set state = 'running', started_at = ${now()}, updated_at = ${now()},
@@ -279,6 +326,7 @@ export function redteamAgentExecution(config: RedteamAgentConfig): RedteamAgentH
     const run = runRow.parse(claimed);
     let billed: string | null = null;
     let activeProvider: string | undefined;
+    let completingActivity = false;
     try {
       await recoverStaleReservations(ctx.db, run.workflow_id, run.id, now());
       const [rawWorkflow] =
@@ -439,6 +487,12 @@ export function redteamAgentExecution(config: RedteamAgentConfig): RedteamAgentH
             if (!runReservation)
               throw new Error('The red-team agent run changed during reservation.');
           },
+          persistSettlement: async (settlement) => {
+            await ctx.db`
+              update redteam_agent_runs set pending_settlement = ${ctx.db.json(settlement)},
+                model_call_id = ${settlement.callId}, updated_at = ${now()}
+              where id = ${run.id} and state = 'running'`;
+          },
         });
       const charge = billedMicros(tracked.outcome, tracked.boundMicros);
       billed = charge;
@@ -524,7 +578,13 @@ export function redteamAgentExecution(config: RedteamAgentConfig): RedteamAgentH
           await tx`update redteam_workflows set stage = 'review', updated_at = ${at} where id = ${run.workflow_id}`;
           published = true;
           return true;
-        }
+        },
+        ctx.finishInTransaction === undefined
+          ? undefined
+          : async (tx) => {
+              completingActivity = true;
+              await ctx.finishInTransaction?.(tx, {});
+            }
       );
       if (!transitioned)
         return {
@@ -574,6 +634,9 @@ export function redteamAgentExecution(config: RedteamAgentConfig): RedteamAgentH
           useBound: billed === null,
         }
       );
+      // A rolled-back queue receipt must reach the worker's recovery path, even if its
+      // completion callback already ran before a later transaction/commit error.
+      if (completingActivity) throw error;
       return { agent_run_id: run.id, state: 'failed', reason: 'agent_error' };
     }
   };

@@ -9,6 +9,7 @@ import {
   identityKeyOf,
   maxSeverity,
   parseIdentityKey,
+  TRIMMED_CHARACTERS,
 } from './engine.js';
 import { listNames, loadLists } from './lists.js';
 import {
@@ -29,6 +30,20 @@ export const ALERT_EVENT_IDS_MAX = 1000;
 export const CASE_JOIN_WINDOW_MS = 86_400_000;
 const ANOMALY_BASELINE_HISTORY_MS = 90 * 86_400_000;
 const ANOMALY_BASELINE_HISTORY_LIMIT = 10_000;
+const CONTEXT_LIMIT = 50_000;
+/** How long one job keeps working on a rule in smaller pages. The next job continues from there. */
+const SMALL_PAGES_MS = 30_000;
+
+/** A page needs more context than one query may load. `read` is how many new events it held. */
+class ContextLimitError extends Error {
+  override name = 'ContextLimitError';
+  constructor(
+    message: string,
+    readonly read = 0
+  ) {
+    super(message);
+  }
+}
 
 export interface DetectionRunOptions {
   db: Sql;
@@ -173,9 +188,10 @@ export async function evaluatePage(
       target_kind: string | null;
       target_id: string | null;
       ip: string | null;
+      user_agent: string | null;
     }[]
   >`
-  select id::text,at,source,actor_kind,actor_id,target_kind,target_id,host(ip) as ip from events e where e.id>${after}::bigint and e.id<=${through}::bigint
+  select id::text,at,source,actor_kind,actor_id,target_kind,target_id,host(ip) as ip,user_agent from events e where e.id>${after}::bigint and e.id<=${through}::bigint
    and action=any(${rule.actions}::text[])
    ${range ? tx`and at>=${range.since} and at<${range.until}` : tx``}
    ${enabledAt ? tx`and at>${enabledAt}` : tx``}
@@ -205,6 +221,11 @@ export async function evaluatePage(
   const networks = [
     ...new Set(fresh.map((row) => networkOf(row.ip)).filter((net): net is string => net !== null)),
   ];
+  const userAgents = [
+    ...new Set(
+      fresh.map((row) => row.user_agent?.trim() ?? '').filter((ua): ua is string => ua.length > 0)
+    ),
+  ];
   const targetScope = buildTargetScope(tx, fresh);
   const scoped = rule.document.match.single
     ? tx`and e.id=any(${fresh.map((row) => row.id)}::bigint[])`
@@ -220,7 +241,11 @@ export async function evaluatePage(
           ? networks.length > 0
             ? tx`and e.ip is not null and e.ip <<= any(${networks}::cidr[])`
             : tx`and false`
-          : tx``;
+          : rule.document.alert.subject.includes('user_agent')
+            ? userAgents.length > 0
+              ? tx`and btrim(e.user_agent,${TRIMMED_CHARACTERS})=any(${userAgents}::text[])`
+              : tx`and false`
+            : tx``;
   const records = await tx`
    select e.id::text,e.at,e.source,e.actor_kind,e.actor_id,e.target_kind,e.target_id,e.action,e.outcome,
      e.asn,e.country,host(e.ip) as ip,e.user_agent,e.address_lists
@@ -229,9 +254,12 @@ export async function evaluatePage(
     and e.at>=${new Date(start)} and e.at<${new Date(endExclusive)}
     ${range ? tx`and e.at>=${range.since} and e.at<${range.until}` : tx``}
     ${enabledAt && !rule.needsBaseline ? tx`and e.at>${enabledAt}` : tx``}
-    order by e.at,e.id limit 50001`;
-  if (records.length > 50000)
-    throw new Error('Too many context records. Select a shorter time range.');
+    order by e.at,e.id limit ${CONTEXT_LIMIT + 1}`;
+  if (records.length > CONTEXT_LIMIT)
+    throw new ContextLimitError(
+      'Too many context records. Select a shorter time range.',
+      fresh.length
+    );
   const input = records.map((row) => asEvent(eventRow.parse(row)));
   const admins = rule.readsContext
     ? await tx<{ key: string }[]>`
@@ -278,6 +306,10 @@ export async function evaluatePage(
     } else if (by === 'network') {
       if (networks.length > 0) {
         historyScope = tx`and e.ip is not null and e.ip <<= any(${networks}::cidr[])`;
+      }
+    } else if (by === 'user_agent') {
+      if (userAgents.length > 0) {
+        historyScope = tx`and btrim(e.user_agent,${TRIMMED_CHARACTERS})=any(${userAgents}::text[])`;
       }
     } else if (targetScope.hasSubjects) {
       historyScope = targetScope.fragment;
@@ -445,8 +477,8 @@ async function run(options: DetectionRunOptions, key?: string, range?: Range) {
     cases_opened: 0,
     skipped_no_history: 0,
   };
-  for (const rule of rules) {
-    if (key !== undefined && rule.key !== key) continue;
+  const evaluated = new Set<string>();
+  async function evaluate(rule: DetectionRule, size: number, stopAt = Infinity) {
     let after = '0';
     for (;;) {
       options.signal?.throwIfAborted();
@@ -472,7 +504,7 @@ async function run(options: DetectionRunOptions, key?: string, range?: Range) {
         const page = await evaluatePage(tx, rule, {
           after: range ? after : row.cursor,
           through: upTo,
-          limit,
+          limit: size,
           now,
           ...(range ? { range } : { enabledAt: row.enabled_at }),
         });
@@ -487,7 +519,7 @@ async function run(options: DetectionRunOptions, key?: string, range?: Range) {
         return { page, updates };
       });
       if (!batch) break;
-      if (after === '0') result.detections++;
+      evaluated.add(rule.key);
       after = batch.page.cursor;
       result.events_judged += batch.page.read;
       result.skipped_no_history += batch.page.skippedNoHistory;
@@ -507,12 +539,48 @@ async function run(options: DetectionRunOptions, key?: string, range?: Range) {
           options.caseOpened?.({ case_id: update.caseId, severity: update.severity });
         } else result.cases_joined++;
       }
-      if (batch.page.done) break;
+      if (batch.page.done || options.now().getTime() >= stopAt) break;
       await options.heartbeat?.();
     }
   }
+  // Returns the number of new events in a page that needs too much context, or 0 if no page did.
+  // The rule's cursor stays before that page. Any other error stops the run, and so does a check
+  // of stored activity, because its range can be shortened.
+  async function eventsInOversizedPage(rule: DetectionRule, size: number, stopAt?: number) {
+    try {
+      await evaluate(rule, size, stopAt);
+      return 0;
+    } catch (error) {
+      if (range || !(error instanceof ContextLimitError)) throw error;
+      return error.read;
+    }
+  }
+  const oversized: { rule: DetectionRule; read: number }[] = [];
+  for (const rule of rules) {
+    if (key !== undefined && rule.key !== key) continue;
+    const read = await eventsInOversizedPage(rule, limit);
+    if (read > 0) oversized.push({ rule, read });
+  }
   await db.begin((tx) => recomputeRisk(tx, options.now()));
-  return result;
+  // Fewer new events need less context but take more pages, so this waits for the other rules and
+  // the risk scores. Pages do not grow again in the same job, because each page that is too large
+  // costs a full query. Time runs out only after a page that fits, so every job makes progress.
+  const alerts = () => result.alerts_opened + result.alerts_updated;
+  const scored = alerts();
+  const unfinished: string[] = [];
+  for (const { rule, read } of oversized) {
+    const stopAt = options.now().getTime() + SMALL_PAGES_MS;
+    let left = read;
+    while (left > 1) left = await eventsInOversizedPage(rule, Math.floor(left / 2), stopAt);
+    if (left === 1) unfinished.push(rule.key);
+  }
+  if (alerts() > scored) await db.begin((tx) => recomputeRisk(tx, options.now()));
+  // The other rules are done. Fail the job so that it does not look as if every rule finished.
+  if (unfinished.length > 0)
+    throw new ContextLimitError(
+      `Too many context records for these rules: ${unfinished.join(', ')}.`
+    );
+  return { ...result, detections: evaluated.size };
 }
 export function evaluateNewEvents(options: DetectionRunOptions) {
   return run(options);

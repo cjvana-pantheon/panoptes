@@ -170,6 +170,7 @@ const agentRunRow = z.object({
   error: text.nullable(),
   budget_bound_micros: bigintText,
   billed_micros: bigintText,
+  pending_settlement: object.nullable(),
   created_at: time,
   started_at: time.nullable(),
   finished_at: time.nullable(),

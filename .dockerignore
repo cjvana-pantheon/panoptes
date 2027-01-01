@@ -12,11 +12,15 @@
 !third-party/codex/LICENSE
 !third-party/codex/NOTICE
 !third-party/scanner/actionlint-LICENSE
+!third-party/scanner/bubblewrap-COPYING
+!third-party/scanner/bubblewrap-LICENSE
+!third-party/scanner/bubblewrap-NOTICE
 !third-party/scanner/gitleaks-LICENSE
 !third-party/scanner/kingfisher-LICENSE
 !third-party/scanner/kingfisher-NOTICE
 !third-party/scanner/nuclei-LICENSE
 !third-party/scanner/opengrep-LICENSE
+!third-party/scanner/pnpm-LICENSE
 !third-party/scanner/osv-scanner-LICENSE
 !third-party/scanner/syft-LICENSE
 !third-party/scanner/trivy-LICENSE

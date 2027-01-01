@@ -31,6 +31,7 @@ export interface AutoupdateOptions {
   stateDir: string;
   lockFile: string;
   healthUrl: string;
+  healthUrlIsDefault?: boolean;
   healthTimeoutSec: number;
   deskImage: string;
   scannerImage: string;
@@ -43,6 +44,7 @@ export interface AutoupdateOptions {
   dbName: string;
   dbNameFromEnv?: boolean;
   channelFromCli?: boolean;
+  retryFailed?: boolean;
   envComposeFile: string;
 }
 
@@ -118,6 +120,16 @@ export interface AutoupdateDeps {
   onEvent?: (entry: AutoupdateEvent) => void;
 }
 
+export interface AutoupdateHold {
+  failedStatus: string;
+  failedAt: string | null;
+  failureCount: number;
+  nextRetryAt: string;
+  reason: string;
+  rollbackError: string | null;
+  backupPath: string | null;
+}
+
 export interface AutoupdateResult {
   exitCode: number;
   status: string;
@@ -143,6 +155,8 @@ export interface AutoupdateResult {
     desk: string;
     scanner: string | null;
   };
+  healthUrl?: string;
+  hold?: AutoupdateHold;
 }
 
 export interface LockResult {

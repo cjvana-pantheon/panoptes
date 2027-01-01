@@ -578,6 +578,8 @@ export const inventoryFleetPatchStatus = defineCapability({
     /** Resources whose status was last reported over three days ago, whatever it was. */
     stale_status_resources: countSchema,
     runtime_userdata_resources: countSchema,
+    /** Distinct live resources currently under an active unexpired forensic maintenance hold. */
+    held_resources: countSchema,
     total_resources: countSchema,
     total_bindings: countSchema,
     /** Bindings with no live host. A resource filter leaves them out of the other counts. */
@@ -621,11 +623,23 @@ export const inventoryFleetPatchStatus = defineCapability({
         resources: number;
         stale: number;
         userdata: number;
+        held: number;
       }[]
     >`
       select cr.resource_kind, ${status} as patch_status, count(*)::int as resources,
              count(*) filter (where m.patch_status <> 'unknown' and ${old})::int as stale,
-             count(*) filter (where m.has_runtime_userdata)::int as userdata
+             count(*) filter (where m.has_runtime_userdata)::int as userdata,
+             count(*) filter (
+               where exists (
+                 select 1 from case_asset_holds h
+                 where (
+                     h.cloud_resource_id = cr.id
+                     or (h.cloud_resource_id is null and h.resource_uid = cr.resource_uid)
+                   )
+                   and h.released_at is null
+                   and (h.expires_at is null or h.expires_at > ${now})
+               )
+             )::int as held
       from cloud_resources cr
       join cloud_accounts ca on ca.id = cr.cloud_account_id
       left join cloud_resource_metadata m on m.cloud_resource_id = cr.id
@@ -669,6 +683,7 @@ export const inventoryFleetPatchStatus = defineCapability({
       bindings_by_status: tally(bindings.map((row) => [row.patch_status, row.bindings])),
       stale_status_resources: resources.reduce((total, row) => total + row.stale, 0),
       runtime_userdata_resources: resources.reduce((total, row) => total + row.userdata, 0),
+      held_resources: resources.reduce((total, row) => total + row.held, 0),
       total_resources: resources.reduce((total, row) => total + row.resources, 0),
       total_bindings: bindings.reduce((total, row) => total + row.bindings, 0),
       unlinked_bindings: unlinked?.bindings ?? 0,
@@ -748,8 +763,12 @@ export const inventoryMaintenanceWindowSimulate = defineCapability({
     'Calculates what percentage of services, TL1/TL2 critical groups, and open patchable CVEs ' +
     'can be patched across candidate maintenance window lengths (in minutes). It works only from ' +
     'the rollout profiles an administrator typed in, including their CVE counts. A group fits ' +
-    'whole or not at all, a group that needs no window always fits, and dependencies are not ' +
-    'modeled. A percentage is null when there is nothing to measure.',
+    'whole or not at all, a group that needs no window always fits unless held, and dependencies ' +
+    'are not modeled. Active forensic asset holds surface in held_resources_count, ' +
+    'held_resource_uids, and held_groups, and held groups are withheld from fitting in scenarios ' +
+    'and included in unpatched_groups. Both the group stored on a hold and the current inventory ' +
+    'group of its host are held. owner_team never hides a hold on a group it selects. A ' +
+    'percentage is null when there is nothing to measure.',
   scope: 'read',
   write: false,
   repeatableRead: true,
@@ -763,6 +782,9 @@ export const inventoryMaintenanceWindowSimulate = defineCapability({
   }),
   output: z.object({
     as_of: z.date(),
+    held_resources_count: countSchema,
+    held_resource_uids: z.array(untrustedTextSchema),
+    held_groups: z.array(untrustedTextSchema),
     scenarios: z.array(
       z.object({
         window_minutes: z.int().min(1),
@@ -780,18 +802,56 @@ export const inventoryMaintenanceWindowSimulate = defineCapability({
     ),
   }),
   async handler(ctx, input) {
+    const now = ctx.now();
     const rows = await ctx.db`
       select * from rollout_profiles
       where active = true
         and (${input.owner_team ?? null}::text is null or owner_team = ${input.owner_team ?? null})
       order by group_key asc`;
     const profiles = rows.map((row) => rolloutProfileFromRow(row));
+    const groupKeys = profiles.map((p) => p.group_key);
+    // The host may have moved, or its hold may name the group differently, so both groups are held.
+    const heldRows = await ctx.db<
+      { resource_uid: string; hold_group: string | null; live_group: string | null }[]
+    >`
+      select distinct h.resource_uid, h.resource_group as hold_group, m.resource_group as live_group
+      from case_asset_holds h
+      left join cloud_resources cr
+        on (
+          cr.id = h.cloud_resource_id
+          or (h.cloud_resource_id is null and cr.resource_uid = h.resource_uid)
+        )
+        and ${isLive(ctx.db)}
+      left join cloud_resource_metadata m on m.cloud_resource_id = cr.id
+      where h.released_at is null
+        and (h.expires_at is null or h.expires_at > ${now})
+        and (
+          ${input.owner_team ?? null}::text is null
+          or m.owner_team = ${input.owner_team ?? null}
+          or h.resource_group = any(${groupKeys}::text[])
+          or m.resource_group = any(${groupKeys}::text[])
+        )
+      order by h.resource_uid asc`;
+    const heldUids = [...new Set(heldRows.map((r) => r.resource_uid))];
+    const heldGroups = [
+      ...new Set(
+        heldRows
+          .flatMap((r) => [r.hold_group, r.live_group])
+          .filter((g): g is string => g !== null && g.trim() !== '')
+      ),
+    ].sort();
+    const heldGroupSet = new Set(heldGroups);
     return {
-      as_of: ctx.now(),
-      scenarios: simulateMaintenanceWindows(profiles, input.window_minutes).map((s) => ({
-        ...s,
-        unpatched_groups: [...s.unpatched_groups],
-      })),
+      as_of: now,
+      held_resources_count: heldUids.length,
+      held_resource_uids: heldUids.slice(0, 200).map((u) => untrusted(u)),
+      held_groups: heldGroups.slice(0, 200).map((g) => untrusted(g)),
+      scenarios: simulateMaintenanceWindows(profiles, input.window_minutes, heldGroupSet).map(
+        (s) => ({
+          ...s,
+          unpatched_groups: [...s.unpatched_groups],
+        })
+      ),
     };
   },
 });

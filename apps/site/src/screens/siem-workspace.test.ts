@@ -1,5 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { parseSiemQuery, siemRuleDefinitionSchema } from '@panoptes/core/siem';
+import {
+  BUILTIN_SIEM_RULES,
+  parseSiemQuery,
+  siemAccountExclusion,
+  siemRuleDefinitionSchema,
+} from '@panoptes/core/siem';
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -29,6 +34,7 @@ import {
   normalizeRuleMatchValue,
   removeSiemQueryClause,
   resolveKillChainStages,
+  ruleExclusionLines,
   siemAttackStoriesSchema,
   siemIocTypeLabel,
   siemIocsListSchema,
@@ -42,6 +48,7 @@ import {
   storyPivotKey,
   validateCorrelationRuleForm,
   validateIocInput,
+  withExclusionLines,
   type SiemAttackStories,
   type SiemIocsList,
   type SiemRulesList,
@@ -398,9 +405,11 @@ function makeViewProps(overrides: Partial<Parameters<typeof SiemWorkspaceView>[0
     iocActiveOnly: true,
     onIocActiveOnlyChange: vi.fn(),
     onOpenAddIoc: vi.fn(),
+    onCheckIoc: vi.fn(),
     onRequestRevokeIoc: vi.fn(),
     onOpenAddRule: vi.fn(),
     onToggleRuleEnabled: vi.fn(),
+    onEditExclusions: vi.fn(),
     onRefreshAll: vi.fn(),
     onCopySummary: vi.fn(),
     actionBusy: false,
@@ -590,12 +599,14 @@ describe('High-Volume Partitioned SIEM Workspace schemas, validators, and views'
     expect(md).toContain('Edge SQLi probe linked to container shell execution');
   });
 
-  it('supports all 11 SIEM_SOURCE_TYPES, 5 valid quick presets, DNS entropy/DGA badges, chart math, and kill-chain stages', () => {
-    expect(SIEM_SOURCE_TYPES).toHaveLength(11);
+  it('supports all 13 SIEM_SOURCE_TYPES, 5 valid quick presets, DNS entropy/DGA badges, chart math, and kill-chain stages', () => {
+    expect(SIEM_SOURCE_TYPES).toHaveLength(13);
     expect(SIEM_SOURCE_TYPES).toContain('dns_query');
     expect(SIEM_SOURCE_TYPES).toContain('scm_audit');
     expect(siemSourceTypeLabel('dns_query')).toBe('DNS Query');
     expect(siemSourceTypeLabel('scm_audit')).toBe('SCM Audit');
+    expect(siemSourceTypeLabel('network_flow')).toBe('Network Flow');
+    expect(siemSourceTypeLabel('vault_audit')).toBe('Vault Audit');
     expect(siemLayerLabel('waf_siem')).toBe('Edge/WAF');
     expect(siemLayerLabel('cloud_k8s_siem')).toBe('Cloud/SCM');
 
@@ -799,6 +810,11 @@ describe('High-Volume Partitioned SIEM Workspace schemas, validators, and views'
     expect(iocsHtml).toContain('198.51.100.0/24');
     expect(iocsHtml).toContain('Add IOC');
     expect(iocsHtml).toContain('Revoke IOC');
+    const readOnlyIocs = renderInApp(
+      createElement(SiemWorkspaceView, makeViewProps({ subTab: 'iocs', canTriage: false }))
+    );
+    expect(readOnlyIocs).toContain('Check activity');
+    expect(readOnlyIocs).not.toContain('Revoke IOC');
 
     const rulesHtml = renderInApp(
       createElement(SiemWorkspaceView, makeViewProps({ subTab: 'rules', isAdmin: true }))
@@ -809,6 +825,139 @@ describe('High-Volume Partitioned SIEM Workspace schemas, validators, and views'
     expect(rulesHtml).toContain('Save correlation rule');
     expect(rulesHtml).toContain('Pause');
     expect(rulesHtml).toContain('Enable');
+  });
+
+  it('edits the accounts a rule ignores without changing its other conditions', () => {
+    const saved = (definition: unknown, lines: string) => {
+      const built = withExclusionLines(JSON.stringify(definition), lines);
+      if (!built.ok) throw new Error(built.error);
+      siemRuleDefinitionSchema.parse(built.definition);
+      return built.definition;
+    };
+    const linesOf = (definition: unknown) => ruleExclusionLines(JSON.stringify(definition));
+    const plain = {
+      mode: 'threshold',
+      where: [{ field: 'tags', equals: 'k8s_secret_read' }],
+      any_of: [[{ field: 'outcome', equals: 'success' }]],
+      group_by: ['actor'],
+      window_seconds: 300,
+      threshold: 5,
+    };
+
+    const text =
+      '  ci@example.com   helm/ \n\nci@example.com helm/\nsystem:node:* kubelet/\nreports\n';
+    const added = saved(plain, text);
+    expect(added).toEqual({
+      ...plain,
+      except: [
+        siemAccountExclusion('ci@example.com', 'helm/'),
+        siemAccountExclusion('system:node:*', 'kubelet/'),
+        siemAccountExclusion('reports'),
+      ],
+    });
+    expect(linesOf(added)).toEqual(['ci@example.com helm/', 'system:node:* kubelet/', 'reports']);
+    expect(saved(saved(saved(added, 'one a/'), 'two b/ (x; y)'), 'three c/')).toEqual({
+      ...plain,
+      except: [siemAccountExclusion('three', 'c/')],
+    });
+    expect(linesOf(saved(plain, 'two b/ (x; y)'))).toEqual(['two b/ (x; y)']);
+    expect(saved(added, ' \n')).toEqual(plain);
+    expect(linesOf(plain)).toEqual([]);
+
+    const clients = saved(plain, '10.0.8.0/24\n10.0.0.4\nfd00::4\nci helm/\n');
+    expect(clients).toEqual({
+      ...plain,
+      except: [
+        [{ field: 'src_ip', cidr: '10.0.8.0/24' }],
+        [{ field: 'src_ip', cidr: '10.0.0.4/32' }],
+        [{ field: 'src_ip', cidr: 'fd00::4/128' }],
+        siemAccountExclusion('ci', 'helm/'),
+      ],
+    });
+    expect(linesOf(clients)).toEqual(['10.0.8.0/24', '10.0.0.4/32', 'fd00::4/128', 'ci helm/']);
+    expect(saved(clients, (linesOf(clients) ?? []).join('\n'))).toEqual(clients);
+
+    for (const lines of [
+      '*',
+      '* curl/',
+      '0.0.0.0/0',
+      '::/0',
+      '10.0.0.4 curl/',
+      '10.0.8.0/33',
+      '10.0.8.256',
+      '10.0.8.*',
+      '10.0.8',
+      'fd00::/129',
+      'fd00:::4',
+      '10.0.8.1:443',
+      'fd00::1%eth0',
+      '[fd00::1]:443',
+      '::ffff:10.0.0.5/97',
+      'a'.repeat(301),
+      `ci ${'a'.repeat(301)}`,
+      Array.from({ length: 101 }, (_, i) => `account-${i}`).join('\n'),
+    ]) {
+      expect(withExclusionLines(JSON.stringify(plain), lines).ok).toBe(false);
+    }
+    expect(withExclusionLines(JSON.stringify(plain), '10.0.8.5/24')).toEqual({
+      ok: false,
+      error: 'Check this line: 10.0.8.5/24 That network is 10.0.8.0/24.',
+    });
+    expect(linesOf(saved(plain, '[fd00::4]\n::ffff:10.0.0.4\nbuild:2026:ci x/'))).toEqual([
+      'fd00::4/128',
+      '10.0.0.4/32',
+      'build:2026:ci x/',
+    ]);
+    for (const account of [
+      '1.0/deploy-bot',
+      '2026.1/ci-runner',
+      './runner',
+      '123.456',
+      'aa:bb:cc:dd:ee:ff',
+      'db:fe:01/worker',
+      'demo-ca/3f:a1:07',
+      'std::runner',
+    ]) {
+      expect(linesOf(saved(plain, account))).toEqual([account]);
+    }
+    for (const unclear of [
+      { mode: 'sequence', group_by: ['actor'], window_seconds: 60, steps: [] },
+      { ...plain, except: [[{ field: 'src_ip', cidr: ['192.0.2.0/24', '10.0.0.0/8'] }]] },
+      { ...plain, except: [[{ field: 'dest_ip', cidr: '192.0.2.0/24' }]] },
+      { ...plain, except: [[{ field: 'src_ip', cidr: '192.0.2.0/24', negate: true }]] },
+      { ...plain, except: [[{ field: 'src_ip', cidr: '0.0.0.0/0' }]] },
+      { ...plain, except: [siemAccountExclusion('192.0.2.5')] },
+      { ...plain, except: [[{ field: 'actor', equals: 'ci' }]] },
+      { ...plain, except: [[...siemAccountExclusion('ci'), { field: 'host', equals: 'a' }]] },
+      { ...plain, except: [siemAccountExclusion('NT AUTHORITY\\SYSTEM')] },
+      { ...plain, except: [siemAccountExclusion('NT AUTHORITY\\SYSTEM', 'client/')] },
+      { ...plain, except: [siemAccountExclusion(' ci', 'client/')] },
+      { ...plain, except: [siemAccountExclusion('ci', 'client/ ')] },
+      { ...plain, except: [siemAccountExclusion('ci', ' client/')] },
+      { ...plain, except: [siemAccountExclusion('ci', 'client/\nadmin')] },
+      { ...plain, except: [siemAccountExclusion('ci'), siemAccountExclusion('')] },
+    ]) {
+      expect(linesOf(unclear)).toBeNull();
+      expect(withExclusionLines(JSON.stringify(unclear), 'three').ok).toBe(false);
+    }
+    expect(ruleExclusionLines('not json')).toBeNull();
+  });
+
+  it('opens every built-in single-event and threshold rule for exclusions, and keeps it as it was', () => {
+    for (const { definition, rule_key } of BUILTIN_SIEM_RULES) {
+      const lines = ruleExclusionLines(JSON.stringify(definition));
+      expect(lines === null, rule_key).toBe(definition.mode === 'sequence');
+      if (lines === null) continue;
+      const reordered = JSON.stringify(definition, (_key, value: unknown) =>
+        value !== null && typeof value === 'object' && !Array.isArray(value)
+          ? Object.fromEntries(Object.entries(value).reverse())
+          : value
+      );
+      expect(withExclusionLines(reordered, lines.join('\n')), rule_key).toEqual({
+        ok: true,
+        definition,
+      });
+    }
   });
 
   it('enforces role gating for read-only and non-admin users across IOCs, stories, and rules', () => {
@@ -841,6 +990,7 @@ describe('High-Volume Partitioned SIEM Workspace schemas, validators, and views'
     );
     expect(memberRules).not.toContain('Save correlation rule');
     expect(memberRules).not.toContain('>Pause<');
+    expect(memberRules).not.toContain('Exclusions');
     expect(memberRules).toContain('Administrators manage custom SIEM correlation rules.');
   });
 

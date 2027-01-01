@@ -72,7 +72,18 @@ function parseWithinBounds(value: unknown): RedteamAgentOutput {
 }
 
 function structured(value: string): string {
-  return redactSourceForAudit(value).text;
+  return redactCredentialClauses(redactSourceForAudit(value).text);
+}
+
+/** Detects credential literals before request templates enter the durable scanner queue.
+ * Supported placeholders contain no credential until the scanner opens a sealed principal.
+ */
+export function redteamRequestContainsCredentials(value: string): boolean {
+  const placeholders = value.replace(
+    /\{\{(?:authorization|principal|role|tenant)\}\}/g,
+    '${PANOPTES_REDTEAM_PRINCIPAL}'
+  );
+  return structured(placeholders) !== placeholders;
 }
 
 function requiredStructured(value: string): string {

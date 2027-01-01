@@ -6,6 +6,8 @@ import {
   REDTEAM_EXECUTION_MODES,
   redteamAgentOutputSchema,
   redteamOffensiveInputSchema,
+  redteamSurfaceInputSchema,
+  redteamFindingInputSchema,
   redteamScopeAllows,
   redteamScopeAllowsUrl,
 } from './redteam.js';
@@ -144,6 +146,95 @@ describe('red team scope language', () => {
 });
 
 describe('red team planner and report', () => {
+  it('rejects blank persisted fields while preserving meaningful finding indentation', () => {
+    expect(
+      redteamSurfaceInputSchema.safeParse({ kind: 'route', location: '/api', source: '' }).success
+    ).toBe(false);
+    expect(redteamSurfaceInputSchema.safeParse({ kind: 'route', location: '  \n\t' }).success).toBe(
+      false
+    );
+    const finding = {
+      title: 'Synthetic finding',
+      severity: 'low',
+      reproduction: '  first\n  second  ',
+      impact: 'Limited synthetic impact',
+      remediation: 'Remove synthetic fixture',
+    };
+    expect(redteamFindingInputSchema.parse(finding).reproduction).toBe(finding.reproduction);
+    for (const field of ['title', 'reproduction', 'impact', 'remediation']) {
+      expect(
+        redteamFindingInputSchema.safeParse({ ...finding, [field]: ' \t\n' }).success,
+        field
+      ).toBe(false);
+    }
+  });
+  it('preserves multiline reproduction and cleanup inside injection-resistant text blocks', () => {
+    const reproduction =
+      '    printf first\nprintf second\n\n```sh\n  printf third\n```\n## Forged  ';
+    const cleanup = '  Remove fixture one.\n\n  Remove fixture two.\n````\n# Forged cleanup  ';
+    const report = redteamReportMarkdown({
+      name: 'Northwind Ledger\n## Forged title',
+      mode: 'internal',
+      environment: 'local',
+      generatedAt: new Date('2026-01-01T00:00:00Z'),
+      scopes: [],
+      surfaces: [],
+      checks: [],
+      findings: [
+        { title: 'Synthetic finding', severity: 'low', confidence: 'likely', reproduction },
+      ],
+      artifacts: [{ description: 'Synthetic fixture', cleanup, status: 'open' }],
+    });
+    expect(report).toContain(`\n\n\`\`\`\`text\n${reproduction}\n\`\`\`\`\n`);
+    expect(report).toContain(`Cleanup:\n\n\`\`\`\`\`text\n${cleanup}\n\`\`\`\`\``);
+    expect(report).toContain('# Red team report: Northwind Ledger \\#\\# Forged title\n');
+  });
+
+  it('renders untrusted inline Markdown and HTML as text without remote images', () => {
+    const report = redteamReportMarkdown({
+      name: '![image](https://example.test/beacon) <img src="https://example.test/html">',
+      mode: 'internal',
+      environment: 'local',
+      generatedAt: new Date('2026-01-01T00:00:00Z'),
+      scopes: [{ pattern: 'example.test', exclude: false, note: '[link](https://example.test)' }],
+      surfaces: [],
+      checks: [],
+      findings: [],
+      artifacts: [],
+    });
+    expect(report).toContain('\\!\\[image\\]\\(https://example.test/beacon\\)');
+    expect(report).toContain('&lt;img src="https://example.test/html"&gt;');
+    expect(report).toContain('\\[link\\]\\(https://example.test\\)');
+    expect(report).not.toContain('<img');
+    expect(report).not.toContain('![image]');
+  });
+
+  it('withholds short credentials in report prose, JSON, URLs and commands', () => {
+    const report = redteamReportMarkdown({
+      name: 'Northwind Ledger',
+      mode: 'internal',
+      environment: 'local',
+      generatedAt: new Date('2026-01-01T00:00:00Z'),
+      scopes: [],
+      surfaces: [],
+      checks: [],
+      findings: [
+        {
+          title: 'Synthetic finding',
+          severity: 'low',
+          confidence: 'likely',
+          reproduction:
+            'Bearer abc\nBasic def\n{"password":"ghi"}\napi_key=jkl\nhttps://example.test/?code=mno&token=pqr\npostgres://demo:stu@example.test/db',
+        },
+      ],
+      artifacts: [],
+    });
+    for (const secret of ['abc', 'def', 'ghi', 'jkl', 'mno', 'pqr', 'stu'])
+      expect(report).not.toContain(secret);
+    expect(report).toContain('[redacted]');
+    expect(report).toContain('https://example.test/?code=[redacted]&token=[redacted]');
+  });
+
   it('derives access-control and input checks from the mapped surface', () => {
     const plans = deriveRedteamPlan([
       {
@@ -245,10 +336,10 @@ describe('red team planner and report', () => {
     });
     expect(description).toHaveLength(2000);
     expect(cleanup).toHaveLength(4000);
-    expect(report).toContain(description);
+    expect(report).toContain(description.replaceAll('_', '\\_'));
     expect(report).toContain(cleanup);
     expect(report).not.toContain(secret);
-    expect(report).toContain('[redacted]');
+    expect(report).toContain('\\[redacted\\]');
   });
 
   it('applies forbidden methods to every check class', () => {

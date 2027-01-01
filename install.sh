@@ -1173,6 +1173,11 @@ stage_runtime_bundle() {
   mkdir -p "$OPT_DIR" "${OPT_DIR}/scripts" "${OPT_DIR}/infra/systemd" "${OPT_DIR}/secrets"
   chmod 0700 "$OPT_DIR" "${OPT_DIR}/secrets"
 
+  # Going back to PostgreSQL 17 after a database upgrade needs the Compose file that ran it.
+  if grep -q '^ *image: postgres:17@' "${OPT_DIR}/docker-compose.yml" 2>/dev/null; then
+    cp -p "${OPT_DIR}/docker-compose.yml" "${OPT_DIR}/docker-compose.postgres17.yml"
+  fi
+
   for BUNDLE_FILE in \
     docker-compose.yml \
     compose.db-loopback.yaml \
@@ -1186,6 +1191,7 @@ stage_runtime_bundle() {
     scripts/autoupdate.mjs \
     scripts/backup.mjs \
     scripts/restore.mjs \
+    scripts/db-upgrade.mjs \
     scripts/demo-seed.mjs \
     scripts/panoptes-cli.mjs \
     scripts/panoptes-dogfood.mjs \
@@ -1382,43 +1388,158 @@ YAML
   host_compose_finish "$FB_SCANNER" "$FB_PORT"
 }
 
+# Prints the compose command for this runtime, for messages the operator can paste.
+compose_command_text() {
+  case "$DETECTED_COMPOSE_KIND" in
+    podman-compose-plugin) printf 'podman compose' ;;
+    podman-compose-standalone) printf 'podman-compose' ;;
+    nerdctl-compose-plugin) printf 'nerdctl compose' ;;
+    *) printf 'docker compose' ;;
+  esac
+}
+
+shell_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# The address is loopback, so a proxy set in the environment must not get the request.
+probe_healthz() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS --noproxy '*' --max-time 5 "$1" >/dev/null 2>&1
+  else
+    http_proxy='' HTTP_PROXY='' wget -q -t 1 -T 5 -O /dev/null "$1" >/dev/null 2>&1
+  fi
+}
+
+# Returns 0 when healthy, 1 when it never answers, and 2 when this host has no HTTP client.
+wait_for_healthz() {
+  if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+    return 2
+  fi
+  HEALTH_TRIES=45
+  while [ "$HEALTH_TRIES" -gt 0 ]; do
+    if probe_healthz "$1"; then
+      return 0
+    fi
+    HEALTH_TRIES=$((HEALTH_TRIES - 1))
+    sleep 2
+  done
+  return 1
+}
+
+warn_admin_not_created() {
+  ADMIN_PASSWORD_PATH="${OPT_ADMIN_PASSWORD_FILE:-/path/to/admin-password-file}"
+  case "$ADMIN_PASSWORD_PATH" in
+    /*) ;;
+    *) ADMIN_PASSWORD_PATH="$(pwd)/${ADMIN_PASSWORD_PATH}" ;;
+  esac
+  log_warn "--bootstrap-admin needs Node.js 24 on this host, so no administrator was created. Run this in ${OPT_DIR}:"
+  log_warn "  $(compose_command_text) exec -T api node /opt/desk/api/bin/admin-create.js --email $(shell_quote "${OPT_ADMIN_EMAIL:-owner@example.com}") --name $(shell_quote "${OPT_ADMIN_NAME:-Desk owner}") --password-stdin < $(shell_quote "$ADMIN_PASSWORD_PATH")"
+}
+
+# Prints one value from the .env in the install directory, or nothing. Like Compose, it accepts an
+# export prefix, a quoted value and a trailing comment, and the last line wins.
+saved_env_value() {
+  awk -v key="$1" '
+    { sub(/\r$/, ""); sub(/^[ \t]*(export[ \t]+)?/, "") }
+    index($0, "=") > 0 {
+      name = substr($0, 1, index($0, "=") - 1)
+      sub(/[ \t]+$/, "", name)
+      if (name != key) next
+      value = substr($0, index($0, "=") + 1)
+      trimmed = value
+      sub(/^[ \t]+/, "", trimmed)
+      quote = substr(trimmed, 1, 1)
+      rest = substr(trimmed, 2)
+      if ((quote == "\"" || quote == "\047") && index(rest, quote) > 0) {
+        value = substr(rest, 1, index(rest, quote) - 1)
+      } else {
+        sub(/[ \t]+#.*$/, "", value)
+        sub(/^[ \t]+/, "", value)
+        sub(/[ \t]+$/, "", value)
+      }
+    }
+    END { print value }
+  ' "${OPT_DIR}/.env" 2>/dev/null || true
+}
+
+# Call this as a plain command. POSIX sh ignores set -e inside an if condition and beside && or ||,
+# so a failed pull or start would look like a finished install.
 host_compose_finish() {
   FINISH_SCANNER="$1"
   FINISH_PORT="$2"
+  # An existing .env is never rewritten, so its settings are the ones the desk uses.
+  SAVED_PORT=$(saved_env_value PANOPTES_PORT)
+  case "$SAVED_PORT" in
+    *[!0-9]*) SAVED_PORT='' ;;
+  esac
+  SAVED_FILES=$(saved_env_value COMPOSE_FILE)
+  SAVED_PROFILES=$(saved_env_value COMPOSE_PROFILES)
+  FINISH_HEALTH_URL="http://127.0.0.1:${SAVED_PORT:-$FINISH_PORT}/healthz"
   (
     cd "$OPT_DIR"
-    set -- -f docker-compose.yml
-    if grep -q '^COMPOSE_FILE=.*compose\.access\.yaml' .env 2>/dev/null && [ -f compose.access.yaml ]; then
-      set -- "$@" -f compose.access.yaml
-    fi
-    if grep -q '^COMPOSE_FILE=.*compose\.db-loopback\.yaml' .env 2>/dev/null && [ -f compose.db-loopback.yaml ]; then
-      set -- "$@" -f compose.db-loopback.yaml
-    fi
-    set -- "$@" -f compose.local.yaml
-    if [ "$FINISH_SCANNER" -eq 1 ] || grep -q '^COMPOSE_PROFILES=scanner' .env 2>/dev/null; then
-      set -- "$@" --profile scanner
-    fi
+    # Split the saved lists on their own separator only, without expanding any pattern in them.
+    set -f
+    set --
+    SAVED_IFS=$IFS
+    IFS=:
+    for COMPOSE_PART in ${SAVED_FILES:-docker-compose.yml}; do
+      [ -z "$COMPOSE_PART" ] || set -- "$@" -f "$COMPOSE_PART"
+    done
+    case ":${SAVED_FILES}:" in
+      *:compose.local.yaml:*) ;;
+      *) set -- "$@" -f compose.local.yaml ;;
+    esac
+    IFS=,
+    for COMPOSE_PART in $SAVED_PROFILES; do
+      [ -z "$COMPOSE_PART" ] || set -- "$@" --profile "$COMPOSE_PART"
+    done
+    IFS=$SAVED_IFS
+    set +f
+    case ",${SAVED_PROFILES}," in
+      *,scanner,*) ;;
+      *) [ "$FINISH_SCANNER" -eq 0 ] || set -- "$@" --profile scanner ;;
+    esac
     run_compose_cmd "$@" config -q
     if [ "$OPT_DRY_RUN" -eq 1 ]; then
       log_info "[pass] Compose configuration validated (dry-run skipped pull and launch)."
       return 0
     fi
     run_compose_cmd "$@" pull
+    # Keep this check the same as UPGRADE_CHECK in scripts/db-upgrade.mjs.
+    if run_compose_cmd "$@" run --rm --no-deps -T --entrypoint sh db -c \
+      '[ -s /var/lib/postgresql/PG_VERSION ] && [ ! -s /var/lib/postgresql/19/docker/PG_VERSION ]' \
+      >/dev/null 2>&1; then
+      log_err "This installation still holds PostgreSQL 17 data. Nothing was restarted. Before you start any service in ${OPT_DIR}, do one of these:"
+      log_err "  Upgrade: install Node.js 24 or later, run node scripts/db-upgrade.mjs, then docker compose up -d --wait."
+      if [ -f docker-compose.postgres17.yml ]; then
+        log_err "  Stay on PostgreSQL 17: cp docker-compose.postgres17.yml docker-compose.yml, then docker compose up -d --wait."
+      fi
+      exit 1
+    fi
     if [ "$DETECTED_COMPOSE_KIND" = "docker-compose-plugin" ] ||
        run_compose_cmd up --help 2>/dev/null | grep -q -- '--wait'; then
       run_compose_cmd "$@" up -d --wait
     else
       run_compose_cmd "$@" up -d
     fi
-    if command -v curl >/dev/null 2>&1 && curl -fsS "http://127.0.0.1:${FINISH_PORT}/healthz" >/dev/null 2>&1; then
-      log_info "[pass] Panoptes is healthy at http://127.0.0.1:${FINISH_PORT}/healthz"
-    else
-      log_warn "Services started; verify http://127.0.0.1:${FINISH_PORT}/healthz manually."
-    fi
+    HEALTH_RESULT=0
+    wait_for_healthz "$FINISH_HEALTH_URL" || HEALTH_RESULT=$?
+    case "$HEALTH_RESULT" in
+      0) log_info "[pass] Panoptes is healthy at ${FINISH_HEALTH_URL}" ;;
+      2) log_warn "Services started. Health was not checked, because this host has neither curl nor wget. Open ${FINISH_HEALTH_URL} to check it." ;;
+      *)
+        log_err "Panoptes did not become healthy at ${FINISH_HEALTH_URL}. To see why, run this in ${OPT_DIR}: $(compose_command_text) logs migrate api worker"
+        exit 1
+        ;;
+    esac
     if [ "$OPT_DEMO" -eq 1 ]; then
       run_compose_cmd "$@" exec -T -e PANOPTES_DEMO_SEED=true api node /opt/desk/api/bin/demo-seed.js
     fi
   )
+  if [ "$OPT_DRY_RUN" -eq 0 ] && [ "$OPT_BOOTSTRAP_ADMIN" -eq 1 ]; then
+    warn_admin_not_created
+  fi
 }
 
 run_doctor_on_host() {
@@ -1543,16 +1664,18 @@ run_node_wizard_on_host() {
   fi
 }
 
-run_container_node_wizard() {
+# Whether the desk image is here to run the wizard in. A dry run pulls nothing.
+pull_wizard_image() {
   CTR_IMAGE="${DESK_IMAGE_REPO}:${OPT_CHANNEL}"
   if [ "$OPT_DRY_RUN" -eq 1 ]; then
     return 1
   fi
-  log_info "Host Node.js 24 not found; running interactive setup wizard inside ${CTR_IMAGE}..."
-  if ! "$DETECTED_MODE" pull "$CTR_IMAGE" >/dev/null 2>&1; then
-    return 1
-  fi
+  log_info "Host Node.js 24 not found; pulling ${CTR_IMAGE} to run the setup wizard in a container..."
+  "$DETECTED_MODE" pull "$CTR_IMAGE" >/dev/null 2>&1
+}
 
+# Call this as a plain command, for the reason given at host_compose_finish.
+run_container_node_wizard() {
   HOST_PLATFORM=$(uname -s 2>/dev/null || printf 'Linux')
   set -- run --rm
   if [ "$OPT_NON_INTERACTIVE" -eq 0 ] && [ "$TTY_AVAILABLE" -eq 1 ]; then
@@ -1640,6 +1763,9 @@ run_container_node_wizard() {
   [ "$OPT_DAILY_BACKUP" = "no" ] && set -- "$@" --no-daily-backup
   [ "$OPT_MCP_CONFIG" = "yes" ] && set -- "$@" --mcp-config
   [ "$OPT_MCP_CONFIG" = "no" ] && set -- "$@" --no-mcp-config
+  # Only for the command in the summary. The password file stays on the host.
+  [ -n "$OPT_ADMIN_EMAIL" ] && set -- "$@" --admin-email "$OPT_ADMIN_EMAIL"
+  [ -n "$OPT_ADMIN_NAME" ] && set -- "$@" --admin-name "$OPT_ADMIN_NAME"
 
   if [ "$OPT_NON_INTERACTIVE" -eq 0 ] && [ ! -t 0 ] && [ "$TTY_AVAILABLE" -eq 1 ]; then
     "$DETECTED_MODE" "$@" </dev/tty
@@ -1647,14 +1773,7 @@ run_container_node_wizard() {
     "$DETECTED_MODE" "$@"
   fi
 
-  LAUNCH_PORT="${OPT_PORT:-8080}"
-  if [ -f "${OPT_DIR}/.env" ]; then
-    ENV_PORT=$(awk -F= '$1 == "PANOPTES_PORT" { print $2; exit }' "${OPT_DIR}/.env" 2>/dev/null || true)
-    if [ -n "$ENV_PORT" ]; then
-      LAUNCH_PORT="$ENV_PORT"
-    fi
-  fi
-  host_compose_finish "$OPT_ENABLE_SCANNER" "$LAUNCH_PORT"
+  host_compose_finish "$OPT_ENABLE_SCANNER" "${OPT_PORT:-8080}"
 }
 
 main() {
@@ -1729,7 +1848,8 @@ main() {
     exit 0
   fi
 
-  if run_container_node_wizard; then
+  if pull_wizard_image; then
+    run_container_node_wizard
     exit 0
   fi
 

@@ -18,24 +18,24 @@ across replicas can retire each other's feeds. After editing the settings, [recr
 
 Panoptes supports **16 read-only worker providers** (15 direct HTTPS collectors plus local Dependabot snapshots via the Mac reader), all off by default:
 
-| Provider         | Worker settings                                                                                                                                           | Minimum access and coverage                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub           | `PANOPTES_PROVIDER_GITHUB_REPOS` and `PANOPTES_PROVIDER_GITHUB_TOKEN`                                                                                     | A comma-separated list of `owner/repository` pairs and a fine-grained token restricted to those repositories with **Deployments** read. Each snapshot includes up to five [deployment requests](https://docs.github.com/en/rest/deployments/deployments) and their latest [statuses](https://docs.github.com/en/rest/deployments/statuses).                                                   |
-| Dependabot       | `PANOPTES_PROVIDER_DEPENDABOT_REPOS` (local snapshot inbox)                                                                                               | Comma-separated `Label=owner/repository` pairs supplied through the optional [Mac reader](provider-sync.md) without storing GitHub CLI credentials on the worker.                                                                                                                                                                                                                             |
-| Netlify          | `PANOPTES_PROVIDER_NETLIFY_SITES` and `PANOPTES_PROVIDER_NETLIFY_TOKEN` (or `PANOPTES_PROVIDER_NETLIFY_LOCAL_SITES`)                                      | A comma-separated list of site UUIDs and a principal allowed to read [site details](https://open-api.netlify.com/#tag/site/operation/getSite). Restrict the principal to the selected sites where [team permissions](https://docs.netlify.com/manage/workspaces-and-account/members/roles-and-permissions/) allow. Leave this feed off if that would require broader access than you approve. |
-| Supabase         | `PANOPTES_PROVIDER_SUPABASE_REFS` and `PANOPTES_PROVIDER_SUPABASE_TOKEN`                                                                                  | A comma-separated list of 20-character project references and a fine-grained Management API token with [`analytics_logs_read`](https://supabase.com/docs/reference/api/v1-get-project-logs). The fixed query selects explicit invalid-login errors in [Auth logs](https://supabase.com/docs/guides/observability/log-field-reference).                                                        |
-| Cloudflare       | `PANOPTES_PROVIDER_CLOUDFLARE_ACCOUNT` and `PANOPTES_PROVIDER_CLOUDFLARE_TOKEN`                                                                           | One 32-character hexadecimal account ID and **Audit Logs Read** on that account. Reads [v2 account audit events](https://developers.cloudflare.com/api/accounts/logs/audit/methods/list/) and skips read operations.                                                                                                                                                                          |
-| Stripe           | `PANOPTES_PROVIDER_STRIPE_KEY` and optional `PANOPTES_PROVIDER_STRIPE_SCOPE`                                                                              | A [restricted key](https://docs.stripe.com/keys/restricted-api-keys) with **Events** read. Only selected [events](https://docs.stripe.com/api/events/list) for refunds, disputes, app connections, subscriptions and failed invoices are retained. Test and live modes have separate histories.                                                                                               |
-| AWS              | `PANOPTES_PROVIDER_AWS_ACCOUNTS` + `PANOPTES_PROVIDER_AWS_CREDS_FILE` (or `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`, optional `SESSION_TOKEN`, `S3_BUCKETS`)   | Read-only IAM credentials scoped to CloudTrail security events and approved account audit reads (`0400` credentials file preferred).                                                                                                                                                                                                                                                          |
-| GCP              | `PANOPTES_PROVIDER_GCP_PROJECTS` + `PANOPTES_PROVIDER_GCP_SA_FILE` (or `PANOPTES_PROVIDER_GCP_TOKEN`), optional `PANOPTES_PROVIDER_GCP_INVENTORY_MINUTES` | Up to 500 project IDs and a read-only service account key (`0400`). Reads the audit log every five minutes and [what runs in the project](#gcp-inventory) every hour.                                                                                                                                                                                                                         |
-| Azure / Entra ID | `PANOPTES_PROVIDER_AZURE_TENANTS` + `PANOPTES_PROVIDER_AZURE_CREDS_FILE` (or `CLIENT_ID`, `CLIENT_SECRET`, or `TOKEN`)                                    | Read-only Microsoft Graph app registration (`AuditLog.Read.All`, `Directory.Read.All`) reading Entra ID sign-in and directory audit logs.                                                                                                                                                                                                                                                     |
-| GitLab           | `PANOPTES_PROVIDER_GITLAB_PROJECTS` + `PANOPTES_PROVIDER_GITLAB_TOKEN` (optional `GITLAB_ORIGIN`, `GITLAB_GROUP`)                                         | Project or Group Access Token with `read_api` only on selected projects/groups (defaults to `https://gitlab.com`).                                                                                                                                                                                                                                                                            |
-| Vercel           | `PANOPTES_PROVIDER_VERCEL_PROJECTS` + `PANOPTES_PROVIDER_VERCEL_TOKEN` (optional `PANOPTES_PROVIDER_VERCEL_TEAM_ID`)                                      | Scoped read-only token collecting deployment events and team audit logs for selected projects.                                                                                                                                                                                                                                                                                                |
-| Okta             | `PANOPTES_PROVIDER_OKTA_ORG` + `PANOPTES_PROVIDER_OKTA_TOKEN`                                                                                             | Read-only System Log token (`okta.logs.read`) for authentication, MFA, privilege grant, and API token events.                                                                                                                                                                                                                                                                                 |
-| Auth0            | `PANOPTES_PROVIDER_AUTH0_DOMAIN` + `PANOPTES_PROVIDER_AUTH0_TOKEN`                                                                                        | Machine-to-machine token with `read:logs` reading tenant auth and role-change log streams.                                                                                                                                                                                                                                                                                                    |
-| Google Workspace | `PANOPTES_PROVIDER_GOOGLE_WORKSPACE_CUSTOMER` + `GOOGLE_WORKSPACE_SA_FILE` (or `TOKEN`, optional `SUBJECT`)                                               | Service Account JSON (`0400`) with `admin.reports.audit.readonly` collecting login, admin, and token audit events.                                                                                                                                                                                                                                                                            |
-| Sentry           | `PANOPTES_PROVIDER_SENTRY_ORG` + `PANOPTES_PROVIDER_SENTRY_TOKEN` (optional `PANOPTES_PROVIDER_SENTRY_ORIGIN`)                                            | Internal integration or auth token (`event:read`, `project:read`, `org:read`) for security/auth exceptions and org audit events.                                                                                                                                                                                                                                                              |
-| Datadog          | `PANOPTES_PROVIDER_DATADOG_SITE` + `PANOPTES_PROVIDER_DATADOG_API_KEY` + `PANOPTES_PROVIDER_DATADOG_APP_KEY`                                              | Scoped read-only API + App keys (`security_monitoring_signals_read`) collecting Security Signals from the configured Datadog site.                                                                                                                                                                                                                                                            |
+| Provider         | Worker settings                                                                                                                                           | Minimum access and coverage                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub           | `PANOPTES_PROVIDER_GITHUB_REPOS` and `PANOPTES_PROVIDER_GITHUB_TOKEN`                                                                                     | A comma-separated list of `owner/repository` pairs and a fine-grained token restricted to those repositories with **Deployments** read. Each snapshot includes up to five [deployment requests](https://docs.github.com/en/rest/deployments/deployments) and their latest [statuses](https://docs.github.com/en/rest/deployments/statuses).                                                                     |
+| Dependabot       | `PANOPTES_PROVIDER_DEPENDABOT_REPOS` (local snapshot inbox)                                                                                               | Comma-separated `Label=owner/repository` pairs supplied through the optional [Mac reader](provider-sync.md) without storing GitHub CLI credentials on the worker.                                                                                                                                                                                                                                               |
+| Netlify          | `PANOPTES_PROVIDER_NETLIFY_SITES` and `PANOPTES_PROVIDER_NETLIFY_TOKEN` (or `PANOPTES_PROVIDER_NETLIFY_LOCAL_SITES`)                                      | A comma-separated list of site UUIDs and a principal allowed to read [site details](https://open-api.netlify.com/#tag/site/operation/getSite). Restrict the principal to the selected sites where [team permissions](https://docs.netlify.com/manage/workspaces-and-account/members/roles-and-permissions/) allow. Leave this feed off if that would require broader access than you approve.                   |
+| Supabase         | `PANOPTES_PROVIDER_SUPABASE_REFS` and `PANOPTES_PROVIDER_SUPABASE_TOKEN`                                                                                  | A comma-separated list of 20-character project references and a fine-grained Management API token with [`analytics_logs_read`](https://supabase.com/docs/reference/api/v1-get-project-logs). The fixed query selects explicit invalid-login errors in [Auth logs](https://supabase.com/docs/guides/observability/log-field-reference).                                                                          |
+| Cloudflare       | `PANOPTES_PROVIDER_CLOUDFLARE_ACCOUNT` and `PANOPTES_PROVIDER_CLOUDFLARE_TOKEN`                                                                           | One 32-character hexadecimal account ID and **Audit Logs Read** on that account. Reads [v2 account audit events](https://developers.cloudflare.com/api/accounts/logs/audit/methods/list/) and skips read operations.                                                                                                                                                                                            |
+| Stripe           | `PANOPTES_PROVIDER_STRIPE_KEY` and optional `PANOPTES_PROVIDER_STRIPE_SCOPE`                                                                              | A [restricted key](https://docs.stripe.com/keys/restricted-api-keys) with **Events** read. Only selected [events](https://docs.stripe.com/api/events/list) for refunds, disputes, app connections, subscriptions and failed invoices are retained. Test and live modes have separate histories.                                                                                                                 |
+| AWS              | `PANOPTES_PROVIDER_AWS_ACCOUNTS` + `PANOPTES_PROVIDER_AWS_CREDS_FILE` (or `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`, optional `SESSION_TOKEN`, `S3_BUCKETS`)   | Read-only IAM credentials scoped to CloudTrail security events and approved account audit reads (`0400` credentials file preferred).                                                                                                                                                                                                                                                                            |
+| GCP              | `PANOPTES_PROVIDER_GCP_PROJECTS` + `PANOPTES_PROVIDER_GCP_SA_FILE` (or `PANOPTES_PROVIDER_GCP_TOKEN`), optional `PANOPTES_PROVIDER_GCP_INVENTORY_MINUTES` | Up to 500 project IDs and a read-only service account key (`0400`). Reads the audit log every five minutes and [what runs in the project](#gcp-inventory) every hour.                                                                                                                                                                                                                                           |
+| Azure / Entra ID | `PANOPTES_PROVIDER_AZURE_TENANTS` + `PANOPTES_PROVIDER_AZURE_CREDS_FILE` (or `CLIENT_ID`, `CLIENT_SECRET`, or `TOKEN`)                                    | Read-only Microsoft Graph app registration (`AuditLog.Read.All`, `Directory.Read.All`) reading Entra ID sign-in and directory audit logs.                                                                                                                                                                                                                                                                       |
+| GitLab           | `PANOPTES_PROVIDER_GITLAB_PROJECTS` + `PANOPTES_PROVIDER_GITLAB_TOKEN` (optional `GITLAB_ORIGIN`, `GITLAB_GROUP`)                                         | Project or Group Access Token with `read_api` only on selected projects/groups (defaults to `https://gitlab.com`).                                                                                                                                                                                                                                                                                              |
+| Vercel           | `PANOPTES_PROVIDER_VERCEL_PROJECTS` + `PANOPTES_PROVIDER_VERCEL_TOKEN` (optional `PANOPTES_PROVIDER_VERCEL_TEAM_ID`)                                      | Scoped read-only token collecting deployment events and team audit logs for selected projects.                                                                                                                                                                                                                                                                                                                  |
+| Okta             | `PANOPTES_PROVIDER_OKTA_ORG` + `PANOPTES_PROVIDER_OKTA_TOKEN`                                                                                             | Read-only System Log token (`okta.logs.read`) for authentication, MFA, privilege grant, and API token events.                                                                                                                                                                                                                                                                                                   |
+| Auth0            | `PANOPTES_PROVIDER_AUTH0_DOMAIN` + `PANOPTES_PROVIDER_AUTH0_TOKEN`                                                                                        | Machine-to-machine token with `read:logs` reading paginated tenant auth, signup, password-reset (`scpr`/`fcpr`), token-revocation (`srrt`/`frrt`), leaked-password, and role-change logs with sanitized `user_agent` values, Guardian MFA status, and database connection settings. Advances partially across high-volume bursts and fails closed (`window_full`) on unadvanceable single-millisecond overflow. |
+| Google Workspace | `PANOPTES_PROVIDER_GOOGLE_WORKSPACE_CUSTOMER` + `GOOGLE_WORKSPACE_SA_FILE` (or `TOKEN`, optional `SUBJECT`)                                               | Service Account JSON (`0400`) with `admin.reports.audit.readonly` collecting login, admin, app grant and Drive sharing audit events.                                                                                                                                                                                                                                                                            |
+| Sentry           | `PANOPTES_PROVIDER_SENTRY_ORG` + `PANOPTES_PROVIDER_SENTRY_TOKEN` (optional `PANOPTES_PROVIDER_SENTRY_ORIGIN`)                                            | Internal integration or auth token (`event:read`, `project:read`, `org:read`) for security/auth exceptions and org audit events.                                                                                                                                                                                                                                                                                |
+| Datadog          | `PANOPTES_PROVIDER_DATADOG_SITE` + `PANOPTES_PROVIDER_DATADOG_API_KEY` + `PANOPTES_PROVIDER_DATADOG_APP_KEY`                                              | Scoped read-only API + App keys (`security_monitoring_signals_read`) collecting Security Signals from the configured Datadog site.                                                                                                                                                                                                                                                                              |
 
 For GitHub, Netlify, Supabase and Cloudflare you can prefix a target with a short display
 label, for example `Portal=sample/web` in the GitHub list. Labels are visible to every reader.
@@ -90,14 +90,129 @@ The [local reader](provider-sync.md#storage-and-recovery) has separate limits. T
 - When Stripe or Cloudflare fills four pages, the worker uses the time covered by those pages
   to size a shorter read from the last checkpoint. If necessary it tries one minute. It drops
   the optional overlap on these retries. No partial page set moves the checkpoint.
+- Auth0 has 20 seconds and up to 22 requests, and starts at most two requests a second. Each poll
+  reads up to 1,000 entries after the checkpoint, then up to 1,000 from the ten minutes before it,
+  then the MFA and connection settings. About once an hour it reads the settings first, so that a
+  slow or limited tenant gets them checked too. It skips that turn while the checkpoint is more
+  than 65 minutes old.
+  - If a tenant has more new entries, or stops answering partway, the worker stores what it read,
+    moves the checkpoint to just before the last entry and continues on the next poll.
+  - If a tenant refuses a request with a 429, the worker also keeps what it read before that. The
+    feed shows **Needs attention** until a poll is not refused.
+  - The ten minutes before the checkpoint are for entries that arrived late. If all new entries
+    were read but the tenant stops answering before these are, the checkpoint stays where it is and
+    the next poll tries again, until the checkpoint is 30 minutes old. A poll with more than 1,000
+    new entries, or more than 1,000 in those ten minutes, is not tried again. Slow, limited or very
+    busy tenants can therefore still miss some late entries. Entries that arrive on time are not
+    affected.
+  - An entry whose `user_name` or `user_agent` is not text is stored without that value.
+- Okta has 20 seconds and up to 23 requests for its log, then the usual eight seconds and five
+  requests for the MFA and role settings. Each poll reads up to 2,000 entries after the checkpoint,
+  then up to 1,000 from the ten minutes before it. When more remain, or Okta stops answering, it
+  follows the Auth0 rules above, except that a burst does not stop it (see below).
+  - One sign-in writes several entries. Policy checks and token grants that Okta allowed are not
+    stored. Refused ones are. A refused policy check has the action `session_refreshed` and the
+    outcome `denied`, so it does not count as a failed sign-in.
+  - Two kinds of allowed grant are stored, with the action `key_used`: a grant that gives an app a
+    vaulted secret or a service account.
+  - Earlier versions stored these steps as policy, MFA and key changes. Panoptes does not relabel
+    records it already has.
+- Google Workspace has 20 seconds and up to 600 requests. A normal poll makes nine: the login log, the
+  admin log, four kinds of app grant and three kinds of Drive sharing change. Google filters the last
+  two groups, so document views and app API calls (`activity`) are neither read nor stored.
+  - All of them share one checkpoint. When one holds more than 2,000 records, or all of them more
+    than 3,000 events, the worker drops the overlap where needed and reads a shorter range from the
+    checkpoint, down to one second.
+  - Google can publish a token event a couple of hours late, so app grants are read again for three
+    hours before the checkpoint.
+  - Earlier versions stored sign-outs, disabled accounts and blocked actions as successful sign-ins,
+    and refused app grants as successful ones. A refused app grant still has the action `key_created`,
+    but its outcome is now `denied`. Panoptes does not relabel records it already has. A Drive change
+    from the ten minutes before the upgrade can appear twice.
+- Datadog has 20 seconds and up to 28 requests. Each poll reads up to 1,000 new rows from each of its
+  two lists, then up to 500 from the ten minutes before the checkpoint. When more remain, the
+  checkpoint stops just before the last row read. Signals are kept when the audit list does not
+  answer:
+  - When a rate limit stops the new audit rows, the checkpoint stays where it is until Datadog
+    answers, and the feed shows `rate_limited`. The feed does not count as updated in that time, so
+    the [stale feed notice](inbox.md) is sent after 30 minutes.
+  - After another temporary error it waits until it is 30 minutes old. Then it moves on by up to 30
+    minutes per poll and stores a log gap for the audit time that was not read (see below).
+  - When an error cuts short the ten minutes of either list, the checkpoint waits until it is 30
+    minutes old. Then it moves on and stores a log gap for those ten minutes. It does not wait while
+    more new rows are left to read, so that a busy feed does not fall behind.
+  - When Datadog answers an audit request with rows that Panoptes cannot read, the rows from the pages
+    before it are kept. The next poll moves on and stores a log gap for the rest of its time range.
+- CloudTrail has 20 seconds and up to 20 requests, and starts at most two a second, the most AWS
+  allows for an account and Region. The other AWS reads share eight seconds and twelve requests.
+  - The worker asks for write events only. When there are more than it can page through, it reads a
+    shorter window from the checkpoint, down to one minute.
+  - If one minute holds more than the requests or the time can read, the worker keeps the newest
+    events it read, moves on and stores a high severity **log_gap** event with the start and end of the part it did
+    not read. The worker does not read that part again, and no built-in rule raises an alert for the
+    event. A flood of calls can hide others in the same minute, so look that part up in CloudTrail.
+  - The checkpoint stays at least seven minutes behind, because events reach CloudTrail late.
+  - If CloudTrail does not answer or limits requests, the checkpoint stays, the events that were
+    read are kept and the other checks still run. The feed shows **Needs attention** with the rate
+    limit message for every such failure. A **log_unread** event gives the reason when it was not a
+    rate limit. A key without permission for CloudTrail stops the whole read.
+  - While CloudTrail fails and the checkpoint does not move, the feed does not count as updated, so
+    the [stale feed notice](inbox.md) is sent after 30 minutes. A log that needs more than about nine
+    seconds for one page is treated the same way.
+  - A call AWS refused is stored as denied, and one that failed as a failure, with the caller's IP
+    address. If the CloudTrail record cannot be read, the event is stored as a failure and marked
+    `record_unreadable`.
+  - AWS hides the user name of a failed console sign-in when no such user exists. The worker stores
+    that sign-in as anonymous with its IP address, so attempts on unknown names are not counted for
+    any account.
+  - Each feed reads one Region. AWS can record console sign-ins in other Regions, depending on the
+    user type and the sign-in address, so add a target for each Region you use.
+- Entra directory audits and sign-ins have 25 seconds and up to five requests each, at most five in
+  ten seconds. The audits can use the first half of that time and the sign-ins the rest. Shorter
+  windows, **log_gap** and **log_unread** events, the seven minutes and the stale feed notice work as
+  they do for CloudTrail, but a log is treated as down when a page takes more than about six seconds.
+  - Both logs share one checkpoint, which stays at the log that was read less far. If one fails, the
+    rows of the other are kept and the network checks still run. The feed shows **Needs attention**.
+  - A sign-in log that keeps failing holds the audits back too, once the checkpoint is six hours old.
+  - If the tenant has no licence or permission for the sign-in log, the audits still move the
+    checkpoint. The check **Entra ID sign-in log can be read** shows as skipped.
+- AWS security groups and Azure network security groups fail their check when any inbound rule lets
+  every address reach SSH, RDP, PostgreSQL, MySQL, Redis, MongoDB, Elasticsearch or SQL Server. A
+  port range or a rule for all traffic counts.
+  - AWS prefix lists are not read. A group that opens one of these ports to a prefix list shows a
+    warning, not a pass, and its exposure is unknown. A rule that names another security group does
+    not count as open.
+  - An Azure deny rule with a higher priority is not weighed, so the result means that a rule allows
+    the traffic, not that it gets through.
+  - If the worker cannot read every group, or may not list them, the account shows **Collected in
+    part**.
+- An S3 bucket with no public access block of its own fails its check. The account's own block can
+  still protect the bucket and is not read, so its exposure shows as unknown.
 - While the checkpoint is more than ten minutes behind, a successful feed is eligible again
-  in one minute. Compare the checkpoint with the current time across polls. If the gap stays
-  level or grows, check the feed volume, retention and provider limits. A full one-minute
-  window leaves the checkpoint in place and records a capacity error.
+  in one minute, unless the provider refused a request. Compare the checkpoint with the current
+  time across polls. If the gap stays level or grows, check the feed volume, retention and provider
+  limits. A full one-minute window leaves the checkpoint in place and records a capacity error,
+  except for Okta, Google Workspace, Datadog, CloudTrail and Entra, which move on and store a log gap
+  instead (see below).
 - A GitHub status is the provider's report about a request. Netlify supplies a snapshot of the
   current published deployment. A rollback can restore an earlier commit. The observed owner
   of the deployment may differ from the person selecting the rollback. Changes between snapshots
   can be missed.
+- A burst does not stop the Okta, Google Workspace or Datadog feed. When one second of a Google
+  Workspace log, or one millisecond of the other two, holds more than a poll can read, the worker
+  keeps the records it read, continues after that time and stores a log gap: an event with the
+  action `provider_change`, the outcome `failure` and the target kind `audit_log`. Its detail names
+  the log and the time that was not read in full. Check that time in the provider's own console. No
+  built-in detection opens an alert for a log gap. When Google needs about two seconds or more for
+  each page, a poll that meets such a burst can fail with `unreachable`. A later poll reads only one
+  second of the log, keeps what fits in its time and stores the log gap. From about 3.3 seconds a
+  page, every poll with more than 2,000 unread records in one log reads only one second of it, so the
+  feed falls behind.
+- Vercel and GitLab show the newest live production or staging deployment, even when previews or
+  review apps are newer. A production deployment that failed, is still building or waits for
+  promotion does not replace it. A rolling release on Vercel counts as live from its first production
+  traffic. Without a release the feed shows the newest preview. Panoptes looks through the last 100
+  deployments of any kind, and on Vercel also through the last 10 production deployments.
 - The report count matches a complete commit digest across submitted reports. It can include
   multiple uploads for a single workspace. It cannot establish repository coverage or release
   approval. See [report intake](report-intake.md).
@@ -274,6 +389,33 @@ Deployments, registry pushes and new CVEs don't create requests by themselves. I
 Registry are not scanned. Scheduled CVE reviews are described in
 [Review vulnerabilities and write advisories](exploitability.md#scheduled-reviews).
 
+#### Ask from a deployment pipeline
+
+Let the last step of a deployment send the request. The hourly listing still covers whatever a
+pipeline misses.
+
+1. Under **API tokens**, create a token with **Custom permissions**, only **Run** and an expiry date.
+   Such a token works in every workspace and for the other operations with that permission, so keep it
+   in the pipeline's secret store and use it for nothing else.
+2. Send the request from a machine that reaches the desk. Behind an
+   [access gateway](access-gateways.md), that is the private listener for clients.
+
+   ```bash
+   printf 'header = "Authorization: Bearer %s"\n' "$PANOPTES_RUN_TOKEN" |
+     curl --config - --fail --silent --show-error \
+       --header 'Content-Type: application/json' \
+       "$PANOPTES_URL/api/v1/capabilities/inventory.rescan_request" \
+       --data '{"trigger_source":"github_deployment","resource_group":"payments","cloud_project":"northwind-ledger","event_ref":"deploy-1842"}'
+   ```
+
+`trigger_source` is `github_deployment`, `registry_push`, `gcp_api_event`, `cve_drop` or `manual`.
+`event_ref` is your own label for the event, such as the number of the run. Neither one changes what
+is listed. `resource_group` is always required, and picks the project only when `cloud_project` and
+`target_resource_uids` are left out.
+
+The answer says `queued`, also for a project that Panoptes does not know. Whether it was listed shows
+later in `inventory.rescan_list`, which needs a token with **Read**.
+
 ## Direct application events
 
 Send normalized application activity through `events.ingest`. Give each app a stable source
@@ -300,4 +442,6 @@ eligible failures after a delay. An abandoned claim can be reclaimed after expir
 
 Other services run independently of the queue, including inbox delivery, case deadlines,
 playbooks, provider reads, rescan requests, scheduled CVE reviews, reporting, address minimization and expiry of manual handoffs.
+Alert sinks keep a failed notice and retry it for up to a day. Jira and Linear are not retried once a
+request was sent and the connection was lost, or Linear after an unclear reply, because the ticket may already exist. See [alert and ticketing sinks](inbox.md#optional-alert-and-ticketing-sinks-6-supported-destinations).
 No live response action is executed by this worker.

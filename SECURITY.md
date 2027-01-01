@@ -1,15 +1,15 @@
 # Security Policy
 
-Panoptes (`https://github.com/eventools-io/panoptes`) is a strictly defensive, authorized, non-destructive open-source security operations platform. This document defines how to report vulnerabilities privately, which versions receive security updates, and the core trust boundaries of a self-hosted installation.
+Panoptes (`https://github.com/eventools-io/panoptes`) is an authorized open-source security operations platform, defensive by default with a separately acknowledged offensive red-team mode. This document defines how to report vulnerabilities privately, which versions receive security updates, and the core trust boundaries of a self-hosted installation.
 
 ## Supported versions
 
 | Version / branch    | Security updates | Notes                                                                              |
 | ------------------- | ---------------- | ---------------------------------------------------------------------------------- |
-| `v1.5.x` (`latest`) | Supported        | Current MIT release line published to GHCR with SLSA provenance and SBOM bundles.  |
+| `v2.1.x` (`latest`) | Supported        | Current MIT release line published to GHCR with SLSA provenance and SBOM bundles.  |
 | `main`              | Supported        | Release branch; security fixes and weekly nightly promotions land here first.      |
 | `nightly`           | Supported        | Pre-release qualification branch; validated daily before promotion to `main`.      |
-| `< 1.5`             | Not supported    | Upgrade to the current `v1.5.x` release using verified GHCR digests or Helm chart. |
+| `< 2.1`             | Not supported    | Upgrade to the current `v2.1.x` release using verified GHCR digests or Helm chart. |
 
 Keep advisory drafts, fleet exports, Jira previews and gateway diagnostics private. Approval of advisory wording in Panoptes does not send a report to the maintainers.
 
@@ -32,15 +32,18 @@ Include:
 - **Initial triage and severity assessment:** Within 5 business days.
 - **Remediation and coordinated disclosure:** Target 30 days for critical/high issues and up to 90 days for standard coordinated disclosure, or earlier once a reviewed patch and signed GHCR release are published.
 
-## Defensive-only scope
+## Authorized execution scope
 
-Panoptes is strictly defensive and non-destructive:
+Default scanners are defensive and non-destructive. The [red-team offensive mode](docs/redteam.md#offensive-actions) is a separate, off-by-default boundary:
 
-- Zero offensive exploit payloads, weaponized PoCs, automated exploitation harnesses, or credential-stuffing tools.
+- Offensive HTTP actions require an active signed-in administrator, explicit scope, workflow and action acknowledgements, fresh admission checks, and one-attempt execution. Model drafts never execute by themselves.
+- Repository builds require the isolated Linux Bubblewrap runner and verified delegated cgroup-v2 resource limits, a private size-limited checkout, no network or scanner secret mounts, bounded output and runtime, and process cleanup. Missing runner support blocks execution.
 - Every optional scanner engine, outbound probe, cloud/Kubernetes/host posture collector, provider feed, alert sink, and LLM provider starts **off** by default.
 - Passive surface checks and outbound webhooks enforce strict HTTPS/host allowlists, disable unexpected redirects, and block private, loopback, link-local, and cloud metadata IP ranges.
 
 ## Operate a trusted installation
+
+For concurrent [behavioral reviews](docs/api.md#query-the-live-rest-contract), submit the revision that the operator saw. Treat evidence and campaign membership as untrusted context. A conflict calls for another review.
 
 - **Shared access:** For [shared access](docs/shared-access.md), require exact approved identities, protect the entire hostname, preserve the public `Host` header, verify the signed application assertion at the origin, and keep bearer API/MCP traffic on a separate loopback listener.
 - **Isolation and host access:** Keep one team per installation. Restrict Docker socket access, local accounts, network exposure, backup storage, and `mode 0600` `.env` or secret files.

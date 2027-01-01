@@ -87,6 +87,38 @@ sections.set(
 );
 // Optional scanner container binaries, pinned by release SHA-256 in Dockerfile.
 sections.set(
+  'pnpm@12.3.4',
+  [
+    'pnpm@12.3.4 (MIT, standalone scanner build tool)',
+    pinnedFile(
+      'scanner',
+      'pnpm-LICENSE',
+      '4b8e2a57502758b2d034ece9cabf19dd098c5609003ed8dbdafd085274f25bd9'
+    ),
+  ].join('\n\n')
+);
+sections.set(
+  'bubblewrap@0.8.0',
+  [
+    'bubblewrap@0.8.0 (LGPL-2.1, unmodified standalone executable)',
+    pinnedFile(
+      'scanner',
+      'bubblewrap-NOTICE',
+      '19da1dcd87686056e3313efac36817efce5ac097edc7c57d8e45fab23f14bfae'
+    ),
+    pinnedFile(
+      'scanner',
+      'bubblewrap-COPYING',
+      'b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c'
+    ),
+    pinnedFile(
+      'scanner',
+      'bubblewrap-LICENSE',
+      '20c17d8b8c48a600800dfd14f95d5cb9ff47066a9641ddeab48dc54aec96e331'
+    ),
+  ].join('\n\n')
+);
+sections.set(
   'opengrep@2.2.0',
   [
     'opengrep@2.2.0 (LGPL-2.1)',

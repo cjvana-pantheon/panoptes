@@ -7,6 +7,7 @@ import type {
   WafRuleSimulationResult,
 } from '@panoptes/core';
 import type { DetectionReplayReport } from '../packages/core/src/detection-replay.js';
+import type { ComposeServiceState } from './doctor.mjs';
 
 export const DEFAULT_PORT: number;
 export const DEFAULT_MCP_PORT: number;
@@ -373,9 +374,10 @@ export interface DoctorReport {
 }
 
 export interface ContainerInventory {
-  status: 'pass' | 'warn' | 'not_run';
+  status: CheckStatus;
   summary: string;
-  services: Array<{ name: string; state: string }>;
+  remediation?: string;
+  services: ComposeServiceState[];
 }
 
 export interface StatusReport {

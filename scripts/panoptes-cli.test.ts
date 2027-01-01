@@ -228,6 +228,32 @@ function createHealthyDockerExec(
   return { exec, calls };
 }
 
+// One row of "docker compose ps --all --format json", with the fields Compose v5 prints.
+function psRow(
+  service: string,
+  overrides: { State?: string; Health?: string; ExitCode?: number; oneoff?: boolean } = {}
+): Record<string, unknown> {
+  const { oneoff = false, ...fields } = overrides;
+  const name = oneoff ? `panoptes-${service}-run-1a2b3c4d5e6f` : `panoptes-${service}-1`;
+  return {
+    Name: name,
+    Names: name,
+    Project: 'panoptes',
+    Service: service,
+    State: 'running',
+    Health: 'healthy',
+    ExitCode: 0,
+    Labels: `com.docker.compose.oneoff=${oneoff ? 'True' : 'False'},com.docker.compose.project=panoptes,com.docker.compose.service=${service}`,
+    ...fields,
+  };
+}
+
+function psOutput(...rows: Array<Record<string, unknown>>): string {
+  return rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
+}
+
+const migrateDone = psRow('migrate', { State: 'exited', Health: '', ExitCode: 0 });
+
 afterEach(async () => {
   while (openServers.length > 0) {
     const server = openServers.pop();
@@ -263,6 +289,7 @@ describe('panoptes CLI help, version, and entrypoint safety', () => {
         'autoupdate',
         'backup',
         'restore',
+        'db-upgrade',
         'demo',
         'scan',
         'sarif',
@@ -427,13 +454,14 @@ describe('panoptes doctor diagnostics', () => {
     expect(report.ok).toBe(true);
     expect(report.status).toBe('pass');
     expect(report.healthUrl).toBe(server.url);
-    expect(report.counts).toEqual({ pass: 7, warn: 0, fail: 0, not_run: 0 });
+    expect(report.counts).toEqual({ pass: 8, warn: 0, fail: 0, not_run: 0 });
     expect(report.checks.map((c) => c.id)).toEqual([
       'node-runtime',
       'container-runtime',
       'file-permissions',
       'secret-hygiene',
       'compose-config',
+      'containers',
       'healthz',
       'timers',
     ]);
@@ -456,7 +484,7 @@ describe('panoptes doctor diagnostics', () => {
     const human = formatDoctorReport(report);
     expect(human).toContain('Panoptes doctor');
     expect(human).toContain('[PASS]');
-    expect(human).toContain('7 pass, 0 warn, 0 fail, 0 not_run');
+    expect(human).toContain('8 pass, 0 warn, 0 fail, 0 not_run');
   });
 
   it('exits 0 with warn overall status when timers are inactive', async () => {
@@ -904,6 +932,294 @@ describe('panoptes status snapshot', () => {
   });
 });
 
+describe('Compose service state in status and doctor', () => {
+  async function inspect(
+    psJson: string,
+    options: {
+      env?: NodeJS.ProcessEnv;
+      wrapExec?: (exec: ExecFn) => ExecFn;
+      dotenv?: string;
+      extraFiles?: string[];
+    } = {}
+  ) {
+    const server = await startHealthServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: ['0001_init.sql'] },
+    }));
+    const dir = createHealthyInstallDir(server.port);
+    if (options.dotenv !== undefined) {
+      writeFileSync(join(dir, '.env'), options.dotenv, { mode: 0o600 });
+    }
+    for (const file of options.extraFiles ?? []) {
+      writeFileSync(join(dir, file), 'services: {}\n');
+    }
+    const { exec: baseExec, calls } = createHealthyDockerExec({ psJson });
+    const exec = options.wrapExec ? options.wrapExec(baseExec) : baseExec;
+    const deps = {
+      env: options.env ?? {},
+      platform: 'linux' as const,
+      nodeVersion: '26.0.0',
+      exec,
+    };
+    const target = { dir, healthUrl: server.url };
+    const status = await runStatus(target, deps);
+    const doctor = await runDoctor(target, deps);
+    const check = doctor.checks.find((c) => c.id === 'containers');
+    return { status, doctor, check, calls };
+  }
+
+  it.each([
+    ['unhealthy', [psRow('worker', { Health: 'unhealthy' })], 'worker is unhealthy'],
+    [
+      'restarting',
+      [psRow('worker', { State: 'restarting', Health: '' })],
+      'worker keeps restarting',
+    ],
+    [
+      'exited',
+      [psRow('worker', { State: 'exited', Health: '', ExitCode: 143 })],
+      'worker exited with code 143',
+    ],
+    ['dead', [psRow('worker', { State: 'dead', Health: '' })], 'worker is dead'],
+    ['paused', [psRow('worker', { State: 'paused', Health: '' })], 'worker is paused'],
+    ['missing', [], 'worker has no container'],
+  ])(
+    'fails both commands when the worker is %s although /healthz passes',
+    async (_name, workerRows, problem) => {
+      const { status, doctor, check } = await inspect(
+        psOutput(psRow('db'), migrateDone, psRow('api'), ...workerRows)
+      );
+      expect(status.health.status).toBe('pass');
+      expect(status.containers.status).toBe('fail');
+      expect(status.containers.summary).toContain(problem);
+      expect(status.status).toBe('fail');
+      expect(status.ok).toBe(false);
+      expect(status.exitCode).toBe(1);
+      const text = formatStatusReport(status);
+      expect(text).toContain(`Containers:  [FAIL] ${problem}`);
+      expect(text).toContain('docker compose');
+
+      expect(check?.status).toBe('fail');
+      expect(check?.summary).toContain(problem);
+      expect(doctor.ok).toBe(false);
+      expect(doctor.exitCode).toBe(1);
+    }
+  );
+
+  it('names the log command for a sick service and the start command for a missing one', async () => {
+    const sick = await inspect(
+      psOutput(psRow('db'), psRow('api'), psRow('worker', { Health: 'unhealthy' }))
+    );
+    expect(sick.check?.remediation).toContain(
+      'docker compose -f docker-compose.yml -f compose.local.yaml logs --tail 60 worker'
+    );
+    expect(sick.check?.remediation).not.toContain('up -d');
+
+    const missing = await inspect(psOutput(psRow('db'), psRow('api')));
+    expect(missing.check?.remediation).toContain(
+      'docker compose -f docker-compose.yml -f compose.local.yaml up -d --no-deps --no-recreate worker"'
+    );
+    expect(missing.check?.remediation).not.toContain('logs');
+  });
+
+  it('starts a missing service from the files the installation runs on', async () => {
+    const withoutWorker = psOutput(psRow('db'), psRow('api'));
+    const start = 'up -d --no-deps --no-recreate worker';
+    const pins = 'compose.autoupdate.override.yaml';
+
+    const updated = await inspect(withoutWorker, { extraFiles: [pins] });
+    expect(updated.check?.remediation).toContain(
+      `docker compose -f docker-compose.yml -f compose.local.yaml -f ${pins} ${start}`
+    );
+    expect(updated.status.containers.remediation).toBe(updated.check?.remediation);
+
+    // Without COMPOSE_FILE, Compose starts a source checkout from compose.yaml.
+    const checkout = await inspect(withoutWorker, { extraFiles: ['compose.yaml'], dotenv: '' });
+    expect(checkout.check?.remediation).toContain(`"docker compose ${start}"`);
+  });
+
+  it('leaves out --no-deps for nerdctl, which does not have it', async () => {
+    const { check } = await inspect(psOutput(psRow('db'), psRow('api')), {
+      wrapExec: (exec) => (binary, args, options) => {
+        if (binary === 'docker') return failExec('not found', 127, 'ENOENT');
+        return exec(binary === 'nerdctl' ? 'docker' : binary, args, options);
+      },
+    });
+    expect(check?.remediation).toContain('nerdctl compose');
+    expect(check?.remediation).toContain('up -d --no-recreate worker"');
+  });
+
+  it('passes with healthy services, a finished migrate task and stopped one-off containers', async () => {
+    const { status, doctor, check, calls } = await inspect(
+      psOutput(
+        psRow('db'),
+        migrateDone,
+        psRow('api'),
+        psRow('worker'),
+        psRow('worker', { State: 'exited', Health: '', ExitCode: 4, oneoff: true })
+      )
+    );
+    expect(status.status).toBe('pass');
+    expect(status.exitCode).toBe(0);
+    expect(status.containers.services.map((s) => s.name)).toEqual([
+      'db',
+      'migrate',
+      'api',
+      'worker',
+    ]);
+    expect(status.containers.services.find((s) => s.name === 'migrate')).toEqual({
+      name: 'migrate',
+      state: 'exited',
+      health: '',
+      exitCode: 0,
+    });
+    expect(check?.status).toBe('pass');
+    expect(doctor.exitCode).toBe(0);
+    expect(calls.find((c) => c.args.includes('ps'))?.args.slice(-4)).toEqual([
+      'ps',
+      '--all',
+      '--format',
+      'json',
+    ]);
+  });
+
+  it('does not let a running one-off container stand in for a stopped worker', async () => {
+    const { check } = await inspect(
+      psOutput(
+        psRow('db'),
+        psRow('api'),
+        psRow('worker', { Health: '', oneoff: true }),
+        psRow('worker', { State: 'exited', Health: '', ExitCode: 1 })
+      )
+    );
+    expect(check?.status).toBe('fail');
+    expect(check?.summary).toContain('worker exited with code 1');
+  });
+
+  it('prefers the running row when a service also has an old stopped container', async () => {
+    const { check } = await inspect(
+      JSON.stringify([
+        { Service: 'db', State: 'running' },
+        { Service: 'api', State: 'running' },
+        { Service: 'worker', State: 'exited', ExitCode: 1 },
+        { Service: 'worker', State: 'running' },
+      ])
+    );
+    expect(check?.status).toBe('pass');
+  });
+
+  it('warns without failing while a service is starting or only created', async () => {
+    for (const [worker, problem] of [
+      [psRow('worker', { Health: 'starting' }), 'worker is still starting'],
+      [psRow('worker', { State: 'created', Health: '' }), 'worker was created but never started'],
+      [psRow('worker', { State: 'removing', Health: '' }), 'worker is in state removing'],
+    ] as const) {
+      const { status, doctor, check } = await inspect(psOutput(psRow('db'), psRow('api'), worker));
+      expect(check?.status, problem).toBe('warn');
+      expect(check?.summary).toContain(problem);
+      expect(status.status, problem).toBe('warn');
+      expect(status.exitCode, problem).toBe(0);
+      expect(doctor.exitCode, problem).toBe(0);
+    }
+  });
+
+  it('fails when the migrate task ended with an error', async () => {
+    const { check } = await inspect(
+      psOutput(
+        psRow('db'),
+        psRow('migrate', { State: 'exited', Health: '', ExitCode: 1 }),
+        psRow('api'),
+        psRow('worker')
+      )
+    );
+    expect(check?.status).toBe('fail');
+    expect(check?.summary).toContain('migrate exited with code 1');
+  });
+
+  it.skipIf(!POSIX)('expects the scanner only when it is enabled or running', async () => {
+    const core = [psRow('db'), psRow('api'), psRow('worker')];
+    const stopped = psRow('scanner', { State: 'exited', Health: '', ExitCode: 0 });
+
+    expect((await inspect(psOutput(...core))).check?.status).toBe('pass');
+    // Left behind after the profile was switched off.
+    expect((await inspect(psOutput(...core, stopped))).check?.status).toBe('pass');
+    // Started with --profile scanner on the command line.
+    const active = await inspect(psOutput(...core, psRow('scanner', { Health: 'unhealthy' })));
+    expect(active.check?.summary).toContain('scanner is unhealthy');
+    expect(active.check?.status).toBe('fail');
+
+    const fromEnv = await inspect(psOutput(...core), { env: { COMPOSE_PROFILES: 'scanner' } });
+    expect(fromEnv.check?.summary).toContain('scanner has no container');
+    const fromDotenv = await inspect(psOutput(...core, stopped), {
+      dotenv: 'COMPOSE_FILE=docker-compose.yml\nCOMPOSE_PROFILES=scanner\n',
+    });
+    expect(fromDotenv.check?.summary).toContain('scanner exited with code 0');
+    expect(fromDotenv.status.exitCode).toBe(1);
+  });
+
+  it('never calls services missing on a host whose API and worker run outside Compose', async () => {
+    const none = await inspect('');
+    expect(none.status.status).toBe('warn');
+    expect(none.status.exitCode).toBe(0);
+    expect(none.check?.status).toBe('warn');
+
+    const databaseOnly = await inspect(psOutput(psRow('db')));
+    expect(databaseOnly.check?.status).toBe('warn');
+    expect(databaseOnly.check?.summary).toContain('not checked');
+    expect(databaseOnly.doctor.exitCode).toBe(0);
+
+    // podman ps rows can carry a container name but no Service key.
+    const unnamed = await inspect(JSON.stringify([{ Name: 'panoptes_api_1', State: 'running' }]));
+    expect(unnamed.check?.status).toBe('warn');
+    expect(unnamed.status.exitCode).toBe(0);
+  });
+
+  it('retries without --all and warns when Compose output cannot be read', async () => {
+    const withoutAll = (exec: ExecFn): ExecFn => {
+      return (binary, args, options) =>
+        args.includes('--all')
+          ? failExec('error: unrecognized arguments: --all', 2)
+          : exec(binary, args, options);
+    };
+    const healthy = await inspect(psOutput(psRow('db'), psRow('api'), psRow('worker')), {
+      wrapExec: withoutAll,
+    });
+    expect(healthy.check?.status).toBe('pass');
+    const gone = await inspect(psOutput(psRow('db'), psRow('api')), { wrapExec: withoutAll });
+    expect(gone.check?.status).toBe('fail');
+
+    const dotenvError =
+      'failed to read /srv/panoptes/.env: line 2: unterminated quoted value "Zq9synthetic7value8example';
+    const garbled = await inspect('CONTAINER ID  IMAGE  STATUS\n');
+    expect(garbled.check?.status).toBe('warn');
+    expect(garbled.check?.summary).toContain('could not be read');
+    expect(garbled.status.exitCode).toBe(0);
+
+    const broken = await inspect('', {
+      wrapExec: (exec) => (binary, args, options) =>
+        args.includes('ps') || args.includes('config')
+          ? failExec(dotenvError, 1)
+          : exec(binary, args, options),
+    });
+    expect(broken.check?.status).toBe('warn');
+    expect(broken.check?.summary).toContain('Could not query Compose containers');
+    expect(broken.check?.remediation).toContain('compose.local.yaml ps"');
+    // Compose quotes the .env text it could not parse.
+    expect(broken.doctor.checks.find((c) => c.id === 'compose-config')?.summary).toContain(
+      'line 2: unterminated quoted value [REDACTED]'
+    );
+    expect(JSON.stringify([broken.status, broken.doctor])).not.toContain('Zq9synthetic');
+  });
+
+  it('reports not_run in doctor when no container runtime is reachable', async () => {
+    const { check, status } = await inspect('', {
+      wrapExec: () => () => failExec('not found', 127, 'ENOENT'),
+    });
+    expect(check?.status).toBe('not_run');
+    expect(status.status).toBe('pass');
+  });
+});
+
 describe('subcommand dispatch argv safety and env key parsing', () => {
   it('forwards every allowlisted subcommand with literal argv arrays and zero shell interpolation', () => {
     const trickyArgs = [
@@ -951,6 +1267,7 @@ describe('subcommand dispatch argv safety and env key parsing', () => {
     const checks: Array<[string, string]> = [
       ['backup', 'pnpm backup'],
       ['restore', 'pnpm restore'],
+      ['db-upgrade', 'pnpm db:upgrade'],
       ['autoupdate', 'scripts/autoupdate.mjs'],
       ['install', 'install-wizard.mjs'],
       ['sarif', 'panoptes-sarif-gate'],

@@ -6,6 +6,8 @@ The optional deep audit engine runs budgeted, model-assisted code reviews and pu
 
 ## Case review boundary
 
+The worker performs [behavioral analysis](behavioral-edr-siem.md#capabilities-and-console-views) locally. An hourly run consumes no deep audit budget and supplies no PR review verdict.
+
 The [recent server attempts](investigations.md#check-server-progress) count case investigations only. They exclude deep audit calls. Use the audit run history for review progress.
 
 ## Vendored method and integrity

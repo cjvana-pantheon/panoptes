@@ -157,6 +157,15 @@ export const redteamOffensiveDraftItemSchema = z
   })
   .passthrough();
 export type RedteamOffensiveDraftItem = z.infer<typeof redteamOffensiveDraftItemSchema>;
+export const redteamOffensiveStepInputSchema = z.strictObject({
+  method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']),
+  path: z.string().min(1).max(2000),
+  body_template: z.string().max(65_536).optional(),
+  content_type: z
+    .enum(['application/json', 'application/x-www-form-urlencoded', 'text/plain'])
+    .optional(),
+});
+export type RedteamOffensiveStepInput = z.infer<typeof redteamOffensiveStepInputSchema>;
 export const redteamAgentOutputItemSchema = z.object({
   assessment: z.string(),
   summary: outside,
@@ -171,7 +180,20 @@ export const redteamAgentOutputItemSchema = z.object({
       remediation: outside,
     })
     .optional(),
-  new_surfaces: z.array(z.object({ location: outside, kind: z.string() })),
+  new_surfaces: z.array(
+    z.object({
+      location: outside,
+      kind: z.string(),
+      method: z.string().optional(),
+      reach: z.string(),
+      params: z.array(z.object({ name: outside, in: z.string(), tags: z.array(outside) })),
+      tags: z.array(outside),
+      note: nullableOutside,
+      source: outside,
+      source_path: nullableOutside,
+      source_line: z.number().optional(),
+    })
+  ),
   offensive_actions: z.array(redteamOffensiveDraftItemSchema).default([]),
 });
 export const redteamAgentRunItemSchema = z.object({
@@ -201,12 +223,17 @@ export const redteamWorkflowDetailSchema = z.object({
   scopes: z.array(redteamScopeItemSchema),
   principals: z.array(redteamPrincipalItemSchema),
   surfaces: z.array(redteamSurfaceItemSchema),
+  surfaces_next_cursor: z.string().nullable(),
   checks: z.array(redteamCheckItemSchema),
+  checks_next_cursor: z.string().nullable(),
   evidence: z.array(redteamEvidenceItemSchema),
+  evidence_next_cursor: z.string().nullable(),
   agent_runs: z.array(redteamAgentRunItemSchema),
   agent_runs_next_cursor: z.string().nullable(),
   findings: z.array(redteamFindingItemSchema),
+  findings_next_cursor: z.string().nullable(),
   artifacts: z.array(redteamArtifactItemSchema),
+  artifacts_next_cursor: z.string().nullable(),
   metrics: z.object({
     todo: z.number(),
     pass: z.number(),

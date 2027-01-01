@@ -2,10 +2,12 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withRuntimeTestDb, type Sql } from '@panoptes/db';
+import type { ModelPreparation, ModelProfileSettings, ModelRequest } from '@panoptes/core';
 import { startOpenRouterDouble } from '@panoptes/models/testing';
 import { expect, it } from 'vitest';
 import { activityHandler } from './behaviour.js';
 import { runNext } from './loop.js';
+import { resolveWorkerProvider } from './models-provider.js';
 
 const NOW = new Date('2026-12-05T12:00:00.000Z');
 const FAKE_KEY = ['sk', 'or', 'v1', 'fedcba9876543210'.repeat(4)].join('-');
@@ -42,6 +44,7 @@ function context(db: Sql) {
     now: () => NOW,
     signal: new AbortController().signal,
     heartbeat: () => Promise.resolve(),
+    finishInTransaction: () => Promise.resolve(NOW),
   };
 }
 
@@ -151,5 +154,75 @@ it('records key_missing without contacting the provider when the worker has no k
     });
   } finally {
     await double.close();
+  }
+});
+
+it('rolls back draft publication when the worker lease was stolen before its next heartbeat', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'worker-redteam-lease-'));
+  const double = await startOpenRouterDouble();
+  try {
+    const keyFile = join(directory, 'openrouter.key');
+    await writeFile(keyFile, FAKE_KEY + '\n', { mode: 0o600 });
+    double.enqueue({ kind: 'success', content: JSON.stringify(OUTPUT) });
+    await withRuntimeTestDb(async (db, owner) => {
+      const { payload, runId } = await seed(owner);
+      await owner`select job_id from public.handoff_redteam_agent(${payload.workflow_id},${runId})`;
+      const handler = activityHandler({
+        modelEnv: {
+          PANOPTES_OPENROUTER_KEY_FILE: keyFile,
+          PANOPTES_OPENROUTER_BASE_URL: double.url,
+        },
+        now: () => NOW,
+        loadProvider: async (target, name, env) => {
+          const loaded = await resolveWorkerProvider(target, name, env);
+          return {
+            ...loaded,
+            provider: {
+              ...loaded.provider,
+              prepare<T>(
+                request: ModelRequest<T>,
+                profile: ModelProfileSettings
+              ): ModelPreparation<T> {
+                const prepared = loaded.provider.prepare(request, profile);
+                if (!prepared.ok) return prepared;
+                return {
+                  ok: true,
+                  call: {
+                    ...prepared.call,
+                    send: async (signal) => {
+                      await owner`update jobs set claimed_by='synthetic-new-owner' where kind='redteam.agent'`;
+                      return prepared.call.send(signal);
+                    },
+                  },
+                };
+              },
+            },
+          };
+        },
+      });
+      expect(
+        await runNext({ db, signal: new AbortController().signal, now: () => new Date(), handler })
+      ).toBe(true);
+      expect(
+        await owner`select state,output,review_status,pending_settlement from redteam_agent_runs where id=${runId}`
+      ).toEqual([
+        { state: 'failed', output: null, review_status: 'not_required', pending_settlement: null },
+      ]);
+      expect(
+        await owner`select state,result,claimed_by from jobs where kind='redteam.agent'`
+      ).toEqual([{ state: 'claimed', result: null, claimed_by: 'synthetic-new-owner' }]);
+      expect(
+        await owner`select id from redteam_evidence where workflow_id=${payload.workflow_id}`
+      ).toEqual([]);
+      const [ledger] =
+        await owner`select state,cost_micros from model_calls where purpose=${`redteam:${runId}`}`;
+      expect(ledger!.state).toBe('settled');
+      expect(
+        await owner`select spent_micros from redteam_workflows where id=${payload.workflow_id}`
+      ).toEqual([{ spent_micros: String(ledger!.cost_micros) }]);
+    });
+  } finally {
+    await double.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });

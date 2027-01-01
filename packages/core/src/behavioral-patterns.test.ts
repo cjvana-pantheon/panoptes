@@ -10,9 +10,11 @@ import {
   analyzeSubjectBehavior,
   assessBehavioralAnomalyDeterministic,
   behavioralCampaignFromRow,
+  behavioralCampaignSteps,
   behavioralInsightFromRow,
   behavioralProfileFromRow,
   behavioralRecords,
+  collectPeerHabits,
   computeCircadianDistance,
   computeCircularHourDistance,
   computeEwmaAcceleration,
@@ -20,11 +22,18 @@ import {
   computePeerGroupCosineDistance,
   computeRobustMadZScore,
   correlateBehavioralCampaigns,
+  countFingerprintChanges,
   deriveNetworkPrefix,
   detectBeaconingCadence,
   detectImpossibleTravel,
+  eventsOfUnknownClient,
   extractBehavioralFeatures,
+  hasEnoughBehavioralEvidence,
+  type ActorBehavioralSummary,
+  type BehavioralBaselineStats,
   type BehavioralEventInput,
+  type BehavioralPeerStats,
+  type BehavioralWindowInput,
 } from './behavioral-patterns.js';
 
 const BASE_TS = Date.UTC(2026, 4, 15, 14, 0, 0); // 14:00 UTC
@@ -698,15 +707,24 @@ describe('cross-actor behavioral campaign correlator', () => {
         source: 'northwind-app',
         subject_kind: 'user' as const,
         subject_id: 'bob',
-        anomaly_score: 34,
+        anomaly_score: 44,
         pattern_class: 'credential_stuffing_spray' as const,
         first_seen_at: new Date(BASE_TS + 2 * 60_000),
         last_seen_at: new Date(BASE_TS + 8 * 60_000),
         networks: ['198.51.100.0/24'],
       },
     ];
-    // Default minLeadAnomalyScore is 35: both actors are below threshold -> rejected.
+    // Legacy callers without an evidence flag keep the score-only check.
     expect(correlateBehavioralCampaigns(lowScoreActors)).toEqual([]);
+    expect(correlateBehavioralCampaigns(lowScoreActors, { minLeadAnomalyScore: 35 })).toHaveLength(
+      1
+    );
+    expect(
+      correlateBehavioralCampaigns([
+        lowScoreActors[0]!,
+        { ...lowScoreActors[1]!, anomaly_score: 45 },
+      ])
+    ).toHaveLength(1);
     // Custom higher minLeadAnomalyScore also enforced strictly.
     expect(
       correlateBehavioralCampaigns(
@@ -721,6 +739,85 @@ describe('cross-actor behavioral campaign correlator', () => {
         { minLeadAnomalyScore: 50 }
       )
     ).toHaveLength(1);
+  });
+
+  describe('campaign evidence', () => {
+    const actor = (
+      subject_id: string,
+      anomaly_score: number,
+      event_count: number,
+      pattern_class: ActorBehavioralSummary['pattern_class'] = 'benign_routine'
+    ): ActorBehavioralSummary => ({
+      source: 'northwind-ledger',
+      subject_kind: 'user',
+      subject_id,
+      first_seen_at: BASE_TS,
+      last_seen_at: BASE_TS,
+      networks: ['198.51.100.0/24'],
+      anomaly_score,
+      event_count,
+      enough_evidence: event_count >= 10,
+      pattern_class,
+    });
+
+    it('needs at least two leads to pool five events, regardless of activity elsewhere', () => {
+      const routine = actor('ana', 12, 100);
+      const few = actor('ben', 45, 2);
+      expect(correlateBehavioralCampaigns([routine, actor('cleo', 78, 5)])).toEqual([]);
+      expect(correlateBehavioralCampaigns([routine, few, actor('cleo', 44, 3)])).toEqual([]);
+      expect(correlateBehavioralCampaigns([routine, few, actor('cleo', 45, 2)])).toEqual([]);
+      expect(correlateBehavioralCampaigns([routine, few, actor('cleo', 45, 3)])).toHaveLength(1);
+    });
+
+    it('keeps the evidence gate local to each cluster', () => {
+      const other = { networks: ['192.0.2.0/24'] };
+      const campaigns = correlateBehavioralCampaigns([
+        actor('ana', 45, 10),
+        actor('ben', 12, 100),
+        { ...actor('cleo', 78, 5), ...other },
+        { ...actor('dora', 12, 100), ...other },
+      ]);
+      expect(campaigns.map((c) => c.actor_keys)).toEqual([['user:ana', 'user:ben']]);
+    });
+
+    it('keeps routine leads at medium even when a low-scoring member has another class', () => {
+      const [campaign] = correlateBehavioralCampaigns([
+        actor('ana', 98, 10),
+        actor('ben', 39, 10, 'privilege_escalation_chain'),
+        actor('cleo', 12, 100),
+      ]);
+      expect(campaign).toMatchObject({
+        pattern_class: 'benign_routine',
+        severity: 'medium',
+        title: 'Shared activity across 3 actors',
+        summary:
+          'In northwind-ledger, 1 of 3 actors scored at least 45/100 before correlation. ' +
+          'The highest score was 98/100. Shared indicators include 1 network.',
+      });
+    });
+
+    it('uses the scores and number of nonroutine leads to judge impact', () => {
+      const lead = actor('ana', 64, 10, 'privilege_escalation_chain');
+      const campaign = (...more: ActorBehavioralSummary[]) =>
+        correlateBehavioralCampaigns([
+          lead,
+          actor('ben', 98, 10),
+          actor('cleo', 12, 10),
+          ...more,
+        ])[0];
+      expect(campaign()).toMatchObject({
+        severity: 'high',
+        pattern_class: 'privilege_escalation_chain',
+      });
+      expect(
+        campaign({ ...lead, subject_id: 'dora' }, { ...lead, subject_id: 'eli' })?.severity
+      ).toBe('critical');
+    });
+
+    it('skips pair comparisons when a source has no qualifying score', () => {
+      const steps = behavioralCampaignSteps([actor('ana', 44, 10), actor('ben', 12, 100)]);
+      expect(steps.next()).toEqual({ done: true, value: [] });
+    });
   });
 
   it('assigns distinct campaign_key values to separate clusters sharing source, class, UTC day, and indicators', () => {
@@ -782,6 +879,98 @@ describe('cross-actor behavioral campaign correlator', () => {
     ]);
     expect(campaigns).toHaveLength(2);
     expect(new Set(campaigns.map((c) => c.campaign_key)).size).toBe(2);
+  });
+
+  it('scores each actor by its own links when a cluster is not fully connected', () => {
+    // alice and bob share a network, bob and carol share a browser on one operator, and alice and
+    // carol share nothing, so only bob has two links.
+    const base = {
+      source: 'northwind-app',
+      subject_kind: 'user' as const,
+      anomaly_score: 80,
+      pattern_class: 'credential_stuffing_spray' as const,
+      first_seen_at: new Date(BASE_TS),
+      last_seen_at: new Date(BASE_TS),
+    };
+    const browser = { asns: [64512], user_agents: ['spray-cli/1.0'] };
+    const [camp] = correlateBehavioralCampaigns([
+      { ...base, subject_id: 'alice', networks: ['198.51.100.0/24'] },
+      { ...base, subject_id: 'bob', networks: ['198.51.100.0/24'], ...browser },
+      { ...base, subject_id: 'carol', ...browser },
+    ]);
+    expect(camp?.per_actor_signal).toEqual({
+      'user:alice': 0.5,
+      'user:bob': 0.58,
+      'user:carol': 0.35,
+    });
+    // Mean link 0.425 * 0.65, plus 0.12 for two more actors, plus 0.12 for the peak score.
+    expect(camp?.confidence).toBeCloseTo(0.5163, 3);
+  });
+
+  describe('with accounts used from thousands of browsers and network operators', () => {
+    const sprayed = (subject_id: string, asns: number, browsers: number) => ({
+      source: 'northwind-app',
+      subject_kind: 'user' as const,
+      subject_id,
+      anomaly_score: 90,
+      pattern_class: 'credential_stuffing_spray' as const,
+      first_seen_at: new Date(BASE_TS),
+      last_seen_at: new Date(BASE_TS),
+      asns: Array.from({ length: asns }, (_, i) => 64512 + i),
+      user_agents: Array.from({ length: browsers }, (_, i) => `spray-cli/${i}`),
+    });
+
+    it('names only the browser and operator that two accounts share', () => {
+      const campaigns = correlateBehavioralCampaigns([
+        sprayed('alice', 4200, 4000),
+        sprayed('bob', 1, 1),
+      ]);
+      expect(campaigns).toHaveLength(1);
+      expect(campaigns[0]?.shared_indicators.asn_user_agents).toEqual(['AS64512|spray-cli/0']);
+    });
+
+    it('lists at most 10,000 of the pairs they share', () => {
+      const [camp] = correlateBehavioralCampaigns([
+        sprayed('alice', 50, 1000),
+        sprayed('bob', 50, 1000),
+      ]);
+      expect(camp?.shared_indicators.asn_user_agents).toHaveLength(10_000);
+    });
+  });
+
+  describe('with thousands of actors on one browser and network operator', () => {
+    const actors = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        source: 'northwind-app',
+        subject_kind: 'user' as const,
+        subject_id: `user-${i}`,
+        anomaly_score: i === 0 ? 60 : 10,
+        pattern_class:
+          i === 0 ? ('credential_stuffing_spray' as const) : ('benign_routine' as const),
+        first_seen_at: new Date(BASE_TS),
+        last_seen_at: new Date(BASE_TS),
+        asns: [64512],
+        user_agents: ['Mozilla/5.0 Chrome/140'],
+      }));
+
+    it('returns one campaign for 6,000 actors', () => {
+      const campaigns = correlateBehavioralCampaigns(actors(6000));
+      expect(campaigns).toHaveLength(1);
+      expect(campaigns[0]?.actor_keys).toHaveLength(6000);
+      expect(campaigns[0]?.per_actor_signal['user:user-5999']).toBe(0.6);
+    });
+
+    it('hands control back after each actor and ends with the same campaigns', () => {
+      const steps = behavioralCampaignSteps(actors(200));
+      let handedBack = 0;
+      let step = steps.next();
+      while (step.done !== true) {
+        handedBack += 1;
+        step = steps.next();
+      }
+      expect(handedBack).toBeGreaterThanOrEqual(200);
+      expect(step.value).toEqual(correlateBehavioralCampaigns(actors(200)));
+    });
   });
 });
 
@@ -1065,6 +1254,646 @@ describe('extractBehavioralFeatures end-to-end and property invariants', () => {
     expect(extracted30d.windowDurationHours).toBe(720);
     expect(extracted30d.features.window_duration_hours).toBe(168);
     expect(extracted30d.features.dwell_time_persistence_score).toBeCloseTo(10 / 30, 4);
+  });
+
+  describe('dwell time from suspicious days', () => {
+    const dwell = (windowName: '24h' | '7d', endsAt: string, times: readonly string[]) =>
+      extractBehavioralFeatures({
+        source: 'northwind-ledger',
+        subject_kind: 'user',
+        subject_id: 'person-1',
+        window_name: windowName,
+        window_start_ms: Date.parse(endsAt) - (windowName === '24h' ? 24 : 168) * 3_600_000,
+        window_end_ms: Date.parse(endsAt),
+        events: times.map((at) => ({ at, action: 'export', outcome: 'success' })),
+      }).features.dwell_time_persistence_score;
+
+    it('is zero in a 24 hour window, which cannot show persistence although it touches two dates', () => {
+      expect(
+        dwell('24h', '2026-12-15T12:00:00Z', ['2026-12-14T15:00:00Z', '2026-12-15T09:00:00Z'])
+      ).toBe(0);
+    });
+
+    it('is the share of days in a longer window', () => {
+      expect(
+        dwell('7d', '2026-12-15T12:00:00Z', [
+          '2026-12-10T22:00:00Z',
+          '2026-12-12T22:00:00Z',
+          '2026-12-13T22:00:00Z',
+          '2026-12-14T22:00:00Z',
+        ])
+      ).toBeCloseTo(4 / 7, 4);
+    });
+  });
+
+  describe('session drift between clients', () => {
+    const laptop = { user_agent: 'Mozilla/5.0 (Macintosh) Chrome/140.0.0.0', asn: 64500 };
+    const updated = { user_agent: 'Mozilla/5.0 (Macintosh) Chrome/141.0.0.0', asn: 64500 };
+    const phone = { user_agent: 'Mozilla/5.0 (iPhone) Safari/604.1', asn: 64510 };
+    const script = { user_agent: 'python-requests/2.32', asn: 64500 };
+    const sameBrowserElsewhere = { ...laptop, asn: 64999 };
+    const usual = {
+      active_days: 20,
+      enough_history: true,
+      usual_user_agents: [laptop.user_agent, phone.user_agent],
+      network_numbers: [laptop.asn, phone.asn],
+    };
+    const drift = (
+      clients: readonly { user_agent: string; asn: number }[],
+      baseline: BehavioralBaselineStats | null = usual
+    ) =>
+      extractBehavioralFeatures({
+        source: 'northwind-ledger',
+        subject_kind: 'user',
+        subject_id: 'person-1',
+        events: clients.map((client, n) => ({
+          ...client,
+          at: Date.UTC(2026, 11, 15, 9, n),
+          action: 'read',
+          outcome: 'success',
+        })),
+        baseline,
+      }).features.session_ja3_ua_drift;
+
+    it('is zero for someone who moves between the laptop and the phone they always use', () => {
+      expect(drift([laptop, phone, laptop, phone, laptop])).toBe(0);
+    });
+
+    it('is zero when one of their browsers was updated', () => {
+      expect(drift([updated, phone, updated, phone, updated])).toBe(0);
+    });
+
+    it('counts every move to or from a client the person does not use', () => {
+      expect(drift([laptop, script, laptop, script, laptop])).toBe(1);
+      expect(drift([laptop, laptop, script, script, script])).toBe(0.25);
+    });
+
+    it('sees a stranger with the same browser by the network operator', () => {
+      expect(drift([laptop, sameBrowserElsewhere, laptop, sameBrowserElsewhere])).toBe(1);
+    });
+
+    it('counts every move when there is no history to compare with', () => {
+      expect(drift([laptop, phone, laptop, phone, laptop], null)).toBe(1);
+      expect(drift([laptop, phone, laptop], { ...usual, enough_history: false })).toBe(1);
+      expect(drift([laptop, phone, laptop], { active_days: 20, enough_history: true })).toBe(1);
+    });
+  });
+
+  it('compares TLS fingerprints within one browser for someone with a history', () => {
+    const laptop = { ua: 'Mozilla/5.0 (Macintosh) Chrome/140', ja3: 'a'.repeat(32) };
+    const phone = { ua: 'Mozilla/5.0 (iPhone) Safari/604.1', ja3: 'b'.repeat(32) };
+    const copied = { ...laptop, ja3: 'c'.repeat(32) };
+    const usual = { usual_user_agents: [laptop.ua, phone.ua], enough_history: true };
+    expect(countFingerprintChanges([laptop, phone, laptop, phone], usual)).toBe(0);
+    expect(countFingerprintChanges([laptop, copied, laptop, copied], usual)).toBe(3);
+    expect(countFingerprintChanges([laptop, phone, laptop, phone], null)).toBe(3);
+  });
+
+  describe('actions that a subject does every day', () => {
+    const extract = (
+      actions: Readonly<Record<string, number>>,
+      daily: NonNullable<BehavioralBaselineStats['daily_actions']>,
+      windowDays = 1
+    ) => {
+      const end = Date.UTC(2026, 11, 15, 12);
+      const start = end - windowDays * 86_400_000;
+      const names = Object.entries(actions).flatMap(([action, n]) => Array<string>(n).fill(action));
+      return extractBehavioralFeatures({
+        source: 'northwind-ledger',
+        subject_kind: 'api_key',
+        subject_id: 'sync-1',
+        window_start_ms: start,
+        window_end_ms: end,
+        events: names.map((action, n) => ({
+          at: start + ((n + 1) * (end - start)) / (names.length + 1),
+          action,
+          outcome: 'success',
+        })),
+        baseline: { active_days: 20, enough_history: true, daily_actions: daily },
+        peer: { peer_action_centroid: { read: 1 } },
+      }).features;
+    };
+    const exportsDaily = { export: { median: 100, mad: 4, days: 20 } };
+
+    it('do not count as exfiltration or as unlike the peers', () => {
+      const features = extract({ export: 104 }, exportsDaily);
+      expect(features.exfil_action_ratio).toBe(0);
+      expect(features.peer_group_cosine_distance).toBe(0);
+      expect(extract({ export: 300 }, exportsDaily, 3).exfil_action_ratio).toBe(0);
+    });
+
+    it('count from the point where they exceed the usual amount', () => {
+      // 100 a day, give or take three times a tenth of that.
+      expect(extract({ export: 260 }, exportsDaily).exfil_action_ratio).toBeCloseTo(0.5, 4);
+    });
+
+    it('do not cover another action, or one that is rare for the subject', () => {
+      const features = extract(
+        { export: 100, role_change: 10, key_created: 10, delete: 5 },
+        {
+          ...exportsDaily,
+          role_change: { median: 10, mad: 0, days: 9 },
+        }
+      );
+      expect(features.exfil_action_ratio).toBe(0);
+      expect(features.priv_action_ratio).toBeCloseTo(10 / 125, 4);
+      expect(features.persistence_action_ratio).toBeCloseTo(10 / 125, 4);
+      expect(features.evasion_destructive_ratio).toBeCloseTo(5 / 125, 4);
+    });
+
+    it('leave a change of job as far from the peers as it is', () => {
+      const features = extract({ bulk_read: 30 }, exportsDaily);
+      expect(features.exfil_action_ratio).toBe(1);
+      expect(features.peer_group_cosine_distance).toBe(1);
+    });
+  });
+
+  describe('a few sensitive actions', () => {
+    const home = { user_agent: 'Mozilla/5.0 Chrome/140', asn: 64500, country: 'US' };
+    const stranger = { user_agent: 'python-requests/2.32', asn: 64999, country: 'VN' };
+    const history: BehavioralBaselineStats = {
+      active_days: 20,
+      enough_history: true,
+      usual_user_agents: [home.user_agent],
+      network_numbers: [home.asn],
+      countries: [home.country],
+    };
+    const extract = (
+      reads: number,
+      actions: readonly string[],
+      from: typeof home = home,
+      baseline: BehavioralBaselineStats | null = history
+    ) =>
+      extractBehavioralFeatures({
+        source: 'northwind-ledger',
+        subject_kind: 'user',
+        subject_id: 'person-1',
+        events: [
+          ...Array.from({ length: reads }, () => ({ ...home, action: 'read' })),
+          ...actions.map((action) => ({ ...from, action })),
+        ].map((event, n) => ({
+          ...event,
+          at: Date.UTC(2026, 11, 15, 9, n * 7),
+          outcome: 'success',
+        })),
+        baseline,
+      });
+    const enough = (...input: Parameters<typeof extract>) =>
+      hasEnoughBehavioralEvidence(extract(...input));
+
+    it('make no pattern when there is only one, and one when there are two', () => {
+      expect(extract(19, ['export']).features.exfil_action_ratio).toBe(0);
+      expect(extract(19, ['password_changed'], home, null).features.persistence_action_ratio).toBe(
+        0
+      );
+      expect(extract(18, ['export', 'export']).features.exfil_action_ratio).toBe(0.1);
+      const mixed = extract(18, ['export', 'role_change']).features;
+      expect([mixed.exfil_action_ratio, mixed.priv_action_ratio]).toEqual([0.05, 0.05]);
+    });
+
+    it('count from the first one when it turns off a protection or comes from a stranger', () => {
+      expect(extract(19, ['idp_mfa_bypassed']).features.evasion_destructive_ratio).toBe(0.05);
+      expect(extract(19, ['export'], stranger).features.exfil_action_ratio).toBe(0.05);
+    });
+
+    it('are too little to judge someone who sets up an account or exports a report', () => {
+      expect(enough(2, ['password_changed'], home, null)).toBe(false);
+      expect(enough(1, ['account_created', 'password_changed', 'mfa_changed'], home, null)).toBe(
+        false
+      );
+      expect(enough(4, ['export', 'export'])).toBe(false);
+      expect(enough(9, [])).toBe(false);
+      expect(enough(10, [])).toBe(true);
+    });
+
+    it('are enough when they are of two kinds, turn off a protection, or come from a stranger', () => {
+      expect(enough(0, ['role_change', 'key_created'], home, null)).toBe(true);
+      expect(enough(2, ['idp_mfa_bypassed'], home, null)).toBe(true);
+      expect(enough(2, ['export'], stranger)).toBe(true);
+      expect(enough(0, ['read', 'read', 'read', 'read', 'read'], stranger)).toBe(true);
+      expect(enough(0, ['read', 'read'], stranger)).toBe(false);
+      const failures = (count: number) => Array<string>(count).fill('sign_in_failed');
+      expect(enough(0, failures(5), home, null)).toBe(true);
+      expect(enough(2, failures(4), home, null)).toBe(false);
+    });
+  });
+
+  describe('the surroundings of a subject', () => {
+    const WINDOW_END = Date.UTC(2026, 11, 15, 22);
+    const WINDOW_START = WINDOW_END - 86_400_000;
+    const laptop = { user_agent: 'Mozilla/5.0 (Macintosh) Chrome/140', asn: 64500, country: 'US' };
+    const phone = { user_agent: 'Mozilla/5.0 (iPhone) Safari/604', asn: 64510, country: 'US' };
+    const script = { user_agent: 'python-requests/2.32', asn: 64999, country: 'US' };
+    type Client = typeof laptop;
+    const at = (client: Client, ...actions: readonly string[]) =>
+      actions.map((action) => ({ ...client, action }));
+    const reads = (client: Client, count: number) =>
+      at(client, ...Array<string>(count).fill('read'));
+    const extract = (
+      events: readonly (Client & { action: string })[],
+      input: Partial<BehavioralWindowInput> = {},
+      stepMinutes = 7
+    ) =>
+      extractBehavioralFeatures({
+        source: 'northwind-ledger',
+        subject_kind: 'user',
+        subject_id: 'person-1',
+        window_start_ms: WINDOW_START,
+        window_end_ms: WINDOW_END,
+        events: events.map((event, n) => ({
+          ...event,
+          at: WINDOW_START + (n + 1) * stepMinutes * 60_000,
+          outcome: 'success',
+        })),
+        ...input,
+      });
+
+    describe('without a history', () => {
+      const peer: BehavioralPeerStats = {
+        habits: {
+          user_agents: [laptop.user_agent, phone.user_agent],
+          network_numbers: [laptop.asn, phone.asn],
+          action_amounts: { export: 3, role_change: 2 },
+        },
+      };
+
+      it('uses eligible peer browsers and the known workplace without requiring a transition', () => {
+        const event = (client: Client) => extract(at(client, 'password_changed'), { peer });
+        const unfamiliar = event(script);
+        expect(unfamiliar.features.session_ja3_ua_drift).toBe(0);
+        expect(unfamiliar.fromStranger).toBe(true);
+        expect(hasEnoughBehavioralEvidence(unfamiliar)).toBe(true);
+        for (const client of [
+          laptop,
+          { ...phone, asn: script.asn },
+          { ...script, asn: laptop.asn },
+        ]) {
+          expect(event(client).fromStranger).toBe(false);
+          expect(hasEnoughBehavioralEvidence(event(client))).toBe(false);
+        }
+      });
+
+      it('takes the browsers and operators of the peers as usual', () => {
+        const mixed = [...reads(laptop, 3), ...reads(phone, 2), ...reads(laptop, 3)];
+        expect(extract(mixed).features.session_ja3_ua_drift).toBeGreaterThan(0);
+        expect(extract(mixed, { peer }).features.session_ja3_ua_drift).toBe(0);
+        expect(extract(mixed, { peer }).fromStranger).toBe(false);
+      });
+
+      it('takes the main operator of someone at home as usual, unless the browser is rare', () => {
+        const home = { ...laptop, asn: 64777 };
+        const scripts = { ...script, asn: 64777 };
+        const day = (client: Client) => [
+          ...reads(client, 9),
+          ...reads(phone, 2),
+          ...reads(client, 3),
+        ];
+        expect(extract(day(home), { peer }).features.session_ja3_ua_drift).toBe(0);
+        expect(extract(day(scripts), { peer }).features.session_ja3_ua_drift).toBeGreaterThan(0);
+      });
+
+      it('does not excuse a script, or what was done while it was there', () => {
+        const taken = extract([...reads(laptop, 8), ...at(script, 'read', 'export', 'export')], {
+          peer,
+        });
+        expect(taken.fromStranger).toBe(true);
+        expect(taken.features.exfil_action_ratio).toBeCloseTo(2 / 11, 4);
+      });
+
+      it('excuses nothing for events that are known to come from a stranger', () => {
+        const events = at(script, 'sign_in', 'export', 'export');
+        const baseline: BehavioralBaselineStats = {
+          active_days: 20,
+          enough_history: true,
+          daily_actions: { export: { median: 5, mad: 0, days: 20 } },
+        };
+        // These peers see a different browser, so the window already has novelty.
+        expect(extract(events, { peer }).features.exfil_action_ratio).toBeCloseTo(2 / 3, 4);
+        const noBrowserHistory = {
+          habits: { user_agents: [], network_numbers: [laptop.asn], action_amounts: { export: 3 } },
+        };
+        for (const input of [{ peer: noBrowserHistory }, { peer, baseline }]) {
+          expect(extract(events, input).features.exfil_action_ratio).toBe(0);
+          const alone = extract(events, { ...input, from_unknown_client: true });
+          expect(alone.fromStranger).toBe(true);
+          expect(alone.features.exfil_action_ratio).toBeCloseTo(2 / 3, 4);
+          expect(alone.features.kill_chain_depth).toBeGreaterThan(0);
+          expect(alone.features.novel_asn_ratio).toBe(1);
+        }
+        expect(extract(events, { peer }).features.novel_asn_ratio).toBe(0);
+      });
+
+      it('excuses the usual exports of the peers only as long as nothing else is unusual', () => {
+        const day = (...actions: readonly string[]) =>
+          extract([...reads(laptop, 10), ...at(laptop, ...actions)], { peer }).features;
+        expect(day('iam_policy_changed', 'export', 'export').exfil_action_ratio).toBe(0);
+        const chain = day('iam_policy_changed', 'iam_policy_changed', 'export', 'export');
+        expect(chain.priv_action_ratio).toBeCloseTo(2 / 14, 4);
+        expect(chain.exfil_action_ratio).toBeCloseTo(2 / 14, 4);
+      });
+
+      it('knows a rare browser by the place where its owner works', () => {
+        const rare = { ...laptop, user_agent: 'Mozilla/5.0 Rare/7' };
+        const home = { ...rare, asn: 64870 };
+        const on = (...events: readonly (Client & { action: string })[]) =>
+          eventsOfUnknownClient(
+            events.map((event, n) => ({ ...event, at: WINDOW_START + n * 60_000 })),
+            null,
+            peer.habits
+          ).map((event) => event.asn);
+        expect(on(...reads(rare, 5), ...reads(home, 7))).toEqual([]);
+        const intruder = (count: number) => Array<number>(count).fill(script.asn);
+        expect(on(...reads(rare, 5), ...reads(home, 7), ...reads(script, 3))).toEqual(intruder(3));
+        // An intruder can be busier than the owner, so most of the day proves nothing.
+        expect(on(...reads(laptop, 3), ...reads(script, 12))).toEqual(intruder(12));
+        expect(on(...reads(rare, 3), ...reads(script, 12))).toEqual(intruder(12));
+      });
+
+      it('counts sensitive actions from the point where they exceed those of the peers', () => {
+        const exporting = (count: number) =>
+          extract([...reads(laptop, 10), ...at(laptop, ...Array<string>(count).fill('export'))], {
+            peer,
+          }).features;
+        expect(exporting(3).exfil_action_ratio).toBe(0);
+        expect(exporting(3).kill_chain_depth).toBe(0);
+        expect(exporting(8).exfil_action_ratio).toBeCloseTo(5 / 18, 4);
+        expect(exporting(8).kill_chain_depth).toBeGreaterThan(0);
+        const keys = extract([...reads(laptop, 8), ...at(laptop, 'key_created', 'key_created')], {
+          peer,
+        });
+        expect(keys.features.persistence_action_ratio).toBe(0.2);
+      });
+
+      it('expects somebody with a new account to set a password and a second factor', () => {
+        const setUp = ['account_created', 'password_changed', 'mfa_changed'];
+        const day = [...at(laptop, ...setUp), ...reads(laptop, 9)];
+        expect(extract(day, { peer }).features.persistence_action_ratio).toBe(0);
+        expect(
+          extract([...day, ...at(laptop, 'key_created', 'invite_created')], { peer }).features
+            .persistence_action_ratio
+        ).toBeCloseTo(2 / 14, 4);
+        // The same changes in an account that is not new.
+        expect(extract(day.slice(1), { peer }).features.persistence_action_ratio).toBeGreaterThan(
+          0
+        );
+      });
+
+      it('leaves someone with a history to that history', () => {
+        const baseline: BehavioralBaselineStats = {
+          active_days: 20,
+          enough_history: true,
+          usual_user_agents: [laptop.user_agent],
+          network_numbers: [laptop.asn],
+        };
+        const features = extract([...reads(laptop, 8), ...at(laptop, 'export', 'export')], {
+          peer,
+          baseline,
+        }).features;
+        expect(features.exfil_action_ratio).toBe(0.2);
+      });
+    });
+
+    describe('for an API key without a history', () => {
+      const key = { ...script, user_agent: 'ledger-sync/2.1' };
+      const exports = (client: Client, count: number) =>
+        at(client, ...Array<string>(count).fill('export'));
+      const ofKey = (events: readonly (Client & { action: string })[], stepMinutes: number) =>
+        extract(
+          events,
+          { subject_kind: 'api_key', peer: { peer_action_centroid: { read: 1 } } },
+          stepMinutes
+        ).features;
+
+      it('takes the same job from the same client all day as its work', () => {
+        const features = ofKey(exports(key, 95), 15);
+        expect(features.exfil_action_ratio).toBe(0);
+        expect(features.beaconing_regularity).toBe(0);
+        expect(features.fft_beaconing_power).toBe(0);
+        expect(features.peer_group_cosine_distance).toBe(0);
+      });
+
+      it('does not when it began in the window, changed client, or changed its job', () => {
+        const began = ofKey(exports(key, 95), 1);
+        expect(began.exfil_action_ratio).toBe(1);
+        expect(began.beaconing_regularity).toBeGreaterThan(0.9);
+        const other = { ...script, asn: 64990 };
+        const stolen = ofKey([...exports(key, 80), ...exports(other, 15)], 15);
+        expect(stolen.exfil_action_ratio).toBe(1);
+        const changed = ofKey([...reads(key, 60), ...exports(key, 35)], 15);
+        expect(changed.exfil_action_ratio).toBeCloseTo(35 / 95, 4);
+        // The clockwork counts again as soon as the key does more than its job.
+        expect(changed.beaconing_regularity).toBeGreaterThan(0.9);
+        const nightly = ofKey([...reads(key, 94), ...exports(key, 1)], 15);
+        expect(nightly.beaconing_regularity).toBe(0);
+      });
+
+      it('is only for API keys', () => {
+        expect(extract(exports(laptop, 95), {}, 15).features.exfil_action_ratio).toBe(1);
+      });
+    });
+
+    describe('with a history', () => {
+      const baseline: BehavioralBaselineStats = {
+        active_days: 20,
+        enough_history: true,
+        usual_user_agents: [laptop.user_agent, phone.user_agent],
+        network_numbers: [laptop.asn, phone.asn],
+        known_networks: ['192.0.2.0/24'],
+        countries: ['US'],
+        daily_actions: { export: { median: 2, mad: 0, days: 20 } },
+      };
+      const hotel = { ...laptop, asn: 64777, ip: '198.51.100.9' };
+
+      it('weighs a single unfamiliar browser independently of session drift', () => {
+        const different = { ...laptop, user_agent: script.user_agent };
+        const one = (client: Client) =>
+          extract(at(client, 'password_changed'), {
+            baseline,
+            crossLayer: { sessionFingerprintTransitions: 0, sessionTotalEvents: 1 },
+          });
+        const unusual = one(different);
+        expect(unusual.features.session_ja3_ua_drift).toBe(0);
+        expect(unusual.fromStranger).toBe(true);
+        expect(unusual.features.persistence_action_ratio).toBe(1);
+        expect(hasEnoughBehavioralEvidence(unusual)).toBe(true);
+        for (const client of [
+          laptop,
+          { ...laptop, user_agent: laptop.user_agent.replace('140', '141') },
+          { ...laptop, user_agent: '  ' },
+        ]) {
+          const familiar = one(client);
+          expect(familiar.fromStranger).toBe(false);
+          expect(familiar.features.persistence_action_ratio).toBe(0);
+          expect(hasEnoughBehavioralEvidence(familiar)).toBe(false);
+        }
+        expect(hasEnoughBehavioralEvidence(extract(reads(different, 4), { baseline }))).toBe(false);
+        expect(hasEnoughBehavioralEvidence(extract(reads(different, 5), { baseline }))).toBe(true);
+        expect(
+          extract(at(different, 'password_changed'), {
+            baseline: { ...baseline, usual_user_agents: [] },
+          }).fromStranger
+        ).toBe(false);
+      });
+
+      it('lets people take their laptop to another network', () => {
+        const day = [
+          ...reads(laptop, 5),
+          ...reads(hotel, 4),
+          ...reads(phone, 2),
+          ...reads(hotel, 3),
+        ];
+        const moved = extract(day, { baseline });
+        expect(moved.features.novel_asn_ratio).toBe(0);
+        expect(moved.features.novel_network_ratio).toBe(0);
+        expect(moved.features.session_ja3_ua_drift).toBe(0);
+        expect(moved.fromStranger).toBe(false);
+      });
+
+      it('does not when the laptop seems to be in two places at a time', () => {
+        const back = [1, 2, 3].flatMap(() => [...reads(laptop, 2), ...reads(hotel, 2)]);
+        const both = extract(back, { baseline });
+        expect(both.features.novel_asn_ratio).toBe(0.5);
+        expect(both.features.session_ja3_ua_drift).toBeGreaterThan(0.3);
+      });
+
+      it('does not when the new network is abroad or the work there is unusual', () => {
+        const abroad = extract([...reads(laptop, 5), ...reads({ ...hotel, country: 'FR' }, 5)], {
+          baseline,
+        });
+        expect(abroad.features.novel_country_ratio).toBe(0.5);
+        expect(abroad.features.novel_asn_ratio).toBe(0.5);
+        const taken = extract(
+          [...reads(laptop, 5), ...at(hotel, 'read', 'key_created', 'invite_created')],
+          { baseline }
+        );
+        expect(taken.features.novel_asn_ratio).toBeCloseTo(3 / 8, 4);
+        expect(taken.fromStranger).toBe(true);
+        const routine = extract([...reads(laptop, 5), ...at(hotel, 'read', 'export')], {
+          baseline,
+        });
+        expect(routine.fromStranger).toBe(false);
+        const one = extract([...reads(laptop, 5), ...at(hotel, 'read', 'share_created')], {
+          baseline,
+        });
+        expect(one.fromStranger).toBe(false);
+        for (const action of ['idp_mfa_bypassed', 'key_created', 'role_change', 'delete']) {
+          const off = extract([...reads(laptop, 5), ...at(hotel, 'read', action)], { baseline });
+          expect(off.fromStranger, action).toBe(true);
+        }
+      });
+
+      it('leaves routine actions out of the kill chain', () => {
+        const chain = (...actions: readonly string[]) =>
+          extract([...at(laptop, 'sign_in'), ...reads(laptop, 9), ...at(laptop, ...actions)], {
+            baseline,
+          }).features.kill_chain_depth;
+        expect(chain('export', 'export')).toBe(0);
+        expect(chain('role_change', 'key_created', 'export')).toBeGreaterThan(0.3);
+      });
+
+      it('finds the events from a browser and an operator that are both unknown', () => {
+        const day = [...reads(laptop, 5), ...reads(hotel, 2), ...reads(script, 3)].map(
+          (event, n) => ({ ...event, at: WINDOW_START + n * 60_000 })
+        );
+        const unknown = eventsOfUnknownClient(day, baseline, null);
+        expect(unknown.map((event) => event.user_agent)).toEqual(
+          Array<string>(3).fill(script.user_agent)
+        );
+        // Leaving the browser out does not hide an intruder, but a record without one is no sign.
+        const silent = day.map((event) => ({ ...event, user_agent: null }));
+        expect(eventsOfUnknownClient(silent, baseline, null).map((event) => event.asn)).toEqual([
+          ...Array<number>(2).fill(hotel.asn),
+          ...Array<number>(3).fill(script.asn),
+        ]);
+        const homeless = day.map((event) => ({ ...event, asn: null }));
+        expect(eventsOfUnknownClient(homeless, baseline, null)).toEqual([]);
+        const habits = { user_agents: [script.user_agent], network_numbers: [script.asn] };
+        expect(eventsOfUnknownClient(day, baseline, { ...habits, action_amounts: {} })).toEqual([]);
+        expect(eventsOfUnknownClient(day, null, null)).toEqual([]);
+        const peers = { user_agents: [laptop.user_agent], network_numbers: [laptop.asn] };
+        expect(eventsOfUnknownClient(day, null, { ...peers, action_amounts: {} })).toEqual(unknown);
+      });
+    });
+
+    describe('habits of the peers', () => {
+      const member = (client: Client, amounts: Readonly<Record<string, number>> = {}) => ({
+        clients: [client],
+        action_counts: new Map(Object.entries(amounts)),
+      });
+
+      it('need five peers and a tenth of them, without the subject itself', () => {
+        const users = [
+          ...Array.from({ length: 50 }, () => member(laptop)),
+          ...Array.from({ length: 6 }, () => member(phone, { export: 1 })),
+          ...Array.from({ length: 5 }, () => member(script, { role_change: 1 })),
+        ];
+        const habits = collectPeerHabits(users);
+        const forLaptop = habits.without(users[0]!);
+        expect(forLaptop?.user_agents).toEqual([
+          'Mozilla/ (Macintosh) Chrome/',
+          'Mozilla/ (iPhone) Safari/',
+        ]);
+        expect(forLaptop?.network_numbers).toEqual([laptop.asn, phone.asn]);
+        expect(forLaptop?.action_amounts).toEqual({ export: 1 });
+        // Five others of sixty are fewer than a tenth.
+        expect(habits.without(users[50]!)?.network_numbers).toEqual([laptop.asn]);
+        expect(collectPeerHabits(users.slice(0, 5)).without(users[0]!)).toBeNull();
+      });
+
+      it('do not include a tool that many strangers use at once, each from another network', () => {
+        const users = Array.from({ length: 30 }, (_, n) => ({
+          clients: [laptop, ...(n < 12 ? [{ ...script, asn: 64900 + n }] : [])],
+          action_counts: new Map<string, number>(),
+        }));
+        expect(collectPeerHabits(users).without(users[29]!)?.user_agents).toEqual([
+          'Mozilla/ (Macintosh) Chrome/',
+        ]);
+      });
+
+      it('name the amount that nine of ten peers who do it stay below or reach', () => {
+        const users = Array.from({ length: 11 }, (_, n) => member(laptop, { export: n + 1 }));
+        // The others did 1 to 10 exports, or 2 to 11 without the quietest.
+        expect(collectPeerHabits(users).without(users[10]!)?.action_amounts).toEqual({ export: 9 });
+        expect(collectPeerHabits(users).without(users[0]!)?.action_amounts).toEqual({ export: 10 });
+      });
+    });
+  });
+
+  it.each(['failure', 'denied', 'success'])(
+    'identifies a disabled protection only on success (%s)',
+    (outcome) => {
+      const extracted = extractBehavioralFeatures({
+        subject_kind: 'user',
+        subject_id: 'reviewer',
+        events: [{ at: BASE_TS, action: 'catalog_rls_disabled', outcome }],
+      });
+      expect(extracted.disabledProtection).toBe(outcome === 'success');
+      expect(hasEnoughBehavioralEvidence(extracted)).toBe(outcome === 'success');
+    }
+  );
+
+  it('measures the peer distance beyond what is usual among the peers', () => {
+    const distance = (typical?: number) =>
+      extractBehavioralFeatures({
+        source: 'northwind-ledger',
+        subject_kind: 'api_key',
+        subject_id: 'sync-1',
+        events: Array.from({ length: 6 }, (_, n) => ({
+          at: Date.UTC(2026, 11, 15, 9, n),
+          action: n < 3 ? 'export' : 'read',
+          outcome: 'success',
+        })),
+        peer: {
+          peer_action_centroid: { read: 1 },
+          ...(typical === undefined ? {} : { peer_typical_distance: typical }),
+        },
+      }).features.peer_group_cosine_distance;
+    // Half export and half read is 1 - 1/sqrt(2) away from peers who only read.
+    expect(distance()).toBeCloseTo(0.2929, 4);
+    expect(distance(0)).toBeCloseTo(0.2929, 4);
+    expect(distance(0.2)).toBeCloseTo((0.2929 - 0.2) / 0.8, 3);
+    expect(distance(0.5)).toBe(0);
+    expect(distance(1)).toBe(0);
   });
 
   it('satisfies finite bounds and range invariants for arbitrary randomized event streams', () => {

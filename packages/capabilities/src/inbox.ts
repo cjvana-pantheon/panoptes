@@ -83,10 +83,13 @@ const list = defineCapability({
           when 'finding' then (select title from findings where id=s.subject_id)
           when 'case' then (select title from cases where id=s.subject_id)
           when 'alert' then (select d.title from alerts a join detections d on a.detection_id=d.id where a.id=s.subject_id)
+          when 'detection' then (select title from edr_detections where id=s.subject_id)
           when 'response' then (select action from response_actions where id=s.subject_id)
           when 'job' then (select kind from jobs where id=s.subject_id)
           when 'provider' then (select p.label from provider_feeds p join inbox_health h
             on h.fingerprint=md5(p.source)::uuid and h.kind='provider' where h.id=s.subject_id)
+          when 'log_source' then (select string_agg(h.label,', ' order by h.label) from inbox_health h
+            where h.notice_key=s.event_key and h.kind='log_source')
         end,200) as context
       from selected s order by s.created_at desc,s.id desc`;
     return pageFrom(

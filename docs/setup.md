@@ -45,7 +45,7 @@ sh install.sh --non-interactive --yes --mode kubernetes --dir "$HOME/.local/shar
   --k8s-db-mode cnpg --k8s-cnpg-cluster panoptes-pg --k8s-external-tls \
   --k8s-egress-cidrs 203.0.113.20/32 --public-url https://panoptes.example.com
 
-# Run zero-dependency operator diagnostics (runtime, .env permissions, /healthz, backups, disk space)
+# Run zero-dependency operator diagnostics (runtime, .env permissions, /healthz, service state, backups, disk space)
 sh install.sh --doctor --dir "$HOME/.local/share/panoptes"
 node scripts/doctor.mjs --dir "$HOME/.local/share/panoptes" --json
 ```
@@ -60,13 +60,26 @@ node scripts/doctor.mjs --dir "$HOME/.local/share/panoptes" --json
 4. Bare-metal native fallback when no container runtime is reachable (or whenever `--mode bare-metal` is selected)
 5. Kubernetes Helm generator (`--mode kubernetes`), outputting a hardened `0600` `panoptes-values.yaml` (with `serviceAccount.create: true`, bundled PostgreSQL 17 or external CloudNativePG internal DNS `<cluster>-rw.<ns>.svc.cluster.local:5432`, optional external reverse-proxy `ingress.tls: []`, and pinned `networkPolicy.externalHttpsEgressCidrs`) plus a `0700` `k8s-create-secrets.sh` snippet using `openssl rand -hex 24` and zero plaintext passwords in YAML.
 
-When invoked over a pipe (`curl ... | sh`), `install.sh` re-attaches interactive input to `/dev/tty`. If the host does not have Node.js 24 installed, `install.sh` runs `scripts/install-wizard.mjs` inside `ghcr.io/eventools-io/panoptes/desk:<channel>` without mounting the container socket, or falls back to a POSIX `sh` setup flow while preserving the same `0400`/`0600` secret file boundaries.
+When invoked over a pipe (`curl ... | sh`), `install.sh` re-attaches interactive input to `/dev/tty`. If the host does not have Node.js 24 installed, `install.sh` runs `scripts/install-wizard.mjs` inside `ghcr.io/eventools-io/panoptes/desk:<channel>` without mounting the container socket. For a dry run, or when it cannot pull that image, it falls back to a POSIX `sh` setup flow, which preserves the same `0400`/`0600` secret file boundaries.
+
+On a host without Node.js 24, `install.sh` checks the Compose files, pulls the images and starts the services itself after the wizard finishes. It exits non-zero when the wizard, that check, the pull or the start fails, or when `/healthz` does not answer in time. Two things need Node.js 24 on the host:
+
+- **Update and backup timers:** the wizard writes them but reports `warn`. Install Node.js 24, then run `install.sh` again with the same `--autoupdate` and `--daily-backup` options to enable them.
+- **`--bootstrap-admin`:** `install.sh` creates no administrator. It prints the command to run instead.
+
+### Run setup again
+
+Setup never rewrites `.env`, `compose.local.yaml` or the files under `secrets/`. When it finds an `.env`, it uses the ports, database name, project name, public URL, access mode, `COMPOSE_FILE` and `COMPOSE_PROFILES` saved there, so you do not need to repeat those options.
+
+If you give a port, name, public URL or access mode that differs from the saved one, the wizard stops before it changes your configuration and names the key. To change a saved value, edit it in `.env` and in the matching lines of `compose.local.yaml`. The update timer reads the port from `.env` on every run, unless an [earlier version of setup](./auto-updates.md#cli-flags-reference) wrote it. To refresh the MCP config, run setup again with `--mcp-config`. A non-interactive run writes timers and the MCP config only when you repeat `--autoupdate`, `--daily-backup` and `--mcp-config`.
+
+The wizard does not compare anything else. `--channel`, `--enable-scanner` and the settings within an access mode, such as an OIDC issuer or an email allowlist, do not change `.env` or `compose.local.yaml`, so edit those files instead. The POSIX setup flow compares no options at all and keeps the saved values.
 
 ### Interactive wizard steps and security contract
 
 1. **Runtime, profile, and location:** Choose **Production / Self-Hosted** or **Interactive Demo Sandbox** (`--demo`, sets `PANOPTES_DEMO_SEED=true` and skips external credentials), confirm or override the runtime (`docker`, `podman`, `nerdctl`, or `bare-metal`), set the installation directory (`~/.local/share/panoptes`), browser loopback port (`127.0.0.1:8080`), private MCP/CLI loopback port (`127.0.0.1:8081`), and PostgreSQL loopback port (`127.0.0.1:55432`, used for bare-metal installs or when opting into [compose.db-loopback.yaml](../compose.db-loopback.yaml); default Compose deployments keep PostgreSQL internal on `db:5432`).
 2. **Scanner suite and access mode:**
-   - Choose **Standard Desk** (API, worker, and PostgreSQL 17 with zero outbound scanners) or **Full Security Scanner Suite** (9 upstream external binaries + native engines: enables OpenGrep, Gitleaks, Kingfisher, Trivy, Syft, OSV-Scanner, Zizmor, Actionlint, native PQC/HNDL, Agent Guard, Auth-Parity, Intent-Drift, Attack-Path Delta, and Cloud/K8s/Host CIS across the 13 core `SCANNER_ENGINES` toggles in `0600` `scanner.env`).
+   - Choose **Standard Desk** (API, worker, and PostgreSQL 19 with zero outbound scanners) or **Full Security Scanner Suite** (9 upstream external binaries + native engines: enables OpenGrep, Gitleaks, Kingfisher, Trivy, Syft, OSV-Scanner, Zizmor, Actionlint, native PQC/HNDL, Agent Guard, Auth-Parity, Intent-Drift, Attack-Path Delta, and Cloud/K8s/Host CIS across the 13 core `SCANNER_ENGINES` toggles in `0600` `scanner.env`).
    - Passive Nuclei stays off by default (`PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED=false`). When you explicitly opt in (`y` or `--enable-nuclei-passive`), the wizard requires non-empty owned public hostnames in `PANOPTES_SCANNER_NUCLEI_HOSTS` and rejects IP literals, loopback, and `.local`/`.internal` names.
    - Select how operators reach Panoptes across all 7 [universal access gateway modes](access-gateways.md) (`--access-mode`): **Localhost only** (`localhost`), **Tailscale Serve** (`tailscale`, with Tailscale Identity forward-auth or built-in sign-in links), **Cloudflare Access Zero Trust** (`cloudflare-access`, attaches [compose.access.yaml](../compose.access.yaml) and sets `PANOPTES_ACCESS_*`), **Reverse proxy** (`reverse-proxy`, generates hardened Caddy, Nginx, Traefik, Pangolin, or HAProxy configs with built-in login or fail-closed Authelia, Authentik, oauth2-proxy, or Custom forward-auth), **Standard OIDC SSO** (`oidc`, with provider presets `--oidc-preset` for `authentik`, `authelia`, `keycloak`, `okta`, `google`, `entra`, and `generic`, generating `PANOPTES_OIDC_*` templates, exact callback URL `<public-url>/auth/oidc/callback`, Authentik's required custom `email` Scope Mapping `email_verified: true` reminder, and storing the client secret strictly in `0400` `secrets/oidc-client-secret.private`), **Zero-Trust / Cloud Gateway JWT** (`gateway-jwt`, for Pomerium, Google Cloud IAP, AWS ALB OIDC, or custom HTTPS JWKS), or **Private WireGuard / VPN / LAN** (`vpn-lan`, explicit interface bind with optional internal TLS template).
 3. **Agent and AI model keys (optional):** The wizard automatically creates a fresh 32-byte AES-256-GCM host vault key at `secrets/model-key-encryption.private` (`mode 0400`) and mounts it read-only via `compose.local.yaml`. Optional provider keys (OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, local llama.cpp, or a LiteLLM gateway) are read with masked hidden TTY input, never echoed, never written into `.env`, and stored in `0400` `secrets/<provider>.key` mounted via `PANOPTES_<PROVIDER>_KEY_FILE=/run/secrets/...`. For a LiteLLM gateway the wizard also asks for the address, which may have a path, and writes the `PANOPTES_LITELLM_` address settings to `.env`. The key can stay empty for an [OIDC broker](models.md#get-keys-from-an-oidc-broker) or a key pasted later. An administrator attests data retention in the console afterwards. All AI features remain draft-only and off until enabled by an administrator.
@@ -94,7 +107,7 @@ When running without Docker, Podman, or nerdctl (or when selecting `--mode bare-
    - Debian / Ubuntu: `sudo apt-get update && sudo apt-get install -y git postgresql-17 curl ca-certificates && corepack enable pnpm`
    - Fedora / RHEL: `sudo dnf install -y nodejs pnpm git postgresql-server`
 2. Run `sh install.sh --mode bare-metal --dir "$HOME/.local/share/panoptes"` (or `pnpm run install:wizard -- --mode bare-metal --dir .` inside an existing checkout). The wizard writes `0600` `.env` (referencing `0400` secret file paths under `secrets/`, never raw key bytes) and generates `systemd` (`panoptes-api.service`, `panoptes-worker.service`, optional `panoptes-scanner.service`) or macOS `launchd` templates under `<install-dir>/services/`.
-3. Create the PostgreSQL 17 database matching `PANOPTES_DB_NAME`, install dependencies, build workspaces, and run migrations:
+3. Create the PostgreSQL 17 or 19 database matching `PANOPTES_DB_NAME`, install dependencies, build workspaces, and run migrations:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -115,7 +128,7 @@ pnpm start
 docker compose ps -a
 ```
 
-The [setup script](../scripts/setup.mjs) writes a new `.env` with independent random database credentials and a separate usage secret. Existing files remain unchanged. Protect this file and any backups. Copying [.env.example](../.env.example) leaves required values blank. Compose runs PostgreSQL 17, applies [migrations](../packages/db/migrations), then starts the API with the compiled web app and a separate worker. The API and worker connect as the limited application role.
+The [setup script](../scripts/setup.mjs) writes a new `.env` with independent random database credentials and a separate usage secret. Existing files remain unchanged. Protect this file and any backups. Copying [.env.example](../.env.example) leaves required values blank. Compose runs PostgreSQL 19, applies [migrations](../packages/db/migrations), then starts the API with the compiled web app and a separate worker. The API and worker connect as the limited application role.
 
 [Usage sharing](./usage.md) starts off. The generated secret alone cannot enable it. Keep reporting off in tests and check for shell overrides before launching Compose. An authorized operator can later [configure reporting](./configuration.md#optional-usage-sharing) for the API and worker.
 
@@ -160,7 +173,7 @@ Use [Team access](./access.md) to add members, issue private links, reset a team
 
 ## Check the installation
 
-- Run the zero-dependency operator doctor (`sh install.sh --doctor --dir "$HOME/.local/share/panoptes"` or `node scripts/doctor.mjs --json`) to verify container/bare-metal runtime health, `.env` `0600` permissions, HTTPS `PANOPTES_PUBLIC_URL`, gateway/OIDC completeness (including Authentik `email_verified` reminders), `/healthz` migration readiness and `clientsOnly` bridge alignment, backup freshness, and free disk space without printing any secrets.
+- Run the zero-dependency operator doctor (`sh install.sh --doctor --dir "$HOME/.local/share/panoptes"` or `node scripts/doctor.mjs --json`) to verify container/bare-metal runtime health, `.env` `0600` permissions, HTTPS `PANOPTES_PUBLIC_URL`, gateway/OIDC completeness (including Authentik `email_verified` reminders), `/healthz` migration readiness and `clientsOnly` bridge alignment, Compose service state, newest backup age and completeness, and free disk space without printing any secrets.
 - Open `http://127.0.0.1:58080/healthz` on the default port. Look for `ok` and the applied migration list. Check **Jobs** for worker activity and **Integrations** for provider state.
 - Preview the [sample issue report](../examples/checkout.issues.json) and a [component inventory](../examples/checkout.cyclonedx.json) in **CI reports**. Choose a disposable installation if you plan to save examples.
 - Expect `db`, `api` and `worker` to be healthy. The one-time `migrate` task should exit with code 0. If those results differ, [inspect the first failure privately](./operations-runbook.md#inspect-a-failure-privately).
@@ -171,4 +184,4 @@ Use [Team access](./access.md) to add members, issue private links, reset a team
 
 `pnpm stop` removes the project containers and retains its data volumes. `pnpm start` builds and starts the selected version. Stop separately started local investigator terminals as well.
 
-Before switching releases, follow the [upgrade procedure](./operations-runbook.md#upgrade-an-installation). It covers the write pause, [backup and recovery](./recovery.md), migration checks and rollback.
+Before switching releases, follow the [upgrade procedure](./operations-runbook.md#upgrade-an-installation). It covers the write pause, [backup and recovery](./recovery.md), the [move to PostgreSQL 19](./operations-runbook.md#move-compose-data-to-postgresql-19), migration checks and rollback.

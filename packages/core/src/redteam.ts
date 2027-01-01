@@ -195,6 +195,14 @@ function text(max: number) {
     });
 }
 
+function nonblankText(max: number) {
+  return text(max)
+    .min(1)
+    .refine((value) => value.trim().length > 0, {
+      message: 'text must contain a non-whitespace character',
+    });
+}
+
 export const redteamScopeInputSchema = z.strictObject({
   pattern: text(512).min(1),
   exclude: z.boolean().default(false),
@@ -203,7 +211,7 @@ export const redteamScopeInputSchema = z.strictObject({
 export type RedteamScopeInput = z.output<typeof redteamScopeInputSchema>;
 
 export const redteamSurfaceParamSchema = z.strictObject({
-  name: text(200).min(1),
+  name: nonblankText(200),
   in: z.enum(REDTEAM_INPUT_LOCATIONS),
   tags: z.array(text(80)).max(12).default([]),
 });
@@ -211,13 +219,13 @@ export type RedteamSurfaceParam = z.output<typeof redteamSurfaceParamSchema>;
 
 export const redteamSurfaceInputSchema = z.strictObject({
   kind: z.enum(REDTEAM_SURFACE_KINDS),
-  location: text(2000).min(1),
+  location: nonblankText(2000),
   method: z.enum(REDTEAM_HTTP_METHODS).optional(),
   reach: z.enum(REDTEAM_REACH).default('unknown'),
   params: z.array(redteamSurfaceParamSchema).max(100).default([]),
   tags: z.array(text(100)).max(40).default([]),
   note: text(4000).optional(),
-  source: text(500).default('manual'),
+  source: nonblankText(500).default('manual'),
   source_path: text(1000).optional(),
   source_line: z.int().min(1).max(10_000_000).optional(),
 });
@@ -306,12 +314,12 @@ export interface RedteamSurface extends RedteamSurfaceInput {
 }
 
 export const redteamFindingInputSchema = z.strictObject({
-  title: text(500).min(1),
+  title: nonblankText(500),
   severity: z.enum(['critical', 'high', 'medium', 'low', 'info']),
   confidence: z.enum(REDTEAM_FINDING_CONFIDENCES).default('likely'),
-  reproduction: text(10_000).min(1),
-  impact: text(10_000).min(1),
-  remediation: text(10_000).min(1),
+  reproduction: nonblankText(10_000),
+  impact: nonblankText(10_000),
+  remediation: nonblankText(10_000),
 });
 export type RedteamFindingInput = z.output<typeof redteamFindingInputSchema>;
 
@@ -1044,14 +1052,43 @@ function redactKeyBlocks(value: string): string {
   return output;
 }
 
-function reportText(value: string | null | undefined, max = 4000): string {
+function reportValue(value: string | null | undefined, max: number): string {
   if (value === null || value === undefined) return '';
   const cleaned = redactKeyBlocks(stripReportControls(value))
-    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '[redacted]')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\b(?:Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+/gi, '[redacted]')
     .replace(/\b(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,})\b/g, '[redacted]')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(
+      /(\b(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|pwd|passphrase|secret|client_secret|api[_-]?key|access_token|refresh_token|token)\b["']?[ \t]*[:=][ \t]*)(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi,
+      '$1[redacted]'
+    )
+    .replace(
+      /([?&](?:code|token|key|api_key|apikey|secret|sig|signature|access_token|authorization|auth|password|pwd)=)[^\s&"'`<>]+/gi,
+      '$1[redacted]'
+    )
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]*@/gi, '$1[redacted]@');
   return cleaned.length > max ? `${cleaned.slice(0, max)}...` : cleaned;
+}
+
+function reportText(value: string | null | undefined, max = 4000): string {
+  return reportValue(value, max)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/[\\`*_{}[\]()!#|]/g, '\\$&');
+}
+
+// A fence longer than every input backtick run keeps headings and raw HTML inert while
+// preserving command boundaries, indentation and any original fenced snippets verbatim.
+function reportBlock(value: string | null | undefined, max = 4000): string {
+  const cleaned = reportValue(value, max);
+  if (!cleaned.trim()) return '';
+  let longest = 0;
+  for (const match of cleaned.matchAll(/`+/g)) longest = Math.max(longest, match[0].length);
+  const fence = '`'.repeat(Math.max(3, longest + 1));
+  return `${fence}text\n${cleaned}\n${fence}`;
 }
 
 export interface RedteamReportInput {
@@ -1110,11 +1147,11 @@ export function redteamReportMarkdown(input: RedteamReportInput): string {
       '',
       `- Severity: ${finding.severity}; confidence: ${finding.confidence}; review: ${finding.reviewStatus ?? 'not_required'}; rechecked: ${finding.rechecked === true ? 'yes' : 'not recorded'}`,
       '',
-      reportText(finding.reproduction, 10_000),
+      reportBlock(finding.reproduction, 10_000),
       '',
-      `Impact: ${reportText(finding.impact, 10_000)}`,
+      `Impact:\n\n${reportBlock(finding.impact, 10_000)}`,
       '',
-      `Remediation: ${reportText(finding.remediation, 10_000)}`,
+      `Remediation:\n\n${reportBlock(finding.remediation, 10_000)}`,
       draft ? '- Draft only: not a confirmed finding.' : '',
       '',
     ].join('\n');
@@ -1127,7 +1164,7 @@ export function redteamReportMarkdown(input: RedteamReportInput): string {
     `- Surface rows: ${input.surfaces.length}`,
     `- Agent drafts awaiting review: ${input.pendingAgents ?? 0}`,
     ...(input.summary
-      ? ['', `## Execution summary`, '', reportText(input.summary, 10_000), '']
+      ? ['', `## Execution summary`, '', reportBlock(input.summary, 10_000), '']
       : []),
     '',
     '## Scope and rules',
@@ -1187,7 +1224,7 @@ export function redteamReportMarkdown(input: RedteamReportInput): string {
       ? ['No test artifacts are recorded.']
       : input.artifacts.map(
           (artifact) =>
-            `- ${artifact.status === 'done' ? 'Cleaned' : 'Open'}: ${reportText(artifact.description, 2000)}. Cleanup: ${reportText(artifact.cleanup, 4000)}`
+            `- ${artifact.status === 'done' ? 'Cleaned' : 'Open'}: ${reportText(artifact.description, 2000)}\n\nCleanup:\n\n${reportBlock(artifact.cleanup, 4000)}`
         )),
     '',
     '> Agent output is untrusted draft material. A finding becomes confirmed only after the required human review or deterministic probe evidence. Checks that did not run remain not done or blocked.',

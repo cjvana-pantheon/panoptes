@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sanitizeRedteamAgentOutput } from './redteam.js';
+import { sanitizeRedteamAgentOutput, redteamRequestContainsCredentials } from './redteam.js';
 
 const draft = {
   assessment: 'confirmed',
@@ -108,6 +108,75 @@ describe('red-team finding credential clauses', () => {
 });
 
 describe('offensive action sanitization', () => {
+  it('detects request credentials before durable queueing while allowing principal placeholders', () => {
+    for (const secret of [
+      '{"password":"abc"}',
+      '{"authorization":"Bearer q"}',
+      'password=q',
+      '/login?token=q',
+      '/login?code=ty',
+      '/login?nonce=q',
+      '/login?refresh_token=q',
+      'Use Bearer q',
+      '{"password":"{{authorization}}suffix"}',
+    ])
+      expect(redteamRequestContainsCredentials(secret), secret).toBe(true);
+    for (const safe of [
+      '{"password":"{{authorization}}","username":"{{principal}}"}',
+      '{"tenant":"{{tenant}}","role":"{{role}}"}',
+      '/login?token={{authorization}}',
+      'username=demo&password={{authorization}}',
+      '{"username":"demo","attempt":2}',
+      '/api/users?q=synthetic',
+    ])
+      expect(redteamRequestContainsCredentials(safe), safe).toBe(false);
+  });
+
+  it('preserves supported credential placeholders in sanitized agent action bodies', () => {
+    const body = '{"password":"{{authorization}}","username":"{{principal}}"}';
+    const cleaned = sanitizeRedteamAgentOutput({
+      ...draft,
+      offensive_actions: [{ action: 'brute_force', body_template: body }],
+    });
+    expect(cleaned.offensive_actions[0]?.body_template).toBe(body);
+  });
+
+  it('removes short credentials from every persisted structured field', () => {
+    const clause = 'Synthetic Bearer zQx';
+    const cleaned = sanitizeRedteamAgentOutput({
+      ...draft,
+      new_surfaces: [
+        {
+          ...draft.new_surfaces[0],
+          location: clause,
+          source: clause,
+          source_path: clause,
+          note: clause,
+          tags: [clause],
+          params: [{ name: clause, in: 'query', tags: [clause] }],
+        },
+      ],
+      offensive_actions: [
+        {
+          action: 'exploit_chain',
+          steps: [
+            {
+              method: 'POST',
+              path: '/login?token=zQx',
+              body_template: '{"password":"zQx","authorization":"Bearer zQx"}',
+            },
+          ],
+          body_template: '{"note":"Bearer zQx"}',
+        },
+      ],
+    });
+    expect(JSON.stringify(cleaned)).not.toContain('zQx');
+    expect(cleaned.new_surfaces[0]?.location).toContain('Synthetic');
+    expect(cleaned.offensive_actions[0]?.steps?.[0]?.path).toBe('/login?token=[redacted]');
+    expect(cleaned.offensive_actions[0]?.steps?.[0]?.body_template).toContain('[redacted]');
+    expect(sanitizeRedteamAgentOutput(cleaned)).toEqual(cleaned);
+  });
+
   it('redacts secrets from structured offensive action drafts', () => {
     const secret = 'Bearer synthetic-principal-secret';
     const cleaned = sanitizeRedteamAgentOutput({

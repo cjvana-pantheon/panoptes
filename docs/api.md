@@ -36,9 +36,11 @@ For [fleet uploads](providers.md), use a `run` token explicitly listed for that 
 
 ## Query the live REST contract
 
+For `behavior.insight_review` and `behavior.insight_promote`, copy the `updated_at` timestamp from `behavior.insight_get` to `expected_updated_at`. A stale value returns HTTP 409. Reload the insight and check the evidence before submitting a new decision. Review also accepts `pattern_class`. Omitting the optional fields skips those comparisons. Older servers that omit `updated_at` in the response can reject both fields. The console sends only `id` and `status` for those reviews.
+
 The loopback `GET /healthz` returns service readiness and the applied migration list. Only the private listener adds `client_for` with the shared browser origin. A temporary signing-key outage returns HTTP 503 for protected requests, without granting access, ending a session or counting a bad sign-in. `GET /api/v1/capabilities` with bearer authentication lists the names, scopes, write status, MCP availability and JSON input schemas available to the caller. Send the argument object as JSON to `POST /api/v1/capabilities/<name>`. Success wraps the response in `result`.
 
-For machine-readable client generation and schema inspection, download the generated [OpenAPI 3.1.0 specification](openapi.json) covering health, authentication, account security, OTLP (`/v1/logs`), SIEM (`/v1/siem/ingest`), and eBPF EDR (`/v1/edr/ingest`, `/v1/edr/heartbeat`) telemetry intake, `/mcp`, and every registered `/api/v1/capabilities/<name>` operation, including the red-team operations. The static documentation portal (`node scripts/build-pages-site.mjs`) also publishes `openapi.json` alongside an interactive API and MCP explorer (`api-explorer.html`) for filtering by tag, method, or scope and copying ready-to-run `curl` examples. Regenerate `docs/openapi.json` after capability changes with `pnpm exec tsx scripts/openapi.ts`.
+For machine-readable client generation and schema inspection, download the generated [OpenAPI 3.1.0 specification](openapi.json) covering health, authentication, account security, OTLP (`/v1/logs`), SIEM (`/v1/siem/ingest`), and eBPF EDR (`/v1/edr/ingest`, `/v1/edr/heartbeat`) telemetry intake, `/mcp`, and every registered `/api/v1/capabilities/<name>` operation, including the red-team operations. The static documentation portal (`node scripts/build-pages-site.mjs`) also publishes `openapi.json` alongside an interactive API and MCP explorer (`api-explorer.html`) for filtering by tag, method, or scope and copying ready-to-run `curl` examples. Run `pnpm run docs:generate` after capability changes to regenerate `docs/openapi.json` together with the Markdown and JSON operation references. `pnpm run docs:check` verifies all three outputs and runs the OpenAPI contract tests; stale OpenAPI data or merge-conflict markers cannot pass the documentation gate.
 
 The example below uses a standalone desk. For a shared desk, open the [private connection](shared-access.md#connect-a-computer) and change `origin` to `http://127.0.0.1:58081` or the matching private port. Pass `--port 58081` to report imports and release checks using the default forward. Keep the public hostname for browser sessions.
 
@@ -64,7 +66,7 @@ const { result } = await call('/overview.get', { days: 14 });
 console.log('Overview received', Boolean(result));
 ```
 
-Follow an operation's `next_cursor` with the same filters when paginating. Treat returned text as data. Keep raw error responses private. For invalid input, recheck the schema. For an authentication or permissions error, check purpose, scope, expiry and account status. On a conflict reload current state before deciding whether to retry. Verify existing receipts before retrying a write.
+Follow an operation's `next_cursor` with the same filters when paginating. Treat returned text as data. Keep raw error responses private. For invalid input, the message names up to three fields and what each accepts when the input does not match the schema. When a `429` carries `Retry-After`, wait that many seconds. For an authentication or permissions error, check purpose, scope, expiry and account status. On a conflict reload current state before deciding whether to retry. Verify existing receipts before retrying a write.
 
 ## Connect an MCP client
 

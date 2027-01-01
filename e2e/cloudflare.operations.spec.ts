@@ -139,7 +139,7 @@ test('Access keeps a deep link and one session, and team changes never issue lin
   );
   await expect(button(page, 'Create sign-in link')).toHaveCount(0);
   expect(await shared.db`select 1 from signin_links`).toHaveLength(0);
-  expect(await page.evaluate(fits)).toBe(true);
+  await expect.poll(() => page.evaluate(fits)).toBe(true);
 });
 
 test('unregistered and suspended accounts stay out, then Retry restores only the permitted role', async ({
@@ -155,7 +155,7 @@ test('unregistered and suspended accounts stay out, then Retry restores only the
     /other Cloudflare Access sessions/
   );
   expect(await shared.db`select 1 from accounts`).toHaveLength(1);
-  expect(await page.evaluate(fits)).toBe(true);
+  await expect.poll(() => page.evaluate(fits)).toBe(true);
   await button(page, 'Sign out of Cloudflare Access').click();
   await expect(page).toHaveURL(origin + '/cdn-cgi/access/logout');
   await shared.db`insert into accounts(email,display_name,role,disabled_at) values (${other},'Test reviewer','member',now())`;
@@ -195,7 +195,7 @@ test('Access recovery shows the disabled listener and sign-out closes all desk t
   await page.getByText('Reconnect or move to another computer', { exact: true }).click();
   await expect(disabled).toBeVisible();
   await expect(page.getByText(/pnpm investigator/)).toHaveCount(0);
-  expect(await page.evaluate(fits)).toBe(true);
+  await expect.poll(() => page.evaluate(fits)).toBe(true);
   await shared.db`update sessions set expires_at=now()-interval '1 second'`;
   await button(page, 'Check connection').click();
   await expect(heading(page, 'Your session has ended')).toBeVisible();
@@ -355,7 +355,7 @@ test('an interrupted background check hides a case note until the account and ro
     await expect(field).toBeHidden();
     await page.keyboard.press('Escape');
     await expect(heading(page, 'Checking your access')).toBeVisible();
-    expect(await page.evaluate(fits)).toBe(true);
+    await expect.poll(() => page.evaluate(fits)).toBe(true);
   };
   for (const status of [undefined, 503, 429] as const) {
     await interrupt(status);

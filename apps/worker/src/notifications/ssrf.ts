@@ -58,6 +58,25 @@ export class SinkSsrfError extends Error {
   }
 }
 
+/** The connection failed before it could carry a request. The original error is the `cause`. */
+export class SinkNotConnectedError extends Error {
+  constructor(cause: unknown) {
+    super('the connection to the sink did not open', { cause });
+    this.name = 'SinkNotConnectedError';
+  }
+}
+
+/** A request that failed before any byte of it went out, so sending it again can't repeat it. */
+export function neverSent(error: unknown): boolean {
+  if (error instanceof SinkSsrfError || error instanceof SinkNotConnectedError) return true;
+  // A host with several addresses fails with one error for each.
+  if (error instanceof AggregateError) {
+    return error.errors.length > 0 && error.errors.every(neverSent);
+  }
+  if (typeof error !== 'object' || error === null || !('syscall' in error)) return false;
+  return error.syscall === 'connect' || error.syscall === 'getaddrinfo';
+}
+
 export type ResolveHostFn = (hostname: string) => Promise<readonly string[]>;
 
 /** Whether an IPv4 or IPv6 literal is private, loopback, link-local, metadata, transition, or reserved. */
@@ -350,7 +369,16 @@ export async function pinnedSinkRequest(
         });
       }
     );
-    req.on('error', rejectPromise);
+    // Node holds the request back until the handshake is done and the certificate is accepted.
+    let connected = false;
+    req.on('socket', (socket) => {
+      socket.once('secureConnect', () => {
+        connected = true;
+      });
+    });
+    req.on('error', (error) => {
+      rejectPromise(connected ? error : new SinkNotConnectedError(error));
+    });
     req.end(bodyBuf);
   });
 }

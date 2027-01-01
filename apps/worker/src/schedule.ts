@@ -13,7 +13,7 @@ export async function scheduleCycle(db: Sql, now: Date, signal?: AbortSignal): P
       select pg_try_advisory_xact_lock(hashtextextended('activity.schedule',0)) as acquired`;
     if (!lock?.acquired) return;
     const call = { db: tx, actor: { kind: 'system' as const }, now };
-    const [due] = await tx<{ evaluation: boolean; baselines: boolean }[]>`
+    const [due] = await tx<{ evaluation: boolean; baselines: boolean; behavior: boolean }[]>`
       select exists(
         select 1 from detections d
         where d.enabled
@@ -31,7 +31,18 @@ export async function scheduleCycle(db: Sql, now: Date, signal?: AbortSignal): P
             (state='done' and finished_at>${now}::timestamptz-interval '24 hours') or
             (state='failed' and finished_at>${now}::timestamptz-interval '15 minutes')
           )
-        ) as baselines`;
+        ) as baselines,
+      -- The events that the analysis of the last 24 hours reads.
+      exists(
+        select 1 from events
+        where at>=${now}::timestamptz-interval '24 hours' and at<=${now}
+          and action<>'risk_score_crossed'
+      ) and not exists(
+        select 1 from jobs where kind='behavior.analyze' and (
+          state in ('queued','claimed') or
+          (state in ('done','failed') and finished_at>${now}::timestamptz-interval '1 hour')
+        )
+      ) as behavior`;
     if (due?.evaluation)
       await enqueueJob(call, {
         kind: 'detections.evaluate',
@@ -44,6 +55,16 @@ export async function scheduleCycle(db: Sql, now: Date, signal?: AbortSignal): P
         kind: 'baselines.refresh',
         dedupe_key: 'baselines.refresh',
         lease_seconds: 900,
+      });
+    // Below alert rules: one worker runs one job at a time, and an analysis can take minutes.
+    if (due?.behavior)
+      await enqueueJob(call, {
+        kind: 'behavior.analyze',
+        dedupe_key: 'behavior.analyze',
+        lease_seconds: 900,
+        // The next hourly run retries with a fresh window, without a short queue retry.
+        max_attempts: 1,
+        payload: { window: '24h' },
       });
   });
 }

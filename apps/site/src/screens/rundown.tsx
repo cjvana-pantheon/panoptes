@@ -20,7 +20,7 @@ import {
 } from '@phosphor-icons/react';
 import { flushSync } from 'react-dom';
 import { z } from 'zod';
-import { errorCodeOf, pageOf } from '../api.js';
+import { pageOf } from '../api.js';
 import { label } from '../enums.js';
 import { formatTime } from '../format.js';
 import { useLoad } from '../load.js';
@@ -43,6 +43,7 @@ import {
 import { OwnerConflict, inactiveOwnerLabel } from './ticket-owner.js';
 import { ErrorLine, ack, outside as word, useAction, useListState } from './workflow-ui.js';
 import { PathChips, StatusPill, SteppedAttackPath } from './parity-ui.js';
+import { applyInTurn, bulkMessage, reviewRecorded } from './rundown-bulk.js';
 import './rundown.css';
 
 const REPO_PATTERN = /^[A-Za-z0-9._:/@+#~=-]{1,295}$/;
@@ -180,6 +181,13 @@ const ownerOptionSchema = z.object({
   id: z.guid(),
   name: word,
   role: z.string(),
+});
+
+/** What a finding's own record says about a review whose reply was lost. */
+const reviewedSchema = z.object({
+  status: z.string(),
+  owner_account_id: z.guid().nullable(),
+  comments: z.array(z.object({ body: word, created_at: z.iso.datetime() })),
 });
 
 const SEGMENTS = [
@@ -359,8 +367,9 @@ function Due({ item }: { item: Item }): ReactNode {
       </time>
       {governingLabel ? (
         <span className="rundown-due-sub">
-          Earliest: {governingLabel}
-          {clocks?.policy_divergence_warning ? ' (diverges)' : ''}
+          {clocks?.policy_divergence_warning
+            ? `${governingLabel} governs`
+            : `Earliest: ${governingLabel}`}
         </span>
       ) : null}
       {clocks?.policy_divergence_warning && wfDay && slaDay && wfDay !== slaDay ? (
@@ -710,6 +719,11 @@ export function RundownScreen(): ReactNode {
   const [bulkAssignee, setBulkAssignee] = useState<string>('');
   const [bulkReason, setBulkReason] = useState<string>('');
   const [bulkValidation, setBulkValidation] = useState<string>('');
+  // What a bulk review that stopped part way saved, and what it left selected.
+  const [bulkStopped, setBulkStopped] = useState<string>('');
+  // Decisions whose reply was lost, by finding, with the time of the list they were made from.
+  // They outlive the selection, so the same decision is never sent again without a look.
+  const lostReplies = useRef(new Map<string, { decision: string; since: string }>());
 
   const body = useRef<HTMLTableElement>(null);
   // The table adapts to the room the document has, whatever the sidebar and inspector take.
@@ -728,22 +742,27 @@ export function RundownScreen(): ReactNode {
   const visibleFindings = items.filter((entry) => entry.kind === 'finding');
   const visibleFindingIds = new Set(visibleFindings.map((entry) => entry.id));
   const selectedFindingIds = checkedIds.filter((id) => visibleFindingIds.has(id));
+  // The list loads again from its first page, so a selected finding can wait on a later one.
+  // Once every page is loaded, a selected finding that is not there has left the list.
+  const waitingIds = next === null ? [] : checkedIds.filter((id) => !visibleFindingIds.has(id));
   const allVisibleFindingsChecked =
     visibleFindings.length > 0 && selectedFindingIds.length === visibleFindings.length;
 
+  function clearSelection(): void {
+    setCheckedIds([]);
+    setBulkStopped('');
+  }
   function toggleFindingSelection(id: string): void {
     setBulkValidation('');
+    setBulkStopped('');
     setCheckedIds((prev) =>
       prev.includes(id) ? prev.filter((existing) => existing !== id) : [...prev, id]
     );
   }
   function toggleAllVisibleFindings(): void {
     setBulkValidation('');
-    if (allVisibleFindingsChecked) {
-      setCheckedIds([]);
-    } else {
-      setCheckedIds(visibleFindings.map((entry) => entry.id));
-    }
+    setBulkStopped('');
+    setCheckedIds(allVisibleFindingsChecked ? waitingIds : [...waitingIds, ...visibleFindingIds]);
   }
 
   /** Where the keyboard goes when the control that was pressed leaves the page. */
@@ -755,7 +774,7 @@ export function RundownScreen(): ReactNode {
     claim.reset();
     paging.reset();
     bulk.reset();
-    setCheckedIds([]);
+    clearSelection();
     first.reload();
   }
   function assign(item: Item): void {
@@ -780,70 +799,68 @@ export function RundownScreen(): ReactNode {
   }
   function applyBulkReview(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
-    if (!canTriage || bulk.busy || selectedFindingIds.length === 0) return;
+    if (!base || !canTriage || bulk.busy || selectedFindingIds.length === 0) return;
     const isStatusAction = BULK_STATUS_OPTIONS.some(([code]) => code === bulkAction);
     const trimmedReason = bulkReason.trim();
     if (isStatusAction && trimmedReason.length === 0) {
       setBulkValidation('Enter an explicit review reason before changing status.');
       return;
     }
-    if (bulkAction === 'assign_other' && !bulkAssignee) {
+    if (bulkAction === 'assign_other' && (!isAdmin || !bulkAssignee)) {
       setBulkValidation('Choose an active assignee before applying.');
       return;
     }
     setBulkValidation('');
+    setBulkStopped('');
     const targets = visibleFindings.filter((entry) => selectedFindingIds.includes(entry.id));
+    const owner =
+      bulkAction === 'assign_me' ? account.id : bulkAction === 'assign_other' ? bulkAssignee : null;
+    const save = (target: Item) =>
+      isStatusAction
+        ? api.call(
+            'findings.triage',
+            {
+              id: target.id,
+              status: bulkAction,
+              reason: trimmedReason,
+              expected_severity: target.severity,
+            },
+            z.object({ id: z.guid(), status: z.string() })
+          )
+        : api.call(
+            'findings.assign',
+            { id: target.id, owner_account_id: owner },
+            z.object({ id: z.guid(), owner_account_id: z.guid().nullable() })
+          );
+    const decision = isStatusAction ? bulkAction + ' - ' + trimmedReason : 'owner ' + owner;
+    const mayBeSaved = (target: Item) => lostReplies.current.get(target.id)?.decision === decision;
+    // A note from the first try is older than a list read after it, so keep the first list's time.
+    const sinceOf = (id: string) => {
+      const earlier = lostReplies.current.get(id);
+      return earlier?.decision === decision ? earlier.since : base.at;
+    };
+    const wasSaved = async (target: Item) => {
+      const finding = await api.call('findings.get', { id: target.id }, reviewedSchema);
+      return isStatusAction
+        ? reviewRecorded(finding, bulkAction, trimmedReason, sinceOf(target.id))
+        : finding.owner_account_id === owner;
+    };
     bulk.run(async () => {
-      let updated = 0;
-      let conflicts = 0;
-      for (const target of targets) {
-        try {
-          if (bulkAction === 'assign_me') {
-            await api.call(
-              'findings.assign',
-              { id: target.id, owner_account_id: account.id },
-              z.object({ id: z.guid(), owner_account_id: z.guid().nullable() })
-            );
-          } else if (bulkAction === 'assign_other' && isAdmin) {
-            await api.call(
-              'findings.assign',
-              { id: target.id, owner_account_id: bulkAssignee },
-              z.object({ id: z.guid(), owner_account_id: z.guid().nullable() })
-            );
-          } else if (bulkAction === 'clear_owner') {
-            await api.call(
-              'findings.assign',
-              { id: target.id, owner_account_id: null },
-              z.object({ id: z.guid(), owner_account_id: z.guid().nullable() })
-            );
-          } else if (isStatusAction) {
-            await api.call(
-              'findings.triage',
-              {
-                id: target.id,
-                status: bulkAction,
-                reason: trimmedReason,
-                expected_severity: target.severity,
-              },
-              z.object({ id: z.guid(), status: z.string() })
-            );
-          }
-          updated += 1;
-        } catch (err) {
-          const code = errorCodeOf(err);
-          if (code === 'conflict' || code === 'not_found') {
-            conflicts += 1;
-          } else {
-            throw err;
-          }
-        }
-      }
-      setCheckedIds([]);
-      setBulkReason('');
+      const outcome = await applyInTurn(targets, save, wasSaved, mayBeSaved);
+      const message = bulkMessage(outcome);
+      const unsaved = new Set(outcome.remaining);
+      const settled = new Set(targets.map((entry) => entry.id).filter((id) => !unsaved.has(id)));
+      const lost = outcome.lost;
+      if (lost !== null) lostReplies.current.set(lost, { decision, since: sinceOf(lost) });
+      for (const id of settled) lostReplies.current.delete(id);
+      setCheckedIds((prev) => prev.filter((id) => !settled.has(id)));
       first.reload();
-      return conflicts > 0
-        ? `Updated ${updated} finding${updated === 1 ? '' : 's'}; ${conflicts} skipped after concurrent change.`
-        : `Updated ${updated} finding${updated === 1 ? '' : 's'}.`;
+      if (outcome.error === null) {
+        if (waitingIds.length === 0) setBulkReason('');
+        return message;
+      }
+      setBulkStopped(message);
+      return undefined;
     });
   }
   function showMore(): void {
@@ -973,7 +990,7 @@ export function RundownScreen(): ReactNode {
               e.preventDefault();
               const trimmed = repoInput.trim();
               if (trimmed === '' || REPO_PATTERN.test(trimmed)) {
-                setCheckedIds([]);
+                clearSelection();
                 updateState({ repo: trimmed || null });
               }
             }}
@@ -984,7 +1001,7 @@ export function RundownScreen(): ReactNode {
                 className={INPUT}
                 value={ownerFilter}
                 onChange={(e) => {
-                  setCheckedIds([]);
+                  clearSelection();
                   updateState({ owner: e.target.value });
                 }}
               >
@@ -1004,7 +1021,7 @@ export function RundownScreen(): ReactNode {
                 className={INPUT}
                 value={dueFilter}
                 onChange={(e) => {
-                  setCheckedIds([]);
+                  clearSelection();
                   updateState({ due: e.target.value });
                 }}
               >
@@ -1029,7 +1046,7 @@ export function RundownScreen(): ReactNode {
                   setRepoInput(raw);
                   const trimmed = raw.trim();
                   if (trimmed === '' || REPO_PATTERN.test(trimmed)) {
-                    setCheckedIds([]);
+                    clearSelection();
                     updateState({ repo: trimmed || null });
                   }
                 }}
@@ -1047,7 +1064,7 @@ export function RundownScreen(): ReactNode {
               disabled={!hasFilters && repoInput === ''}
               onClick={() => {
                 setRepoInput('');
-                setCheckedIds([]);
+                clearSelection();
                 updateState({ owner: null, due: null, repo: null });
               }}
             >
@@ -1134,7 +1151,7 @@ export function RundownScreen(): ReactNode {
                 variant="quiet"
                 disabled={bulk.busy}
                 onClick={() => {
-                  setCheckedIds([]);
+                  clearSelection();
                   setBulkValidation('');
                 }}
               >
@@ -1147,7 +1164,20 @@ export function RundownScreen(): ReactNode {
               ) : null}
             </form>
           ) : null}
+          {bulkStopped ? (
+            <p role="alert" className="text-sm text-danger">
+              {bulkStopped}
+            </p>
+          ) : null}
           {bulk.feedback}
+          {canTriage && waitingIds.length > 0 ? (
+            <p role="status" className="text-sm text-ink">
+              {num(waitingIds.length)}
+              {selectedFindingIds.length > 0 ? ' more' : ''} selected{' '}
+              {waitingIds.length === 1 ? 'finding is' : 'findings are'} not loaded. Choose Show more
+              to see {waitingIds.length === 1 ? 'it' : 'them'}.
+            </p>
+          ) : null}
           {sheet || docked ? null : feedback}
         </div>
         {first.error ? (
@@ -1161,7 +1191,9 @@ export function RundownScreen(): ReactNode {
             <Button
               onClick={() => {
                 doc.current?.closest<HTMLElement>('main')?.focus();
-                refresh();
+                // The findings a stopped review left stay selected until the list is back.
+                if (bulkStopped) first.reload();
+                else refresh();
               }}
             >
               Retry

@@ -456,6 +456,38 @@ describe('OIDC SSO config and SSRF validation', () => {
   });
 });
 
+type TestDb = Parameters<Parameters<typeof withRuntimeTestDb>[0]>[0];
+
+/** An API token, an unused sign-in link and a paired runner for an existing account. */
+async function seedAdminCredentials(db: TestDb, email: string, now: Date) {
+  const [account] = await db<{ id: string }[]>`
+    select id from accounts where email = ${email}::citext`;
+  if (!account) throw new Error('Sign this account in first.');
+  const expires = new Date(now.getTime() + 3_600_000);
+  const service = mintToken();
+  const [grant] = await db<{ id: string }[]>`
+    insert into api_tokens (owner_account_id, name, token_hash, prefix, scopes, expires_at)
+    values (${account.id}, 'Nightly export', ${service.hash}, ${service.prefix},
+            array['read','triage','run'], ${expires}) returning id`;
+  await db`insert into signin_links (account_id, token_hash, expires_at)
+    values (${account.id}, ${createHash('sha256').update(randomBytes(16)).digest('hex')}, ${expires})`;
+  await db`insert into investigator_preferences (account_id, enabled, paired_id)
+    values (${account.id}, true, ${grant!.id})`;
+  return { id: account.id, token: service.token };
+}
+
+async function credentialState(db: TestDb, id: string) {
+  const [state] = await db`select a.role,
+      (select count(*)::int from api_tokens t
+        where t.owner_account_id = a.id and t.revoked_at is null) as live_tokens,
+      (select count(*)::int from signin_links l
+        where l.account_id = a.id and l.used_at is null) as live_links,
+      exists (select 1 from investigator_preferences p
+        where p.account_id = a.id and p.enabled and p.paired_id is not null) as paired
+    from accounts a where a.id = ${id}`;
+  return state;
+}
+
 describe('OIDC SSO end-to-end HTTP + PostgreSQL flows', () => {
   const rsaKey1 = makeKey('rsa-1', 'RS256');
   const rsaKey2 = makeKey('rsa-2', 'RS256');
@@ -763,6 +795,45 @@ describe('OIDC SSO end-to-end HTTP + PostgreSQL flows', () => {
 
       // 6. Preserve last active admin on OIDC role sync: demote Morgan (2 admins -> ok), then
       // attempt to demote Alice (only remaining active admin -> preserved + denied audit row!).
+      // Both hold the credentials an administrator can create, and only Morgan loses hers.
+      const morgan = await seedAdminCredentials(db, 'sec-lead@northwind.example', clock.now);
+      const alice = await seedAdminCredentials(db, 'alice@northwind.example', clock.now);
+      const useToken = (token: string) =>
+        fetch(`${origin}/api/v1/capabilities`, { headers: { authorization: `Bearer ${token}` } });
+      expect((await useToken(morgan.token)).status).toBe(200);
+
+      // A sign-in without any groups claim still syncs the role, but is not proof that the
+      // identity provider removed the group, so it must not end credentials for good.
+      const flowNoClaim = await startFlow();
+      idp.setTokenPlan({
+        key: rsaKey2,
+        claims: {
+          iss: idp.issuer,
+          sub: 'oidc-admin-1',
+          aud: 'panoptes-demo-client',
+          iat: nowSec - 5,
+          exp: nowSec + 300,
+          nonce: flowNoClaim.nonce,
+          email: 'sec-lead@northwind.example',
+          email_verified: true,
+        },
+      });
+      const cbNoClaim = await fetch(
+        `${origin}/auth/oidc/callback?code=auth-code-4b&state=${encodeURIComponent(flowNoClaim.state)}`,
+        {
+          headers: { cookie: `${OIDC_STATE_COOKIE}=${flowNoClaim.stateCookie}` },
+          redirect: 'manual',
+        }
+      );
+      expect(cbNoClaim.status).toBe(302);
+      expect(await credentialState(db, morgan.id)).toEqual({
+        role: 'member',
+        live_tokens: 1,
+        live_links: 1,
+        paired: true,
+      });
+      await db`update accounts set role='admin' where id=${morgan.id}`;
+
       const flow5 = await startFlow();
       idp.setTokenPlan({
         key: rsaKey2,
@@ -789,6 +860,26 @@ describe('OIDC SSO end-to-end HTTP + PostgreSQL flows', () => {
       const [morganAfter] = await db<{ role: string }[]>`
         select role from accounts where email = 'sec-lead@northwind.example'::citext`;
       expect(morganAfter?.role).toBe('member');
+      expect(await credentialState(db, morgan.id)).toEqual({
+        role: 'member',
+        live_tokens: 0,
+        live_links: 0,
+        paired: false,
+      });
+      expect((await useToken(morgan.token)).status).toBe(401);
+      const session5 = extractCookie(cb5.headers.getSetCookie(), 'panoptes_session');
+      const sessionRes5 = await fetch(`${origin}/api/v1/session`, {
+        headers: { cookie: `panoptes_session=${session5}` },
+      });
+      expect(await sessionRes5.json()).toMatchObject({ account: { role: 'member' } });
+      const demotions = await db<{ revoked: number; reason: string | null }[]>`
+        select (args->>'tokens_revoked')::int as revoked, args->>'reason' as reason
+        from audit_log where capability = 'people.update' and outcome = 'ok'
+          and args->>'to_role' = 'member' order by id asc`;
+      expect([...demotions]).toEqual([
+        { revoked: 0, reason: 'no_groups_claim' },
+        { revoked: 1, reason: null },
+      ]);
 
       const flow6 = await startFlow();
       idp.setTokenPlan({
@@ -816,6 +907,12 @@ describe('OIDC SSO end-to-end HTTP + PostgreSQL flows', () => {
       const [aliceStillAdmin] = await db<{ role: string }[]>`
         select role from accounts where email = 'alice@northwind.example'::citext`;
       expect(aliceStillAdmin?.role).toBe('admin');
+      expect(await credentialState(db, alice.id)).toEqual({
+        role: 'admin',
+        live_tokens: 1,
+        live_links: 1,
+        paired: true,
+      });
       const deniedDemotion = await db<{ outcome: string; args: Record<string, unknown> }[]>`
         select outcome, args from audit_log
         where capability = 'people.update' and outcome = 'denied'`;
@@ -1039,6 +1136,120 @@ describe('OIDC SSO end-to-end HTTP + PostgreSQL flows', () => {
         'account_disabled',
         'claim_azp',
       ]);
+    });
+  });
+
+  it('gives a browser a way back after a refused sign-in, and keeps JSON for other clients', async () => {
+    idp.setKeys([rsaKey1]);
+    const browser = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+    const page = async (response: Response, status: number, links: string[]) => {
+      expect(response.status).toBe(status);
+      expect(response.headers.get('content-type')).toMatch(/^text\/html/);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+      const html = await response.text();
+      expect([...html.matchAll(/href="([^"]*)"/g)].map((match) => match[1])).toEqual(links);
+      expect(html).not.toMatch(
+        /<script|state_mismatch|oidc_error|not_allowed|outsider|cloudflare/i
+      );
+      return html;
+    };
+    const both = ['/auth/oidc/start', '/signin'];
+
+    await withOidcServer({}, {}, async ({ origin, clock, db, startFlow }) => {
+      const callback = (query: string, cookie: string, accept = browser) =>
+        fetch(`${origin}/auth/oidc/callback?${query}`, {
+          headers: { accept, cookie: `${OIDC_STATE_COOKIE}=${cookie}` },
+          redirect: 'manual',
+        });
+
+      const expired = await startFlow();
+      const refused = await callback('code=c1&state=wrong-state-value', expired.stateCookie);
+      expect(
+        refused.headers
+          .getSetCookie()
+          .some((c) => c.startsWith(`${OIDC_STATE_COOKIE}=`) && c.includes('Max-Age=0'))
+      ).toBe(true);
+      expect(await page(refused, 401, both)).toContain('expired');
+      const cancelled = await callback('error=access_denied', expired.stateCookie);
+      expect(await page(cancelled, 401, both)).toContain('cancelled');
+
+      const machine = await callback(
+        'code=c1&state=wrong',
+        expired.stateCookie,
+        'application/json'
+      );
+      expect(machine.status).toBe(401);
+      expect(await machine.json()).toEqual({
+        error: { code: 'unauthenticated', message: 'Sign in to continue.' },
+      });
+
+      const outsider = await startFlow();
+      const nowSec = Math.floor(clock.now.getTime() / 1000);
+      idp.setTokenPlan({
+        key: rsaKey1,
+        claims: {
+          iss: idp.issuer,
+          sub: 'u-outsider',
+          aud: 'panoptes-demo-client',
+          iat: nowSec - 5,
+          exp: nowSec + 300,
+          nonce: outsider.nonce,
+          email: 'eve@outsider.example',
+          email_verified: true,
+        },
+      });
+      const denied = await callback(
+        `code=c2&state=${encodeURIComponent(outsider.state)}`,
+        outsider.stateCookie
+      );
+      expect(await page(denied, 403, both)).toContain('Ask an administrator');
+
+      for (let i = 4; i < 10; i++) await callback('code=c3&state=wrong', expired.stateCookie);
+      clock.now = new Date(clock.now.getTime() + 20_000);
+      for (const path of ['/auth/oidc/callback', '/auth/oidc/start']) {
+        const limited = await fetch(origin + path, {
+          headers: { accept: browser },
+          redirect: 'manual',
+        });
+        expect(limited.headers.get('retry-after')).toBe('40');
+        expect(await page(limited, 429, ['/signin'])).toContain('Wait a minute');
+      }
+      const reasons = await db<{ reason: string }[]>`
+        select args->>'reason' as reason from audit_log where capability = 'auth.failed' order by id`;
+      expect(reasons.slice(0, 4).map((row) => row.reason)).toEqual([
+        'state_mismatch',
+        'oidc_error',
+        'state_mismatch',
+        'not_allowed',
+      ]);
+    });
+
+    const outage = { fetcher: () => Promise.reject(new Error('offline')) };
+    await withOidcServer({}, outage, async ({ origin }) => {
+      const start = await fetch(origin + '/auth/oidc/start', {
+        headers: { accept: browser },
+        redirect: 'manual',
+      });
+      expect(await page(start, 503, both)).toContain('check the single sign-on settings');
+    });
+    const disabled = Object.fromEntries(
+      [
+        'ISSUER',
+        'CLIENT_ID',
+        'CLIENT_SECRET_FILE',
+        'LABEL',
+        'ALLOWED_DOMAINS',
+        'ALLOWED_EMAILS',
+        'ADMIN_GROUPS',
+      ].map((name) => ['PANOPTES_OIDC_' + name, undefined])
+    );
+    await withOidcServer(disabled, {}, async ({ origin }) => {
+      const start = await fetch(origin + '/auth/oidc/start', {
+        headers: { accept: browser },
+        redirect: 'manual',
+      });
+      expect(await page(start, 404, ['/signin'])).toContain('not enabled');
     });
   });
 
@@ -1415,6 +1626,42 @@ describe('OIDC SSO end-to-end HTTP + PostgreSQL flows', () => {
             )
           ).status
         ).toBe(401);
+
+        // 5. An administrator who has left every listed group is refused before the role sync, so
+        // the role and credentials stay until someone changes them in Team access. The operator
+        // guide says so. A second administrator rules out the last-administrator rule.
+        await db`insert into accounts (email, role, display_name)
+          values ('second@personal-mail.example', 'admin', 'Second Admin')`;
+        const lead = await seedAdminCredentials(db, 'lead@personal-mail.example', clock.now);
+        const fRemoved = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'grp-admin-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fRemoved.nonce,
+            email: 'lead@personal-mail.example',
+            email_verified: true,
+            groups: ['engineering'],
+          },
+        });
+        const cbRemoved = await fetch(
+          `${origin}/auth/oidc/callback?code=gp-5&state=${encodeURIComponent(fRemoved.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fRemoved.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbRemoved.status).toBe(403);
+        expect(await credentialState(db, lead.id)).toEqual({
+          role: 'admin',
+          live_tokens: 1,
+          live_links: 1,
+          paired: true,
+        });
       }
     );
   });
@@ -2191,7 +2438,20 @@ describe('Live database-backed OIDC SSO, hot-reload, multi-replica, and discover
         },
       });
 
-      for (const badIssuer of [
+      const testIssuer = (issuer: string) =>
+        ssrfApp.fetch(
+          new Request(`${origin}/api/v1/auth/oidc/test`, {
+            method: 'POST',
+            headers: {
+              host: 'desk.northwind.example',
+              origin,
+              cookie: adminCookie,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ issuer }),
+          })
+        );
+      const badIssuers = [
         'http://id.northwind.example',
         'http://127.0.0.1:8080',
         'https://127.0.0.1',
@@ -2203,24 +2463,20 @@ describe('Live database-backed OIDC SSO, hot-reload, multi-replica, and discover
         'https://localhost',
         'https://idp.internal',
         'https://rebind.northwind.example',
-      ]) {
-        const res = await ssrfApp.fetch(
-          new Request(`${origin}/api/v1/auth/oidc/test`, {
-            method: 'POST',
-            headers: {
-              host: 'desk.northwind.example',
-              origin,
-              cookie: adminCookie,
-              'content-type': 'application/json',
-            },
-            body: JSON.stringify({ issuer: badIssuer }),
-          })
-        );
+      ];
+      for (const badIssuer of badIssuers) {
+        const res = await testIssuer(badIssuer);
         expect(res.status, badIssuer).toBe(200);
         const payload = (await res.json()) as { ok: boolean; error?: string };
         expect(payload.ok, badIssuer).toBe(false);
         expect(payload.error, badIssuer).toBeTruthy();
       }
+
+      // One address gets 30 tests a minute, and the refusal says how long is left.
+      for (let i = badIssuers.length; i < 30; i++)
+        expect((await testIssuer('https://localhost')).status).toBe(200);
+      const limited = await testIssuer('https://localhost');
+      expect([limited.status, limited.headers.get('retry-after')]).toEqual([429, '60']);
 
       // Direct unit check on testOidcDiscovery rejecting DNS rebinding to RFC1918.
       const rebindRes = await testOidcDiscovery('https://rebind.northwind.example', {

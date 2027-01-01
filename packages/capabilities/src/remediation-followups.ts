@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   FINDING_STATUSES,
+  MITIGATION_KINDS,
   MITIGATION_RULE_MODES,
   PanoptesError,
   REMEDIATION_FOLLOWUP_PRIORITIES,
@@ -120,6 +121,7 @@ export const followupViewSchema = z.object({
   finding_severity: z.enum(SEVERITIES),
   mitigation_id: uuid.nullable(),
   mitigation_provider: z.enum(WAF_PROVIDERS).nullable(),
+  mitigation_kind: z.enum(MITIGATION_KINDS).nullable(),
   mitigation_rule_mode: z.enum(MITIGATION_RULE_MODES).nullable(),
   mitigation_expires_at: z.date().nullable(),
   title: untrustedTextSchema,
@@ -153,6 +155,7 @@ const rawFollowupJoinRowSchema = z.object({
   finding_severity: z.enum(SEVERITIES),
   mitigation_id: uuid.nullable(),
   mitigation_provider: z.enum(WAF_PROVIDERS).nullable(),
+  mitigation_kind: z.enum(MITIGATION_KINDS).nullable(),
   mitigation_rule_mode: z.enum(MITIGATION_RULE_MODES).nullable(),
   mitigation_expires_at: z.date().nullable(),
   title: z.string(),
@@ -192,6 +195,7 @@ function toFollowupView(rawRow: unknown, at: Date): FollowupView {
     finding_severity: row.finding_severity,
     mitigation_id: row.mitigation_id,
     mitigation_provider: row.mitigation_provider,
+    mitigation_kind: row.mitigation_kind,
     mitigation_rule_mode: row.mitigation_rule_mode,
     mitigation_expires_at: row.mitigation_expires_at,
     title: untrusted(row.title),
@@ -233,6 +237,7 @@ async function loadFollowupViewById(
       f.severity as finding_severity,
       rf.mitigation_id,
       m.provider as mitigation_provider,
+      m.mitigation_kind,
       m.rule_mode as mitigation_rule_mode,
       m.expires_at as mitigation_expires_at,
       rf.title,
@@ -330,6 +335,7 @@ export const followupsList = defineCapability({
           f.severity as finding_severity,
           rf.mitigation_id,
           m.provider as mitigation_provider,
+          m.mitigation_kind,
           m.rule_mode as mitigation_rule_mode,
           m.expires_at as mitigation_expires_at,
           rf.title,
@@ -803,7 +809,7 @@ export async function processMitigationLifecycle(
     id: string;
     finding_id: string;
     provider: (typeof WAF_PROVIDERS)[number];
-    mitigation_kind: 'waf_rule' | 'rate_limit' | 'edge_block' | 'feature_flag' | 'network_acl';
+    mitigation_kind: (typeof MITIGATION_KINDS)[number];
     rule_mode: MitigationRuleMode;
     expires_at: Date;
     retired_at: Date | null;

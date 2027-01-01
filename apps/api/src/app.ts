@@ -24,7 +24,8 @@ import { type Context, Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { Access } from './auth.js';
-import { accessPage } from './access-page.js';
+import { PAGE_HEADERS, accessPage, ssoPage } from './access-page.js';
+import { inputError } from './input-errors.js';
 import {
   AccessKeysUnavailable,
   type AccessRefusal,
@@ -50,7 +51,14 @@ import {
 } from './trusted-proxy.js';
 import { buildMcpOnboarding, serveMcp, type McpSettings } from './mcp.js';
 import { PANOPTES_VERSION } from './version.js';
-import { boundedBody, publicError, inputJsonSchema, jsonObject } from './request.js';
+import {
+  PublicError,
+  RateLimitedError,
+  boundedBody,
+  publicError,
+  inputJsonSchema,
+  jsonObject,
+} from './request.js';
 import {
   cookieName,
   issuePasskeySession,
@@ -182,6 +190,10 @@ function isLocalPeer(c: Context, allowPrivatePeers: boolean): boolean {
   );
 }
 
+// The browser listener refuses bearer traffic with this text on every route. Keep the word "origin"
+// out of it: `panoptes mcp test` reads a 403 with that word as a refused Origin header.
+const WRONG_LISTENER = 'Use the private client listener for service grants.';
+
 // Match only fixed routes, and turn any unknown operation into one label.
 const names = new Set(registry.map((entry) => entry.name));
 function isTelemetryIntakePath(path: string): boolean {
@@ -276,17 +288,33 @@ export function createApp(deps: AppDeps) {
         .header('accept')
         ?.split(',')
         .some((type) => type.trim().split(';')[0]?.toLowerCase() === 'text/html');
+    const retryAfter =
+      error instanceof RateLimitedError ? String(error.retryAfterSeconds) : undefined;
+    if (retryAfter) c.header('retry-after', retryAfter);
+    // The browser opens these two routes as documents, so a refusal needs a way back.
+    if (
+      prefersHtml &&
+      !hasGateway &&
+      !deps.clientsOnly &&
+      ['/auth/oidc/start', '/auth/oidc/callback'].includes(c.req.path)
+    ) {
+      const status = unavailable ? 503 : ERROR_STATUS[problem.code];
+      return c.body(ssoPage(status), status, PAGE_HEADERS);
+    }
     if (
       hasGateway &&
       prefersHtml &&
       (unavailable || problem.code === 'unauthenticated' || problem.code === 'rate_limited') &&
       !/^\/(?:api|auth|mcp|healthz|v1|assets)(?:\/|$)/.test(c.req.path) &&
       (c.req.path === '/index.html' || /^\/[a-zA-Z0-9_/-]*$/.test(c.req.path))
-    )
-      return accessPage(
+    ) {
+      const page = accessPage(
         unavailable ? 503 : problem.code === 'rate_limited' ? 429 : 401,
         gatewayMeta
       );
+      if (retryAfter) page.headers.set('retry-after', retryAfter);
+      return page;
+    }
     if (unavailable) return c.json({ error: problem }, 503);
     if (problem.code === 'unauthenticated') c.header('www-authenticate', 'Bearer');
     return c.json({ error: problem }, ERROR_STATUS[problem.code]);
@@ -312,7 +340,14 @@ export function createApp(deps: AppDeps) {
       !['localhost:' + port, '127.0.0.1:' + port, '[::1]:' + port].includes(host)
     ) {
       c.res = c.json(
-        { error: publicError(new PanoptesError('forbidden', 'Unknown server.')) },
+        {
+          error: publicError(
+            new PublicError(
+              'forbidden',
+              'Unknown host. Check PANOPTES_PUBLIC_URL and PANOPTES_ALLOWED_HOSTS.'
+            )
+          ),
+        },
         403
       );
     } else {
@@ -399,17 +434,18 @@ export function createApp(deps: AppDeps) {
           hasBlockedHeader ||
           c.req.header('authorization') === undefined
         )
-          throw new PanoptesError('forbidden', 'A private service grant is required.');
+          throw new PublicError('forbidden', 'A private service grant is required.');
       } else if (hasGateway) {
         if (isPublicMcpRequest(c, host)) return next();
         if (
-          !allowedHosts.has(host) ||
-          path === '/healthz' ||
           c.req.header('authorization') !== undefined ||
           path === '/mcp' ||
           isTelemetryIntakePath(path)
         )
-          throw new PanoptesError('forbidden', 'Use the browser origin.');
+          throw new PublicError('forbidden', WRONG_LISTENER);
+        if (!allowedHosts.has(host))
+          throw new PublicError('forbidden', 'Open the desk at its public address.');
+        if (path === '/healthz') throw new PanoptesError('forbidden', 'Health checks are private.');
         await access.checkAssertion(c);
       } else if (deps.oidc && deps.clientPort) {
         if (isPublicMcpRequest(c, host)) return next();
@@ -418,10 +454,7 @@ export function createApp(deps: AppDeps) {
           path === '/mcp' ||
           isTelemetryIntakePath(path)
         )
-          throw new PanoptesError(
-            'forbidden',
-            'Use the private client listener for service grants.'
-          );
+          throw new PublicError('forbidden', WRONG_LISTENER);
       }
       return next();
     });
@@ -637,7 +670,7 @@ export function createApp(deps: AppDeps) {
       if (oldest !== undefined) challengeLimits.delete(oldest);
     }
     if (bucket.count > 20) {
-      throw new PanoptesError('rate_limited', 'Please wait.');
+      throw new RateLimitedError(bucket.end, currentMs);
     }
   }
 
@@ -698,7 +731,7 @@ export function createApp(deps: AppDeps) {
       if (oldest !== undefined) oidcTestLimits.delete(oldest);
     }
     if (bucket.count > 30) {
-      throw new PanoptesError('rate_limited', 'Please wait.');
+      throw new RateLimitedError(bucket.end, currentMs);
     }
   }
 
@@ -1304,16 +1337,10 @@ export function createApp(deps: AppDeps) {
       }));
     return c.json({ capabilities });
   });
-  app.post('/api/v1/capabilities/:name', async (c) => {
-    const capabilityName = c.req.param('name');
+  const runCapability = async (c: Context, capabilityName: string) => {
     if (isTelemetryIngestCapability(capabilityName)) {
       if (hasGateway || (deps.oidc && deps.clientPort)) {
-        throw new PanoptesError(
-          'forbidden',
-          hasGateway
-            ? 'Use the browser origin.'
-            : 'Use the private client listener for service grants.'
-        );
+        throw new PublicError('forbidden', WRONG_LISTENER);
       }
       const telemetryActor = await authenticateTelemetryActor(c, access, db, capabilityName);
       const rateLimitScope =
@@ -1410,6 +1437,17 @@ export function createApp(deps: AppDeps) {
       args
     );
     return c.json({ result });
+  };
+  app.post('/api/v1/capabilities/:name', async (c) => {
+    const name = c.req.param('name');
+    try {
+      return await runCapability(c, name);
+    } catch (error) {
+      throw inputError(
+        error,
+        registry.find((entry) => entry.name === name)
+      );
+    }
   });
   app.all('/mcp', (c) => serveMcp(c, access, mcp));
   app.get('*', (c) => {

@@ -1,0 +1,8 @@
+bubblewrap 0.8.0 (Debian 0.8.0-2+deb12u1)
+Copyright (C) 2016 Alexander Larsson
+Source: https://github.com/containers/bubblewrap/tree/v0.8.0
+Debian source: https://snapshot.debian.org/package/bubblewrap/0.8.0-2%2Bdeb12u1/
+
+Upstream licenses bubblewrap under LGPL-2.0-or-later. Panoptes selects LGPL-2.1
+for this unmodified standalone executable; Panoptes does not link to it.
+The verbatim upstream COPYING and selected LGPL-2.1 text accompany this notice.

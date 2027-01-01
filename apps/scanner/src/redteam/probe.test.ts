@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import http from 'node:http';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { sealOpaqueSecret } from '@panoptes/models';
 import { withScannerTestDb, type Sql } from '@panoptes/db';
 import type { Job } from '@panoptes/core';
 import { redteamProbe, redteamProbeInternals } from './probe.js';
@@ -73,6 +78,85 @@ function probeContext(db: Sql): JobContext {
 }
 
 describe('red-team scoped probes', () => {
+  it('recognizes equivalent literal IP scope while refusing an unscoped private address', async () => {
+    const target = new URL('http://[::1]/probe');
+    const scope = {
+      id: '00000000-0000-4000-8000-000000000001',
+      workflow_id: '00000000-0000-4000-8000-000000000002',
+      pattern: '0:0:0:0:0:0:0:1',
+      exclude: false,
+      note: null,
+      created_at: NOW,
+    };
+    expect(
+      await redteamProbeInternals.validatedAddresses(target, [scope], 'local', () =>
+        Promise.resolve([])
+      )
+    ).toEqual([{ address: '::1', family: 6 }]);
+    await expect(
+      redteamProbeInternals.validatedAddresses(target, [], 'local', () => Promise.resolve([]))
+    ).rejects.toThrow('private address requires explicit IP scope');
+  });
+
+  it('enforces a total request deadline even while a target keeps streaming', async () => {
+    const server = http.createServer((_request, response) => {
+      response.writeHead(200);
+      response.write('synthetic');
+      const stream = setInterval(() => response.write('.'), 10);
+      const finish = setTimeout(() => response.end('done'), 500);
+      response.once('close', () => {
+        clearInterval(stream);
+        clearTimeout(finish);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      if (address === null || typeof address === 'string') throw new Error('Missing fixture port');
+      await expect(
+        redteamProbeInternals.defaultRequest({
+          url: new URL(`http://127.0.0.1:${address.port}/probe`),
+          addresses: [{ address: '127.0.0.1', family: 4 }],
+          method: 'GET',
+          signal: new AbortController().signal,
+          timeoutMs: 100,
+        })
+      ).rejects.toThrow('probe timeout');
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error === undefined ? resolve() : reject(error)))
+      );
+    }
+  });
+
+  it('refuses HTTP credentials at the real request boundary without opening a connection', async () => {
+    let requests = 0;
+    const server = http.createServer((_request, response) => {
+      requests += 1;
+      response.end('synthetic');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      if (address === null || typeof address === 'string') throw new Error('Missing fixture port');
+      await expect(
+        redteamProbeInternals.defaultRequest({
+          url: new URL(`http://127.0.0.1:${address.port}/probe`),
+          addresses: [{ address: '127.0.0.1', family: 4 }],
+          method: 'GET',
+          authorization: 'Bearer synthetic',
+          signal: new AbortController().signal,
+          timeoutMs: 1000,
+        })
+      ).rejects.toThrow('Credentialed probes require HTTPS');
+      expect(requests).toBe(0);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error === undefined ? resolve() : reject(error)))
+      );
+    }
+  });
+
   it('records evidence for an allowed target and sends nothing outside scope', () =>
     withScannerTestDb(async (scanner, owner) => {
       const workflowId = await seed(owner);
@@ -116,6 +200,48 @@ describe('red-team scoped probes', () => {
         select kind, summary, response_meta from redteam_evidence where workflow_id = ${workflowId}`;
       expect(evidence).toHaveLength(2);
       expect(JSON.stringify(evidence)).not.toContain('synthetic');
+    }));
+
+  it('executes the real HTTP probe interface and stores bounded, redacted metadata', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId);
+      let requests = 0;
+      const server = http.createServer((_request, response) => {
+        requests += 1;
+        response.writeHead(302, { location: '/callback?code=fixture-secret#fragment' });
+        response.end('private fixture body');
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const address = server.address();
+        if (address === null || typeof address === 'string')
+          throw new Error('Missing fixture port');
+        const url = `http://127.0.0.1:${address.port}/probe`;
+        await owner`delete from redteam_scope_rules where workflow_id = ${workflowId}`;
+        await owner`insert into redteam_scope_rules (workflow_id, pattern) values (${workflowId}, ${url})`;
+        await owner`update redteam_surfaces set location = ${url} where workflow_id = ${workflowId}`;
+        await redteamProbe()(probeJob(workflowId), probeContext(scanner));
+        expect(
+          requests,
+          JSON.stringify(
+            await scanner`select status, unblock_reason from redteam_checks where workflow_id = ${workflowId}`
+          )
+        ).toBe(1);
+        const [evidence] =
+          await scanner`select response_meta from redteam_evidence where workflow_id = ${workflowId}`;
+        expect(evidence?.response_meta).toMatchObject({
+          status: 302,
+          headers: { location: '/callback' },
+          body_bytes: 20,
+        });
+        expect(JSON.stringify(evidence)).not.toContain('fixture-secret');
+        expect(JSON.stringify(evidence)).not.toContain('private fixture body');
+      } finally {
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => (error === undefined ? resolve() : reject(error)))
+        );
+      }
     }));
 
   it('uses HEAD only for a HEAD surface and enforces the shared rolling rate cap', () =>
@@ -181,7 +307,7 @@ describe('red-team scoped probes', () => {
            authorization_auth_tag, authorization_masked, authorization_fingerprint)
         values
           (${workflowId}, 'user-a', 'user', 'tenant-a', decode('01', 'hex'), decode('02', 'hex'),
-           decode('03', 'hex'), 'mask', repeat('0', 64)),
+           decode('03', 'hex'), 'Configured', repeat('0', 64)),
           (${workflowId}, 'user-b', 'user', 'tenant-b', null, null, null, null, null)`;
       let requests = 0;
       const handler = redteamProbe({
@@ -211,7 +337,7 @@ describe('red-team scoped probes', () => {
           (workflow_id, name, role, tenant, authorization_iv, authorization_ciphertext,
            authorization_auth_tag, authorization_masked, authorization_fingerprint)
         values (${workflowId}, 'user-a', 'user', 'tenant-a', decode('01', 'hex'), decode('02', 'hex'),
-          decode('03', 'hex'), 'mask', repeat('0', 64))`;
+          decode('03', 'hex'), 'Configured', repeat('0', 64))`;
       await owner`update redteam_surfaces set location = 'http://example.test/probe' where workflow_id = ${workflowId}`;
       let requests = 0;
       const handler = redteamProbe({
@@ -304,6 +430,150 @@ describe('red-team scoped probes', () => {
       ).toEqual([{ status: 'na' }]);
     }));
 
+  it('blocks rate policy changes during DNS admission before sending', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId, { rate: 100 });
+      await owner`insert into redteam_request_slots (workflow_id, host, slot) values (${workflowId}, 'example.test', ${NOW})`;
+      let requests = 0;
+      const handler = redteamProbe({
+        now: () => NOW,
+        sleep: async () => {},
+        resolve: async () => {
+          await owner`update redteam_workflows set rate_limit = 1 where id = ${workflowId}`;
+          return [{ address: '93.184.216.34', family: 4 }];
+        },
+        request: () => {
+          requests += 1;
+          return Promise.resolve({ status: 200, headers: {}, body: new Uint8Array() });
+        },
+      });
+      await handler(probeJob(workflowId), probeContext(scanner));
+      expect(requests).toBe(0);
+      const [check] =
+        await scanner`select status, unblock_reason from redteam_checks where workflow_id = ${workflowId}`;
+      expect(check).toMatchObject({ status: 'blocked' });
+      expect(check?.unblock_reason).toContain('request policy changed');
+    }));
+
+  it('blocks environment changes during DNS admission before sending', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId);
+      let requests = 0;
+      const handler = redteamProbe({
+        now: () => NOW,
+        resolve: async () => {
+          await owner`update redteam_workflows set environment = 'prod' where id = ${workflowId}`;
+          return [{ address: '93.184.216.34', family: 4 }];
+        },
+        request: () => {
+          requests += 1;
+          return Promise.resolve({ status: 200, headers: {}, body: new Uint8Array() });
+        },
+      });
+      await handler(probeJob(workflowId), probeContext(scanner));
+      expect(requests).toBe(0);
+      const [check] =
+        await scanner`select status, unblock_reason from redteam_checks where workflow_id = ${workflowId}`;
+      expect(check?.unblock_reason).toContain('request policy changed');
+    }));
+
+  it('preserves a check decision made during DNS without dispatching', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId);
+      let requests = 0;
+      const handler = redteamProbe({
+        now: () => NOW,
+        resolve: async () => {
+          await owner`update redteam_checks set status = 'na', review_status = 'rejected' where workflow_id = ${workflowId}`;
+          return [{ address: '93.184.216.34', family: 4 }];
+        },
+        request: () => {
+          requests += 1;
+          return Promise.resolve({ status: 200, headers: {}, body: new Uint8Array() });
+        },
+      });
+      await handler(probeJob(workflowId), probeContext(scanner));
+      expect(requests).toBe(0);
+      expect(
+        await scanner`select status, review_status from redteam_checks where workflow_id = ${workflowId}`
+      ).toEqual([{ status: 'na', review_status: 'rejected' }]);
+    }));
+
+  it('does not dispatch a principal authorization cleared during admission', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId, { classes: ['authn'] });
+      const key = Buffer.alloc(32, 7);
+      const sealed = sealOpaqueSecret(
+        `redteam-principal:${workflowId}:user-a`,
+        'Bearer synthetic-principal',
+        key
+      );
+      const directory = await mkdtemp(join(tmpdir(), 'redteam-probe-key-'));
+      const path = join(directory, 'key');
+      const previous = process.env.PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE;
+      await writeFile(path, key, { mode: 0o400 });
+      process.env.PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE = path;
+      try {
+        await owner`update redteam_checks set required_principals = 'one' where workflow_id = ${workflowId}`;
+        await owner`
+          insert into redteam_principals (workflow_id, name, role, tenant, authorization_iv, authorization_ciphertext,
+            authorization_auth_tag, authorization_masked, authorization_fingerprint)
+          values (${workflowId}, 'user-a', 'user', 'tenant-a', ${sealed.iv}, ${sealed.ciphertext},
+            ${sealed.authTag}, 'Configured', ${sealed.secretFingerprint})`;
+        let requests = 0;
+        const handler = redteamProbe({
+          now: () => NOW,
+          resolve: async () => {
+            await owner`update redteam_principals set authorization_iv = null, authorization_ciphertext = null,
+              authorization_auth_tag = null, authorization_masked = null, authorization_fingerprint = null where workflow_id = ${workflowId}`;
+            return [{ address: '93.184.216.34', family: 4 }];
+          },
+          request: () => {
+            requests += 1;
+            return Promise.resolve({ status: 200, headers: {}, body: new Uint8Array() });
+          },
+        });
+        await handler(probeJob(workflowId), probeContext(scanner));
+        expect(requests).toBe(0);
+        const [check] =
+          await scanner`select status, unblock_reason from redteam_checks where workflow_id = ${workflowId}`;
+        expect(check?.unblock_reason).toContain('principal authorization changed');
+      } finally {
+        if (previous === undefined) delete process.env.PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE;
+        else process.env.PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE = previous;
+        key.fill(0);
+        await rm(directory, { recursive: true, force: true });
+      }
+    }));
+
+  it('stops dispatch when the job loses its claim during DNS', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId);
+      const abort = new AbortController();
+      let requests = 0;
+      const handler = redteamProbe({
+        now: () => NOW,
+        resolve: () => {
+          abort.abort();
+          return Promise.resolve([{ address: '93.184.216.34', family: 4 }]);
+        },
+        request: () => {
+          requests += 1;
+          return Promise.resolve({ status: 200, headers: {}, body: new Uint8Array() });
+        },
+      });
+      await handler(probeJob(workflowId), { ...probeContext(scanner), signal: abort.signal });
+      expect(requests).toBe(0);
+      const [check] =
+        await scanner`select status, unblock_reason from redteam_checks where workflow_id = ${workflowId}`;
+      expect(check?.unblock_reason).toContain('cancelled');
+    }));
+
   it('blocks missing, pending, and rejected surfaces during final admission', () =>
     withScannerTestDb(async (scanner, owner) => {
       const workflowId = await seed(owner);
@@ -387,6 +657,24 @@ describe('red-team scoped probes', () => {
       ).toEqual([{ status: 'na', review_status: 'rejected' }]);
     }));
 
+  it('preserves human notes saved without changing the execution state', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId);
+      const handler = redteamProbe({
+        now: () => NOW,
+        resolve: () => Promise.resolve([{ address: '93.184.216.34', family: 4 }]),
+        request: async () => {
+          await owner`update redteam_checks set note = 'Human investigation continues.' where workflow_id = ${workflowId}`;
+          return { status: 200, headers: {}, body: new Uint8Array() };
+        },
+      });
+      await handler(probeJob(workflowId), probeContext(scanner));
+      expect(
+        await scanner`select status, note from redteam_checks where workflow_id = ${workflowId}`
+      ).toEqual([{ status: 'todo', note: 'Human investigation continues.' }]);
+    }));
+
   it('clears a blocked state after a successful non-transport retry', () =>
     withScannerTestDb(async (scanner, owner) => {
       const workflowId = await seed(owner);
@@ -419,6 +707,13 @@ describe('red-team scoped probes', () => {
       'www-authenticate': 'Bearer token=[redacted]',
       authorization: '[redacted]',
     });
+    expect(
+      redteamProbeInternals.responseMeta({
+        status: 401,
+        headers: { 'www-authenticate': 'Bearer token="violet garden", nonce=q' },
+        body: new Uint8Array(),
+      }).headers
+    ).toEqual({ 'www-authenticate': 'Bearer token=[redacted], nonce=[redacted]' });
   });
 
   it('rechecks replaced scope after DNS and sends no request', () =>

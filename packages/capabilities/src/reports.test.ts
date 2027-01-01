@@ -9,6 +9,8 @@ import { withRuntimeTestDb, type Sql } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import { platformRules } from './detect/registry.js';
 import { ensureDetectionRows } from './detect/store.js';
+import { complianceScorecardGet } from './compliance-v2.js';
+import { invoke } from './index.js';
 import { invokeWith } from './invoke.js';
 import { intakeApply, intakePreview } from './intake.js';
 import { frameworkMapping } from './reports-coverage.js';
@@ -588,5 +590,86 @@ describe('read-only operations reports', () => {
       expect(md).not.toContain('[injected](https://evil.test)');
       expect(md).toContain('2 / 25');
       expect(/^[\x20-\x7E\n]+$/.test(md)).toBe(true);
+    }));
+
+  it('agrees with the compliance scorecard and explains warnings and an empty review scope', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const now = new Date();
+      const admin = await insertAccount(owner);
+      const run = (name: string, input: unknown, at = now) =>
+        invoke(ctxFor(app, { kind: 'account', id: admin, scopes: ['admin'] }, at), name, input);
+      const compare = async (framework: string) => {
+        const { framework_readiness } = await report(app, now);
+        const scorecard = complianceScorecardGet.output.parse(
+          await run('compliance.scorecard_get', {})
+        );
+        expect(
+          framework_readiness.frameworks.map((fw) => ({
+            framework: fw.framework,
+            total: fw.total_controls,
+            passing: fw.passing_controls,
+            failing: fw.failing_controls,
+            unverified: fw.unverified_controls,
+            open: fw.open_findings,
+          }))
+        ).toEqual(
+          scorecard.frameworks.map((fw) => ({
+            framework: fw.framework,
+            total: fw.total_controls,
+            passing: fw.pass_controls,
+            failing: fw.fail_controls,
+            unverified: fw.warn_controls + fw.not_run_controls,
+            open: fw.open_findings,
+          }))
+        );
+        return {
+          note: framework_readiness.note,
+          readiness: framework_readiness.frameworks.find((fw) => fw.framework === framework)!,
+          scorecard: scorecard.frameworks.find((fw) => fw.framework === framework)!,
+        };
+      };
+
+      // A fixed secret with nobody selected for access review is a warning on CC6.2, not a pass.
+      const [asset] = await owner<{ id: string }[]>`
+        insert into assets (kind, key, name)
+        values ('repo', 'repo:acme/ledger', 'acme/ledger') returning id`;
+      await owner`
+        insert into findings
+          (source, asset_id, rule_id, fingerprint, title, severity, status, first_seen_at,
+           last_seen_at, resolved_at)
+        values ('scanner', ${asset!.id}, 'gitleaks:generic-api-key', 'fp-1', 'Leaked API token',
+                'high', 'fixed', ${now}, ${now}, ${now})`;
+      const empty = await compare('soc2');
+      expect(empty.scorecard).toMatchObject({ pass_controls: 0, warn_controls: 1 });
+      expect(empty.readiness).toMatchObject({ passing_controls: 0, verified_pct: 0 });
+      expect(empty.note).toContain('Access-review scope is empty (0 identities selected).');
+      expect(empty.note).toContain('Unverified includes controls with a warning');
+      expect(empty.note).toContain('SOC 2 Trust Services Criteria (1)');
+
+      // Recorded posture checks count.
+      await run('guardrails.llm_mcp_audit', {});
+      const audited = await compare('owasp_llm');
+      expect(audited.readiness.passing_controls).toBeGreaterThan(0);
+
+      // A newer drill that found issues ends the pass of an older one.
+      const drill = {
+        framework: 'soc2',
+        control_id: 'CC7.4',
+        drill_kind: 'incident_response',
+        title: 'Northwind Ledger exercise',
+      };
+      const passingBefore = (await compare('soc2')).readiness.passing_controls;
+      await run('controls.drills_record', {
+        ...drill,
+        outcome: 'passed',
+        performed_date: '2026-01-10',
+      });
+      expect((await compare('soc2')).readiness.passing_controls).toBe(passingBefore + 1);
+      await run('controls.drills_record', {
+        ...drill,
+        outcome: 'issues_found',
+        performed_date: '2026-02-10',
+      });
+      expect((await compare('soc2')).readiness.passing_controls).toBe(passingBefore);
     }));
 });

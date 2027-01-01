@@ -19,6 +19,7 @@ const names: Readonly<Record<string, string>> = {
   'detections.rerun': 'Replay a detection',
   'hunts.run': 'Run an activity query',
   'baselines.refresh': 'Refresh identity baselines',
+  'behavior.analyze': 'Analyze behavioral activity',
 };
 const title = (kind: string) => names[kind] ?? 'Activity job';
 

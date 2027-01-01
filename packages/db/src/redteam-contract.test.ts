@@ -45,6 +45,20 @@ describe('red-team database roles', () => {
       });
     }));
 
+  it('bounds internal retry metadata to a small object', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const workflowId = await seedWorkflow(owner);
+      const [run] = await owner<{ id: string }[]>`
+        insert into redteam_agent_runs (workflow_id, role) values (${workflowId}, 'recon') returning id`;
+      await app`update redteam_agent_runs set pending_settlement=${app.json({ state: 'settled' })}
+        where id=${run!.id}`;
+      await expect(app`update redteam_agent_runs set pending_settlement='[]'::jsonb
+        where id=${run!.id}`).rejects.toMatchObject({ code: '23514' });
+      await expect(app`update redteam_agent_runs set pending_settlement=${app.json({ oversized: 'x'.repeat(20000) })}
+        where id=${run!.id}`).rejects.toMatchObject({ code: '23514' });
+      await app`update redteam_agent_runs set pending_settlement=null where id=${run!.id}`;
+    }));
+
   it('requeues nonterminal receipts without duplicating the activity row', () =>
     withScannerTestDb(async (scanner, owner) => {
       const workflowId = await seedWorkflow(owner);

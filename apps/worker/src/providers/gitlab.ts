@@ -5,8 +5,14 @@ import type { EventInput } from '@panoptes/core';
 import { z } from 'zod';
 import type { ProviderCollectionResult, ProviderHealthResult } from './cloud-types.js';
 import type { Deployment } from './deployment.js';
+import { currentDeployment } from './deployment-snapshot.js';
 import { collectionWindow, createProviderHttpClient, ReadError } from './read.js';
 import { digest, type RemoteFeed } from './settings.js';
+
+// Review apps get a deployment on every push. A long list still reaches the last release.
+const DEPLOYMENTS = 100;
+// How many of them are recorded even if they are older than the poll's time range.
+const PAST_DEPLOYMENTS = 10;
 
 const shaSchema = z
   .string()
@@ -32,7 +38,7 @@ const gitlabDeploymentsSchema = z
       user: z.object({ id: z.int().positive().optional() }).optional(),
     })
   )
-  .max(20);
+  .max(DEPLOYMENTS);
 
 const gitlabMrsSchema = z
   .array(
@@ -135,12 +141,6 @@ export async function collectGitLab(
 
   const encodedProject = encodeURIComponent(feed.resource);
   const events: EventInput[] = [];
-  let deployment: Deployment = {
-    deployment_at: null,
-    deployment_state: null,
-    deployment_environment: null,
-    commit_sha: null,
-  };
 
   // 1. Project metadata check
   const project = await client.requestJson(
@@ -151,22 +151,22 @@ export async function collectGitLab(
 
   // 2. Deployments
   const deployments = await client.requestJson(
-    `${origin}/api/v4/projects/${encodedProject}/deployments?order_by=created_at&sort=desc&per_page=10`,
+    `${origin}/api/v4/projects/${encodedProject}/deployments?order_by=created_at&sort=desc&per_page=${DEPLOYMENTS}`,
     { method: 'GET', headers },
     gitlabDeploymentsSchema
   );
+  const snapshots: Deployment[] = [];
   for (const [index, row] of deployments.entries()) {
     const state = mapGitLabDeployState(row.status);
     const envTier = mapGitLabEnv(row.environment?.name);
     const at = row.updated_at ?? row.created_at;
-    if (index === 0) {
-      deployment = {
-        deployment_at: new Date(at),
-        deployment_state: state,
-        deployment_environment: envTier,
-        commit_sha: row.sha,
-      };
-    }
+    snapshots.push({
+      deployment_at: new Date(at),
+      deployment_state: state,
+      deployment_environment: envTier,
+      commit_sha: row.sha,
+    });
+    if (index >= PAST_DEPLOYMENTS && Date.parse(at) < range.from.getTime()) continue;
     events.push({
       source: feed.source,
       event_id: digest(`gitlab:deploy:${project.id}:${row.id}:${state}`),
@@ -273,7 +273,7 @@ export async function collectGitLab(
     }
   }
 
-  return { events, through: range.until, deployment };
+  return { events, through: range.until, deployment: currentDeployment(snapshots) };
 }
 
 export async function checkGitLabHealth(

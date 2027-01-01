@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { InventoryCoverage, UntrustedText } from '@panoptes/core';
 import { type Sql, withRuntimeTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
@@ -756,6 +757,25 @@ describe('inventory.fleet_patch_status', () => {
 });
 
 describe('inventory.rescan_request', () => {
+  it('accepts what the guide tells a deployment pipeline to send', () =>
+    withRuntimeTestDb(async (db) => {
+      const guide = readFileSync(new URL('../../../docs/providers.md', import.meta.url), 'utf8');
+      const body = /inventory\.rescan_request"[^`]*?--data '([^']+)'/.exec(guide)?.[1];
+      const pipeline = tokenActor(randomUUID(), ['run']);
+      expect(
+        await invokeWith(
+          ALL,
+          ctxFor(db, pipeline),
+          'inventory.rescan_request',
+          JSON.parse(body ?? 'null')
+        )
+      ).toMatchObject({ status: 'queued', trigger_source: 'github_deployment' });
+      await expectCode(
+        invokeWith(ALL, ctxFor(db, pipeline), 'inventory.rescan_list', {}),
+        'forbidden'
+      );
+    }));
+
   it('stores the same request again once a listing began after the queued one', () =>
     withRuntimeTestDb(async (db) => {
       const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);

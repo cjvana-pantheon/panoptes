@@ -85,6 +85,9 @@ export function stripControlChars(value: string, maxLength?: number): string {
     }
     out += safe[i] ?? '';
   }
+  // The length bound can fall inside a surrogate pair. PostgreSQL rejects half a pair in JSON.
+  const last = out.charCodeAt(out.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) out = out.slice(0, -1);
   return out.trim();
 }
 
@@ -118,6 +121,9 @@ const SECRET_PREFIX_TOKENS: readonly string[] = [
   'panoptes_',
   'pansl_',
   'whsec_',
+  'hvs.',
+  'hvb.',
+  'hvr.',
   'sk_live_',
   'sk_test_',
   'pk_live_',

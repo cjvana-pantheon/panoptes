@@ -979,8 +979,8 @@ export function extractJsTsImports(text: string): RawImportHit[] {
   return extractJsTsImportsAndSymbols(text).hits;
 }
 
-const PY_FROM_RE = /^from\s+([A-Za-z0-9_.]+)\s+import\s+(.+)$/;
-const PY_IMPORT_RE = /^import\s+(.+)$/;
+const PY_FROM_RE = /^from\s+([A-Za-z0-9_.]+)\s+import\s+(\S.*)$/;
+const PY_IMPORT_RE = /^import\s+(\S.*)$/;
 const PY_MODULE_RE =
   /^([A-Za-z_][A-Za-z0-9_]*)(?:\.[A-Za-z0-9_.]+)?(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?/;
 const PY_IDENT_RE = /^([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?/;
@@ -1228,7 +1228,8 @@ function stripCStyleCommentsPreserveLines(
 const GO_IMPORT_BLOCK_RE = /^[ \t]*import\s*\(([^)]*)\)/gm;
 const GO_IMPORT_SINGLE_RE =
   /^[ \t]*import\s+(?:([A-Za-z0-9_.]+)\s+)?(?:"([^"\r\n]+)"|`([^`\r\n]+)`)/gm;
-const GO_BLOCK_ITEM_RE = /(?:([A-Za-z0-9_.]+)\s+)?(?:"([^"\r\n]+)"|`([^`\r\n]+)`)/g;
+const GO_BLOCK_ITEM_RE =
+  /(?:(?<![A-Za-z0-9_.])([A-Za-z0-9_.]+)\s+)?(?:"([^"\r\n]+)"|`([^`\r\n]+)`)/g;
 const GO_MEMBER_RE = /(?<!\.)\b([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\b/g;
 
 function defaultGoPackageAlias(importPath: string): string | null {
@@ -1266,7 +1267,9 @@ function extractGoImportsAndSymbols(text: string): ExtractedImportsAndSymbols {
     registerGoAlias(match[1]?.trim(), rawPath);
   }
 
-  for (const block of cleaned.matchAll(GO_IMPORT_BLOCK_RE)) {
+  // A block needs a `)`: after the last one, each `import (` would read on to the end of the file.
+  const closed = cleaned.slice(0, cleaned.lastIndexOf(')') + 1);
+  for (const block of closed.matchAll(GO_IMPORT_BLOCK_RE)) {
     const body = block[1] ?? '';
     const blockStart = (block.index ?? 0) + (block[0]?.indexOf('(') ?? 0) + 1;
     for (const item of body.matchAll(GO_BLOCK_ITEM_RE)) {
@@ -1300,10 +1303,18 @@ export function extractGoImports(text: string): RawImportHit[] {
   return extractGoImportsAndSymbols(text).hits;
 }
 
-const RUST_USE_STMT_RE =
-  /(?:^|[;{}])\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+(?:::\s*)?([A-Za-z_][A-Za-z0-9_]*)([^;]{0,600});/gm;
-const RUST_EXTERN_CRATE_RE =
-  /(?:^|[;{}])\s*(?:pub(?:\s*\([^)]*\))?\s+)?extern\s+crate\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b/gm;
+// A statement starts on its own line or after `;`, `{` or `}`. From a line start only blanks of that
+// line are read, so a run of empty lines is not read again from each of them. A visibility such as
+// `pub(in crate::ledger)` holds none of `(;{}`, so an open one ends at the next statement.
+const RUST_STATEMENT_START = String.raw`(?:^[^\S\n\r\u2028\u2029]*|[;{}]\s*)(?:pub(?:\s*\([^();{}]*\))?\s+)?`;
+const RUST_USE_STMT_RE = new RegExp(
+  String.raw`${RUST_STATEMENT_START}use\s+(?:::\s*)?([A-Za-z_][A-Za-z0-9_]*)([^;]{0,600});`,
+  'gm'
+);
+const RUST_EXTERN_CRATE_RE = new RegExp(
+  String.raw`${RUST_STATEMENT_START}extern\s+crate\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b`,
+  'gm'
+);
 const RUST_QUALIFIED_PATH_RE = /\b([A-Za-z_][A-Za-z0-9_]*)((?:::[A-Za-z_][A-Za-z0-9_]*){1,4})/g;
 
 function extractRustImportsAndSymbols(text: string): ExtractedImportsAndSymbols {

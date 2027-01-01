@@ -25,6 +25,7 @@ import { z } from 'zod';
 import { JOB_TIMED_OUT, type JobContext, runLoop } from '../loop.js';
 import { TokenUnavailable } from '../token.js';
 import { GitFailed, TREE_TOO_LARGE, fetchBranch } from './git.js';
+import { PARSER_REVISION } from './parse.js';
 import {
   TOO_MANY_FILES,
   TOO_MANY_ROWS,
@@ -258,6 +259,61 @@ describe('inventory.sync', () => {
       expect(
         await owner`select 1 from findings where rule_id = 'inventory:not_parsed'`
       ).toHaveLength(0);
+    }));
+
+  it('writes the rows of an unchanged commit again when an earlier parser read them', () =>
+    withRuntimeTestDb(async (db, owner) => {
+      await watch(db);
+      const ledger = path.join(origin, 'ledger');
+      mkdirSync(ledger, { recursive: true });
+      writeFileSync(
+        path.join(ledger, 'yarn.lock'),
+        '# yarn lockfile v1\n\n\n"lodash-old@npm:lodash@4.17.20":\n  version "4.17.20"\n'
+      );
+      commit('ledger with an alias');
+      try {
+        const first = await sync(db, NOW);
+        const stored = async (): Promise<string[]> => {
+          const rows = await owner<{ package: string }[]>`
+            select package from inventory_items where source_path = 'ledger/yarn.lock'`;
+          return rows.map((row) => row.package);
+        };
+        expect(await stored()).toEqual(['lodash']);
+        const revision = async (): Promise<unknown> =>
+          (
+            await owner<{ revision: unknown }[]>`
+              select sync_state -> 'main' -> 'parser_revision' as revision from repos`
+          )[0]?.revision;
+        expect(await revision()).toBe(PARSER_REVISION);
+
+        // The rows and state a release before the alias was read left behind: no revision, the
+        // same commit and the same number of rows.
+        await owner`
+          update inventory_items set package = 'lodash-old' where source_path = 'ledger/yarn.lock'`;
+        await owner`update repos set sync_state = sync_state #- '{main,parser_revision}'`;
+        expect(await sync(db, LATER)).toMatchObject({
+          items: first.items,
+          items_unchanged: false,
+          // The commit is the one already read, so no scan of it is asked for again.
+          commit_changed: 0,
+        });
+        expect(await stored()).toEqual(['lodash']);
+        expect(await revision()).toBe(PARSER_REVISION);
+
+        // The same after a release whose parsers read another revision, older or newer.
+        await owner`
+          update inventory_items set package = 'lodash-old' where source_path = 'ledger/yarn.lock'`;
+        await owner`
+          update repos set sync_state = jsonb_set(sync_state, '{main,parser_revision}', '0')`;
+        expect(await sync(db, LATER)).toMatchObject({ items_unchanged: false, commit_changed: 0 });
+        expect(await stored()).toEqual(['lodash']);
+
+        // Read once by these parsers, the rows are kept as they are.
+        expect(await sync(db, LATER)).toMatchObject({ items_unchanged: true });
+      } finally {
+        rmSync(ledger, { recursive: true });
+        commit('ledger removed');
+      }
     }));
 
   it('reads no token for a local repository and fails closed when the token file is unusable', () =>

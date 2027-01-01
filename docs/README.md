@@ -4,6 +4,8 @@ Use this desk to trace a CI report to a service owner, coordinate an incident an
 
 ## Review urgent work
 
+Use [behavioral severity and evidence](behavioral-edr-siem.md#how-to-prioritize-insights) to prioritize unusual activity. Check **Jobs** for the hourly run when the insight list is empty.
+
 For a scheduled or interactive read-only review, follow [Review urgent work](agents.md#review-urgent-work). A model provider is optional. Review the [investigator status](investigations.md#check-server-progress) before requesting another draft.
 
 ## Start here

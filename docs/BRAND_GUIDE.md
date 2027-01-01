@@ -401,7 +401,7 @@ Use the same domain noun across the web console, REST capabilities, MCP tools, C
 
 <!-- page:mechanics chapter:Voice tone:paper -->
 
-Use active voice and present tense. Address the operator as "you" when they must act. Keep all documentation and source text strictly ASCII-only (standard straight quotes, `--` or commas instead of em dashes, `x` instead of multiplication symbols, plain bullets).
+Use active voice, present tense and "you" for operator actions. Keep docs and source ASCII-only (straight quotes, `--`, `x`, plain bullets). In Behavioral intelligence, **None recorded** and filtered **No matches** describe results. Neither proves a run.
 
 <!-- example:privacy -->
 

@@ -29,6 +29,7 @@ import {
   parseCidr,
   scrubTelemetrySecrets,
   type EdrEventInput,
+  stripControlChars,
 } from './edr.js';
 
 function makeEvent(overrides: Partial<EdrEventInput>): EdrEventInput {
@@ -929,6 +930,16 @@ function fastestScrub(text: string): { result: string; ms: number } {
 }
 
 describe('edr IP/CIDR, fuzz, and ReDoS timing resilience', () => {
+  it('never cuts a surrogate pair in half at the length bound', () => {
+    for (const limit of [1, 2, 3, 4, 5]) {
+      const cut = stripControlChars('ab\u{1f600}cd', limit);
+      expect(cut.isWellFormed()).toBe(true);
+      expect(cut.length).toBeLessThanOrEqual(limit);
+    }
+    expect(stripControlChars('ab\u{1f600}cd', 3)).toBe('ab');
+    expect(stripControlChars('ab\u{1f600}cd', 4)).toBe('ab\u{1f600}');
+  });
+
   it('handles IPv4/IPv6 normalization and CIDR math accurately', () => {
     expect(normalizeIpAddress('2001:0db8:0000:0000:0000:0000:0000:0001')).toBe('2001:db8::1');
     expect(normalizeIpAddress('::ffff:198.51.100.7')).toBe('198.51.100.7');

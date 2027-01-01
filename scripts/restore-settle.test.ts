@@ -186,3 +186,70 @@ it('preserves large aggregate charges during restore without charging twice', ()
       await owner`select state, cost_micros from model_calls where purpose = ${`redteam:${run!.id}`}`
     ).toEqual([{ state: 'settled', cost_micros: 2_000_000_000 }]);
   }));
+
+it('replays durable model settlement metadata before reconciling restored red-team runs', () =>
+  withEmptyTestDb(async (owner) => {
+    await migrate(owner);
+    const [engagement] = await owner<{ id: string }[]>`
+      insert into pentest_engagements (title, vendor_or_team, methodology, scope_summary)
+      values ('Synthetic pending restore', 'Example', 'gray_box', 'example.test') returning id`;
+    const [workflow] = await owner<{ id: string }[]>`
+      insert into redteam_workflows (engagement_id, name, mode, environment, spent_micros)
+      values (${engagement!.id}, 'Pending restore workflow', 'internal', 'local', 400) returning id`;
+    for (const [role, desired, prior, cost] of [
+      ['recon', 'settled', 'reserved', 25],
+      ['hunt', 'released', 'reserved', null],
+      ['verify', 'released', 'settled', null],
+      ['recon', 'settled', 'settled', null],
+    ] as const) {
+      const [run] = await owner<{ id: string }[]>`
+        insert into redteam_agent_runs
+          (workflow_id, role, state, budget_bound_micros, started_at)
+        values (${workflow!.id}, ${role}, 'running', 100, now()) returning id`;
+      const [call] = await owner<{ id: string }[]>`
+        insert into model_calls
+          (profile, purpose, router, requested_models, provider, state, reserved_micros,
+           cost_micros, cost_source, error_class, actor_kind, reserved_at, finished_at)
+        values ('investigation', ${`redteam:${run!.id}`}, 'pinned', array['ollama/llama3.2'],
+          'ollama', ${prior}, 100, ${prior === 'settled' ? 100 : null},
+          ${prior === 'settled' ? 'bound' : null}, ${prior === 'settled' ? 'abandoned' : null},
+          'system', now() - interval '1 hour', ${prior === 'settled' ? new Date() : null})
+        returning id`;
+      const pending = {
+        callId: call!.id,
+        state: desired,
+        usage:
+          desired === 'settled'
+            ? {
+                modelUsed: 'ollama/llama3.2',
+                tokensIn: 1,
+                tokensOut: 1,
+                tokensCached: null,
+                costMicros: cost,
+                providerRequestId: null,
+              }
+            : null,
+        error: desired === 'settled' ? null : 'invalid_setting',
+        finishedAt: new Date().toISOString(),
+      };
+      await owner`
+        update redteam_agent_runs set pending_settlement=${owner.json(pending)},
+          model_call_id=${call!.id} where id=${run!.id}`;
+    }
+    await owner.unsafe(settle).simple();
+    await owner.unsafe(settle).simple();
+    expect(
+      await owner`
+      select role,state,billed_micros,pending_settlement from redteam_agent_runs
+      where workflow_id=${workflow!.id} order by role,billed_micros`
+    ).toEqual([
+      { role: 'hunt', state: 'failed', billed_micros: '0', pending_settlement: null },
+      { role: 'recon', state: 'failed', billed_micros: '25', pending_settlement: null },
+      { role: 'recon', state: 'failed', billed_micros: '100', pending_settlement: null },
+      { role: 'verify', state: 'failed', billed_micros: '0', pending_settlement: null },
+    ]);
+    expect(
+      await owner`select spent_micros from redteam_workflows where id=${workflow!.id}`
+    ).toEqual([{ spent_micros: '125' }]);
+    expect(await owner`select state,cost_micros from model_calls order by purpose`).toHaveLength(4);
+  }));

@@ -619,7 +619,7 @@ test('Domains, Images, Pulls, Advisories, AI posture and Hosted drift satisfy ke
   await fits(page);
 });
 
-test('Round 3 suppressions, deployment pills, advisory remediation brief, target alerts and 35 detections work end-to-end', async ({
+test('Round 3 suppressions, deployment pills, advisory remediation brief, target alerts and 39 detections work end-to-end', async ({
   page,
   desk,
 }) => {
@@ -773,7 +773,7 @@ test('Round 3 suppressions, deployment pills, advisory remediation brief, target
   ).toBeVisible();
   await fits(page);
 
-  // 3. Target-subject alert (on both Alerts and Case Detail) + 35 builtin detections including share_token_probing.
+  // 3. Target-subject alert (on both Alerts and Case Detail) + 39 builtin detections including share_token_probing.
   const [det] = await desk.owner<{ id: string }[]>`
     select id from detections where key = 'share_token_probing'`;
   if (!det) throw new Error('share_token_probing detection missing');
@@ -799,10 +799,123 @@ test('Round 3 suppressions, deployment pills, advisory remediation brief, target
 
   await page.goto(desk.origin + '/detections');
   await expect(heading(page, 'Detections')).toBeVisible();
-  const selector = page.getByLabel(/Application rule \(.* of 35 enabled\)/);
+  const selector = page.getByLabel(/Application rule \(.* of 39 enabled\)/);
   await expect(selector).toBeVisible();
   await selector.selectOption('share_token_probing');
   await expect(page.getByText('Target (target_kind:target_id)')).toBeVisible();
   await expectNoAxeViolations(page, 'detections-target-subject');
+  await fits(page);
+});
+
+test('a registry read that did not run says so and is never shown as Clean', async ({
+  page,
+  desk,
+}) => {
+  await desk.owner`
+    insert into registry_versions(ecosystem,package,version,checked_at,outcome,not_run_class)
+    values('npm','unread-demo','1.0.0',now(),'not_run','unreachable'),
+          ('npm','private-demo','1.0.0',now(),'not_run','not_found')`;
+  await desk.owner`
+    insert into registry_versions(ecosystem,package,version,checked_at,outcome,install_script)
+    values('npm','checked-demo','1.0.0',now(),'ok',false)`;
+  await page.goto(desk.origin + '/advisories');
+  await button(page, 'Supply chain registry').click();
+  const row = (name: string) => page.getByRole('row').filter({ hasText: name });
+
+  await expect(row('checked-demo').getByText('Clean', { exact: true })).toBeVisible();
+  await expect(row('unread-demo').getByText('Not run', { exact: true })).toBeVisible();
+  await expect(row('unread-demo')).toContainText('Registry unreachable');
+  await expect(row('unread-demo')).toContainText('Tried ');
+  await expect(row('unread-demo').getByText('Clean', { exact: true })).toHaveCount(0);
+  await expect(row('private-demo')).toContainText('Not found in the registry');
+  await expect(row('private-demo').getByText('Clean', { exact: true })).toHaveCount(0);
+  await expectNoAxeViolations(page, 'supply-not-run');
+  await fits(page);
+});
+
+test('a screen whose reads fail shows no zero and no green in its summary', async ({
+  page,
+  desk,
+}) => {
+  await page.route('**/api/v1/capabilities/**', (route) =>
+    route.fulfill({ status: 500, json: { error: { code: 'internal' } } })
+  );
+  for (const [path, title] of [
+    ['/access-data', 'Access & data'],
+    ['/attack-paths', 'Attack paths'],
+    ['/domains', 'Domains & hosts'],
+    ['/ai-posture', 'AI posture'],
+    ['/models', 'Models & budget'],
+  ] as const) {
+    await page.goto(desk.origin + path);
+    await expect(heading(page, title)).toBeVisible();
+    await expect(page.getByRole('alert').first()).toBeVisible();
+    const values = page.locator('dl.parity-kpis dd');
+    await expect(values.first()).toHaveText('-');
+    expect(
+      (await values.allTextContents()).filter((v) => /\b0\b/.test(v)),
+      path
+    ).toEqual([]);
+    await expect(page.locator('dl.parity-kpis dd[data-tone="go"]'), path).toHaveCount(0);
+    await fits(page);
+  }
+  await expectNoAxeViolations(page, 'failed-summary');
+});
+
+test('one failed read is explained on its own screen and never replaced by defaults', async ({
+  page,
+  desk,
+}) => {
+  const failing = new Set<string>();
+  await page.route('**/api/v1/capabilities/**', (route) =>
+    failing.has(new URL(route.request().url()).pathname.split('/').at(-1) ?? '')
+      ? route.fulfill({ status: 500, json: { error: { code: 'internal' } } })
+      : route.continue()
+  );
+  const open = async (capability: string, address: string, title: string) => {
+    failing.clear();
+    failing.add(capability);
+    await page.goto(desk.origin + address);
+    await expect(heading(page, title)).toBeVisible();
+  };
+  const kpi = (term: string) =>
+    page
+      .locator('dl.parity-kpis > div')
+      .filter({ has: page.getByText(term, { exact: true }) })
+      .locator('dd');
+
+  await open('scans.engines_status', '/repositories', 'Repositories & scans');
+  await expect(page.getByText(/Scanner engine status could not be loaded/)).toBeVisible();
+  await expect(kpi('Scanner engines')).toHaveText('-');
+  await expect(kpi('Watched')).toHaveText('0');
+  await button(page, 'Scanner engines (14)').click();
+  const engines = page.getByRole('region', { name: /^Scanner pipeline/ });
+  await expect(engines.getByText('Not loaded', { exact: true })).toBeVisible();
+  await expect(engines.getByText(/of 14 enabled/)).toHaveCount(0);
+  await expect(engines.locator('.v2-card')).toHaveCount(0);
+  await expectNoAxeViolations(page, 'engines-not-loaded');
+  await fits(page);
+
+  await open('ciem.summary', '/access-data', 'Access & data');
+  await expect(page.getByText(/CIEM totals could not be loaded/)).toBeVisible();
+  await expect(kpi('Overly permissive')).toHaveText('-');
+  await expect(kpi('Public sensitive')).toHaveText('0');
+  await fits(page);
+
+  await open('sources.list', '/hosted-drift', 'Hosted drift & sources');
+  await page
+    .getByRole('group', { name: /views$/ })
+    .getByRole('button', { name: /sources/i })
+    .click();
+  await expect(page.getByText('Telemetry sources could not be loaded.')).toBeVisible();
+  await expect(page.getByText(/No OpenTelemetry service activity/)).toHaveCount(0);
+
+  await open('threatmodel.list', '/threat-model', 'MITRE & threat model');
+  await page
+    .getByRole('button', { name: /guardrail/i })
+    .first()
+    .click();
+  await expect(page.getByRole('alert').first()).toBeVisible();
+  await expect(page.getByText(/No OWASP LLM \/ MCP guardrail audit results/)).toHaveCount(0);
   await fits(page);
 });

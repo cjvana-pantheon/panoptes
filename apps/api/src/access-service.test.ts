@@ -500,3 +500,58 @@ it('rejects already rate-limited peers before running JWT verification, token lo
       ).status
     ).toBe(429);
   }));
+
+it('tells a limited peer how much of the fixed window is left', () =>
+  withRuntimeTestDb(async (db) => {
+    const id = randomUUID();
+    await db`insert into accounts(id,email,role,display_name) values(${id},'first@example.test','admin','First')`;
+    const token = mintToken();
+    await db`
+      insert into api_tokens (owner_account_id, name, token_hash, prefix, scopes, expires_at)
+      values (${id}, 'Valid', ${token.hash}, ${token.prefix}, array['read'],
+              ${new Date(fixed.getTime() + 3_600_000)})`;
+    const clock = { now: fixed };
+    const options = {
+      db,
+      now: () => clock.now,
+      log: () => {},
+      mcp: { publicUrl: new URL(site), allowedOrigins: [], port: () => 58080 },
+    };
+    const after = (ms: number) => {
+      clock.now = new Date(fixed.getTime() + ms);
+    };
+    const wait = (response: Response) => [response.status, response.headers.get('retry-after')];
+
+    const app = createApp(options);
+    const list = (value: string) =>
+      app.request(site + ops, { headers: { authorization: 'Bearer ' + value } });
+    for (let i = 0; i < 10; i++) expect(wait(await list('unknown'))).toEqual([401, null]);
+    expect(wait(await list('unknown'))).toEqual([429, '60']);
+    after(45_000);
+    expect(wait(await list(token.token))).toEqual([429, '15']);
+    after(59_500);
+    expect(wait(await list(token.token))).toEqual([429, '1']);
+    after(60_000);
+    expect(wait(await list(token.token))).toEqual([200, null]);
+
+    // The passkey challenge limiter counts requests in the same kind of window.
+    const challenge = () =>
+      app.request(site + '/api/v1/auth/passkey/login/options', {
+        method: 'POST',
+        headers: { origin: site, 'content-type': 'application/json' },
+        body: '{}',
+      });
+    for (let i = 0; i < 20; i++) expect(wait(await challenge())).toEqual([200, null]);
+    after(90_000);
+    expect(wait(await challenge())).toEqual([429, '30']);
+
+    // The gateway page is an HTML document with the same header.
+    after(0);
+    const shared = createApp({ ...options, cloudflare });
+    const visit = () => shared.request(site + '/cases', { headers: { accept: 'text/html' } });
+    for (let i = 0; i < 10; i++) expect(wait(await visit())).toEqual([401, null]);
+    after(20_000);
+    const page = await visit();
+    expect(page.headers.get('content-type')).toMatch(/^text\/html/);
+    expect(wait(page)).toEqual([429, '40']);
+  }));

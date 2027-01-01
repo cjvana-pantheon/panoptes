@@ -50,6 +50,8 @@ export interface TreeFile {
 }
 
 export interface FetchedBranch {
+  /** The controlled bare repository; exposed read-only to an isolated build runner. */
+  directory?: string;
   commit: string;
   files: TreeFile[];
   read: (oid: string) => Promise<Buffer>;
@@ -618,6 +620,7 @@ export async function fetchBranch(options: FetchOptions): Promise<FetchedBranch>
       files.push({ path: filePath, oid, size: bytes });
     }
     return {
+      directory: dir,
       commit,
       files,
       read: (oid) => run(['cat-file', 'blob', oid], 'cat-file', BLOB_MAX_BYTES),

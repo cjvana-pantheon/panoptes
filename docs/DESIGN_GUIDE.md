@@ -157,7 +157,7 @@ All forms validate client-side for immediate ergonomics AND enforce authoritativ
 
 ### Labels and hints
 
-Keep a persistent `<label>` above every field -- never rely on placeholder text as a label. State accepted ranges and units (`1 to 100`, `USD / month`, `UTC`) in hint text linked via `aria-describedby`.
+Keep a persistent `<label>` above every field -- never rely on placeholder text as a label. State accepted ranges and units (`1 to 100`, `USD / month`, `UTC`) in hint text linked via `aria-describedby`. A hint can hold a long address or path: let it break inside the word, so that it never widens the page on a phone.
 
 ### Inline errors
 
@@ -165,7 +165,7 @@ Mark failing inputs with `aria-invalid="true"` (`--status-stop` border), preserv
 
 ### Service and conflict failures
 
-Preserve unsaved form input on network or `409 conflict` failures. Show whether the write failed or remained unconfirmed, and require reloading the current revision before overwriting concurrent changes.
+Keep input on network errors and `409` conflicts. Distinguish failed from unconfirmed writes. Reload before overwriting changes. Refresh open insight evidence and keep conflicts visible if a filter hides the row.
 
 ## Pick the control that fits.
 
@@ -186,7 +186,7 @@ Semantic HTML controls guarantee predictable keyboard, screen-reader, and mobile
 
 <!-- page:dialogs chapter:Controls tone:night -->
 
-Use native `<dialog>` modals for irreversible or high-impact decisions (revoking API tokens, removing watched repositories, clearing UI provider keys, releasing held model profiles, closing cases with linked alerts, and acknowledged offensive red-team actions). State the exact requests or build command, scope, and one-attempt behavior before confirmation; preserve focus and unsaved input on failure.
+Use native `<dialog>` modals for high-impact decisions: revoking access, removing repositories, clearing keys, releasing model holds, closing linked cases, or authorizing offensive red-team actions.
 
 <!-- example:dialog -->
 
@@ -200,7 +200,7 @@ Order actions with **Cancel** (`secondary`) first and the named destructive verb
 
 ### Dismiss
 
-`Escape` and **Cancel** leave all records untouched and return keyboard focus cleanly to the button that opened the dialog (even when the trigger was clicked via a nested SVG icon).
+`Escape` and **Cancel** leave all records untouched and return keyboard focus cleanly to the button that opened the dialog (even when the trigger was clicked via a nested SVG icon). When the confirmed action succeeds and removes that button, move focus to a control that stays on the page. When it fails, leave focus in the dialog.
 
 ## Keep status separate from severity.
 
@@ -435,13 +435,27 @@ Separate event occurrence time from ingestion time in UTC. Keep linked alerts, a
 
 Display imported pentest and audit findings (SARIF, Burp/ZAP/Nuclei JSON, CSV, Markdown) with engagement source, remediation SLA countdown, and explicit retest state (`Pending fix`, `Retest requested`, `Verified fixed`, `Reopened`). Never mark a finding verified without linking the fresh passive/static check receipt or signed human retest record.
 
-### Authorized red-team workspace
-
-Keep **Pentests -> Red team** in the existing Pentests screen and shared brand/design system. Show the linked engagement, exact authorized scope, active-administrator acknowledgement, surfaces/checks, principal authorization state, agent runs, draft findings, and recheck history without mixing them into one status pill. Use the existing neutral/warning/danger tokens and explicit text labels for `todo`, `queued`, `running`, `blocked`, `failed`, `not_run`, and `pass`; never imply that an unrun check passed. Keep principal secrets in password inputs marked `.ph-no-capture`, show only masked values and fingerprints, and treat source, evidence, and agent prose as untrusted. Hide administrator-only controls from members and explain the required role. Put destructive or uncertain review consequences in a confirmation dialog, preserve drafts after failed saves, and keep the draft/human-decision boundary visible in both the console and Markdown report. See [docs/redteam.md](redteam.md).
-
 ### Operator consent and limits
 
 Keep provider pairing, API key encryption, model enablement, and daily/monthly spend caps behind explicit signed-in administrator actions with revision concurrency checks (`409 conflict` protection).
+
+## Review authorized red-team work.
+
+<!-- page:redteam-workspace chapter:Workflows tone:paper -->
+
+Keep **Pentests -> Red team** inside the existing screen and shared design system. Show the linked engagement, exact scope, principal authorization state, source, and execution consent. Treat source, evidence, and agent prose as untrusted. Keep secret inputs marked `.ph-no-capture`, showing only **Configured** status and fingerprints after saving, never authorization fragments.
+
+### Evidence and human review
+
+Show check execution outcome and human review separately. Keep `todo`, `queued`, `running`, `blocked`, `failed`, `not_run`, and `pass` distinct with existing tokens and text labels. Retain unsaved row decisions across reloads and disable writes during a save. Preserve draft findings, confirmed findings, and recheck history as separate facts in both the console and report.
+
+### Draft actions
+
+Display the complete model proposal before acceptance. **Review and queue action** opens a prefilled confirmation dialog with a fresh unchecked acknowledgement. Acceptance or opening the dialog never queues execution. State the exact request or build command, scope, and one-attempt behavior; preserve drafts after failed saves.
+
+### Consent and complete ledgers
+
+Hide administrator-only controls from members and explain the role. **Revoke execution consent** blocks future dispatches; an in-flight request or build may finish. Recon drafts remain available. Each large ledger has independent **Previous page** and **Next page** controls. A partial page is never the complete record. See [the red-team workflow](redteam.md).
 
 ## Verify without a mouse.
 

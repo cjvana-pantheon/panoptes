@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +32,8 @@ async function resultOf(handler: JobHandler, ...args: Parameters<JobHandler>) {
 }
 
 async function seed(owner: Sql) {
+  await owner`insert into repos (name, url, branches, enabled)
+    values ('demo/api-service', 'https://github.com/example/demo.git', array['main'], true)`;
   const [engagement] = await owner<{ id: string }[]>`
     insert into pentest_engagements (title, vendor_or_team, methodology, scope_summary)
     values ('Synthetic offensive', 'Example', 'gray_box', 'example.test') returning id`;
@@ -129,11 +132,77 @@ async function addPrincipal(
        authorization_auth_tag, authorization_masked, authorization_fingerprint)
     values
       (${workflowId}, ${name}, 'user', ${`tenant-${name}`}, ${sealed.iv}, ${sealed.ciphertext},
-       ${sealed.authTag}, ${sealed.secretMasked}, ${sealed.secretFingerprint}) returning id`;
+       ${sealed.authTag}, 'Configured', ${sealed.secretFingerprint}) returning id`;
   return row!.id;
 }
 
 describe('offensive red-team actions', () => {
+  it('dispatches the real anonymous HTTP action and persists only bounded metadata', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, surfaceId } = await seed(owner);
+      const received: { method?: string; path?: string; body?: string } = {};
+      const server = createServer((request, response) => {
+        received.method = request.method ?? '';
+        received.path = request.url ?? '';
+        const chunks: Buffer[] = [];
+        request.on('data', (chunk: Buffer) => chunks.push(chunk));
+        request.on('end', () => {
+          received.body = Buffer.concat(chunks).toString('utf8');
+          response.writeHead(201, { location: '/callback?code=synthetic-private-code' });
+          response.end('synthetic-private-response');
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const address = server.address();
+        if (address === null || typeof address === 'string')
+          throw new Error('Missing fixture port');
+        const url = `http://127.0.0.1:${address.port}/action`;
+        await owner`update redteam_workflows set base_url = ${url} where id = ${workflowId}`;
+        await owner`update redteam_surfaces set location = ${url} where id = ${surfaceId}`;
+        await owner`delete from redteam_scope_rules where workflow_id = ${workflowId}`;
+        await owner`insert into redteam_scope_rules (workflow_id, pattern) values (${workflowId}, ${url})`;
+        const result = await resultOf(
+          redteamOffensive(),
+          job(workflowId, {
+            action: 'exploit_chain',
+            surface_id: surfaceId,
+            steps: [
+              {
+                method: 'POST',
+                path: '/action',
+                body_template: '{"synthetic":"benign-request-body"}',
+                content_type: 'application/json',
+              },
+            ],
+          }),
+          context(scanner)
+        );
+        expect(result.results[0]).toMatchObject({ ok: true, status: 201 });
+        expect(received).toEqual({
+          method: 'POST',
+          path: '/action',
+          body: '{"synthetic":"benign-request-body"}',
+        });
+        const rows =
+          await scanner`select request_meta, response_meta from redteam_evidence where workflow_id = ${workflowId}`;
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.response_meta).toMatchObject({
+          status: 201,
+          headers: { location: '/callback' },
+        });
+        const stored = JSON.stringify(rows);
+        expect(stored).not.toContain('benign-request-body');
+        expect(stored).not.toContain('synthetic-private-response');
+        expect(stored).not.toContain('synthetic-private-code');
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => (error === undefined ? resolve() : reject(error)))
+        );
+      }
+    }));
+
   it('renders only known placeholders and allowlists build commands', () => {
     expect(
       renderOffensiveBody(
@@ -260,6 +329,57 @@ describe('offensive red-team actions', () => {
         await rm(synthetic.directory, { recursive: true, force: true });
       }
     }));
+
+  it.each(['http', 'rotated', 'cancelled'] as const)(
+    'blocks offensive credentials before dispatch when %s',
+    (scenario) =>
+      withScannerTestDb(async (scanner, owner) => {
+        const { workflowId, surfaceId } = await seed(owner);
+        const synthetic = await syntheticKey();
+        const controller = new AbortController();
+        try {
+          const principalId = await addPrincipal(
+            owner,
+            workflowId,
+            'alice',
+            'synthetic-secret',
+            synthetic.key
+          );
+          if (scenario === 'http')
+            await owner`update redteam_workflows set base_url = 'http://example.test' where id = ${workflowId}`;
+          let requests = 0;
+          const handler = redteamOffensive({
+            env: synthetic.env,
+            now: () => NOW,
+            sleep: async () => {},
+            resolve: async () => {
+              if (scenario === 'rotated')
+                await owner`update redteam_principals set authorization_fingerprint = ${'b'.repeat(64)} where id = ${principalId}`;
+              if (scenario === 'cancelled') controller.abort();
+              return PUBLIC_ADDRESS;
+            },
+            request: () => {
+              requests += 1;
+              return Promise.resolve(response());
+            },
+          });
+          const result = await resultOf(
+            handler,
+            job(workflowId, {
+              action: 'exploit_chain',
+              surface_id: surfaceId,
+              principal_ids: [principalId],
+              steps: [{ method: 'POST', path: '/api/one' }],
+            }),
+            { ...context(scanner), signal: controller.signal }
+          );
+          expect(requests).toBe(0);
+          expect(result.results[0]).toMatchObject({ ok: false });
+        } finally {
+          await rm(synthetic.directory, { recursive: true, force: true });
+        }
+      })
+  );
 
   it('sends nothing when the current scope no longer admits the target', () =>
     withScannerTestDb(async (scanner, owner) => {
@@ -405,6 +525,53 @@ describe('offensive red-team actions', () => {
       }
     }));
 
+  it('blocks the default build before fetching when resource delegation is absent', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId } = await seed(owner);
+      let fetched = false;
+      const handler = redteamOffensive({
+        env: {},
+        scratchDir: tmpdir(),
+        fetchBranch: () => {
+          fetched = true;
+          return Promise.reject(new Error('must not fetch'));
+        },
+      });
+      await expect(
+        handler(
+          job(workflowId, { action: 'repository_build', command: 'pnpm build' }),
+          context(scanner)
+        )
+      ).rejects.toThrow('delegated cgroup-v2 subtree');
+      expect(fetched).toBe(false);
+    }));
+
+  it('revalidates watched repository enablement after token retrieval', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId } = await seed(owner);
+      await owner`update redteam_workflows set source_repo = 'demo/api-service' where id = ${workflowId}`;
+      let fetched = false;
+      const handler = redteamOffensive({
+        scratchDir: tmpdir(),
+        token: async () => {
+          await owner`update repos set enabled = false`;
+          return undefined;
+        },
+        fetchBranch: () => {
+          fetched = true;
+          return Promise.reject(new Error('must not fetch'));
+        },
+        runBuild: () => Promise.reject(new Error('must not build')),
+      });
+      await expect(
+        handler(
+          job(workflowId, { action: 'repository_build', command: 'pnpm build' }),
+          context(scanner)
+        )
+      ).rejects.toThrow('watched repository authorization changed');
+      expect(fetched).toBe(false);
+    }));
+
   it('does not build after write acknowledgement is revoked during fetch', () =>
     withScannerTestDb(async (scanner, owner) => {
       const { workflowId } = await seed(owner);
@@ -468,6 +635,7 @@ describe('offensive red-team actions', () => {
           fetchCalled = true;
           return Promise.reject(new Error('fetch should not run'));
         },
+        runBuild: () => Promise.reject(new Error('build should not run')),
       });
       try {
         await expect(
@@ -572,6 +740,77 @@ describe('offensive red-team actions', () => {
     }));
 
   // Real process-group signaling cannot be driven by fake timers; this integration test needs the platform clock.
+  it('opens the real subprocess gate only after resource attachment succeeds', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'redteam-offensive-gate-'));
+    const marker = join(directory, 'started');
+    let attached = false;
+    try {
+      const script = "require('node:fs').writeFileSync(process.argv[1],'started')";
+      const result = await runBuildCommand({
+        command: process.execPath,
+        args: ['-e', script, marker],
+        cwd: directory,
+        signal: new AbortController().signal,
+        timeoutMs: 2000,
+        beforeStart: async (pid) => {
+          expect(pid).toBeGreaterThan(0);
+          await expect(readFile(marker)).rejects.toThrow();
+          attached = true;
+        },
+      });
+      expect(attached).toBe(true);
+      expect(result.exitCode).toBe(0);
+      expect(await readFile(marker, 'utf8')).toBe('started');
+      await rm(marker);
+      await expect(
+        runBuildCommand({
+          command: process.execPath,
+          args: ['-e', script, marker],
+          cwd: directory,
+          signal: new AbortController().signal,
+          timeoutMs: 2000,
+          beforeStart: () => Promise.reject(new Error('synthetic resource attachment failure')),
+        })
+      ).rejects.toThrow('synthetic resource attachment failure');
+      await expect(readFile(marker)).rejects.toThrow();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('kills background helpers after a successful leader exit', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'redteam-offensive-background-'));
+    const parentScript = join(directory, 'parent.cjs');
+    const pidFile = join(directory, 'helper.pid');
+    let helperPid: number | undefined;
+    try {
+      await writeFile(
+        parentScript,
+        `const { spawn } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+writeFileSync(process.argv[2], String(helper.pid));
+helper.unref();
+`,
+        { mode: 0o600 }
+      );
+      const result = await runBuildCommand({
+        command: process.execPath,
+        args: [parentScript, pidFile],
+        cwd: directory,
+        signal: new AbortController().signal,
+        timeoutMs: 5_000,
+      });
+      helperPid = Number(await readFile(pidFile, 'utf8'));
+      expect(result.exitCode).toBe(0);
+      expect(result.timedOut).toBe(false);
+      expect(await processGone(helperPid)).toBe(true);
+    } finally {
+      if (helperPid !== undefined) killIfPresent(helperPid);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('kills process-group helpers when an aborted leader exits', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'redteam-offensive-abort-'));
     const parentScript = join(directory, 'parent.cjs');

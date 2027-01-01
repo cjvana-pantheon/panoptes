@@ -768,6 +768,15 @@ export async function ingestEdrEvents(
           }
         }
       }
+      // Detections on one host share inbox notice keys, so two batches could each wait for a row
+      // the other holds. Taking the hosts first, in one order, rules that out.
+      const hosts = detections.map((det) => det.host.toLowerCase());
+      await db`
+        select pg_catalog.pg_advisory_xact_lock(key) from (
+          select distinct pg_catalog.hashtextextended('edr.detections:' || host, 0) as key
+          from unnest(${hosts}::text[]) as host
+          order by key
+        ) as keys`;
       for (const det of detections) {
         await upsertEdrDetection(
           db,

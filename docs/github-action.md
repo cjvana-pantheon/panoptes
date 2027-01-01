@@ -185,6 +185,8 @@ Other packages without a license get the policy's `unknown` action, a review by 
 
 ## Optional receipt upload to a self-hosted Panoptes desk
 
+Keep CI receipts separate from [hourly behavioral analysis](behavioral-edr-siem.md#capabilities-and-console-views). The desk worker owns that schedule. Uploading a receipt requires no behavioral triage permissions.
+
 Supply `panoptes-url` and a scoped bearer token (`run` scope; never an admin account token) via GitHub Secrets to preview and apply the redacted SARIF receipt directly into Panoptes:
 
 ```yaml

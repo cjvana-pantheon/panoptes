@@ -1,8 +1,15 @@
 import { env } from 'node:process';
-import { inboxNoticeSchema, inboxRecords, type InboxNotice } from '@panoptes/core';
+import { loadLogSources } from '@panoptes/capabilities';
+import {
+  LOG_SOURCE_STOPPED_MIN_HOURS,
+  inboxNoticeSchema,
+  inboxRecords,
+  type InboxNotice,
+} from '@panoptes/core';
 import type { Sql, TransactionSql as Tx } from '@panoptes/db';
 import { discordRelay, type Delivery, type Relay } from './inbox-discord.js';
 import { runAlertSinksCycle, type SinkDispatchOptions } from './notifications/dispatch.js';
+import { noticeRank, noticeStillOpen, unansweredWork } from './notifications/notices.js';
 
 const capacity = 20;
 const batch = 250;
@@ -23,6 +30,24 @@ async function collect(tx: Tx, now: Date, last: Date | null) {
       and not exists(select 1 from inbox_notices n where n.event_key=h.id and n.kind='provider_stale')
     order by h.since_at,h.id limit ${batch}
   ) select inbox_publish('provider_stale',id,'provider',id,null,${now}) from late`;
+  const stopped = (
+    await loadLogSources(tx, now, { quietHours: LOG_SOURCE_STOPPED_MIN_HOURS })
+  ).filter((source) => source.status === 'stopped');
+  const names = stopped.map((source) => `${source.source_type}:${source.source_name}`);
+  await tx`delete from inbox_health where kind='log_source'
+    and not fingerprint=any(select md5(name)::uuid from unnest(${names}::text[]) as name)`;
+  await tx`insert into inbox_health(kind,fingerprint,since_at,label)
+    select 'log_source',md5(s.name)::uuid,s.since_at,s.name
+    from unnest(${names}::text[],${stopped.map((source) => source.last_arrival_at)}::timestamptz[])
+      as s(name,since_at) cross join inbox_runtime r where s.since_at>=r.installed_at
+    on conflict(kind,fingerprint) do update set since_at=excluded.since_at`;
+  // One failed collector can silence hundreds of sources, so those that stop together share a notice.
+  await tx`with shared as materialized (select gen_random_uuid() as key), fresh as (
+    update inbox_health h set notice_key=shared.key from shared
+    where h.kind='log_source' and h.notice_key is null returning h.id,h.since_at,h.notice_key
+  ) select inbox_publish('log_source_stopped',notice_key,'log_source',
+      (array_agg(id order by since_at,id))[1],null,${now},null,count(*)::int)
+    from fresh group by notice_key`;
   await tx`with work as (
       select t.*,md5(t.kind||t.id::text||extract(epoch from t.due_at)::text)::uuid as occurrence
       from workflow_tickets t cross join inbox_runtime r
@@ -32,6 +57,17 @@ async function collect(tx: Tx, now: Date, last: Date | null) {
         select 1 from inbox_notices n where n.kind='overdue' and n.event_key=w.occurrence)
       order by w.due_at,w.id limit ${batch}
     ) select inbox_publish('overdue',occurrence,kind,id,severity,${now}) from late`;
+  // One reminder covers everything that waits, so an old backlog is a single message. It repeats
+  // every 4 hours while something critical is active, otherwise daily.
+  await tx`with waiting as (${unansweredWork(tx, now)}), summary as (
+      select count(*)::int as total,(count(*) filter(where is_case))::int as cases,
+        case when bool_or(severity='critical') then 'critical' else 'high' end as severity,
+        case when bool_or(severity='critical' and active_at>${now}::timestamptz-interval '24 hours')
+          then interval '4 hours' else interval '24 hours' end as pause
+      from waiting
+    ) select inbox_publish('unanswered',gen_random_uuid(),'summary',null,severity,${now},null,total,cases)
+      from summary where total>0 and not exists(select 1 from inbox_notices n
+        where n.kind='unanswered' and n.created_at>${now}::timestamptz-pause)`;
   const morning = new Date(now);
   morning.setUTCHours(8, 0, 0, 0);
   if (last && last < morning && now >= morning) {
@@ -83,31 +119,13 @@ async function record(tx: Tx, notice: InboxNotice, result: Delivery, now: Date) 
 // Check the current state at send time and on every retry.
 async function candidates(tx: Tx, now: Date) {
   const rows = await tx`with samples as (
-      select * from inbox_notices where delivery='queued' and (retry_at is null or retry_at<=${now})
-      order by created_at,id limit ${batch} for update
+      select n.* from inbox_notices n where delivery='queued' and (retry_at is null or retry_at<=${now})
+      order by ${noticeRank(tx)} desc,created_at,id limit ${batch} for update
     ) select n.*,
     (n.created_at>=${now}::timestamptz-interval '24 hours'
       and (n.kind='test' or exists(select 1 from inbox_topics t where t.kind=n.kind and t.discord))
-      and case
-        when n.kind='overdue' then exists(select 1 from workflow_tickets t
-          where (t.kind,t.id)=(n.subject,n.subject_id) and t.due_at<=${now}
-            and md5(t.kind||t.id::text||extract(epoch from t.due_at)::text)::uuid=n.event_key)
-        when n.kind='proposal' then exists(select 1 from response_actions a
-          where a.id=n.subject_id and a.state='proposed' and a.expires_at>${now})
-        when n.kind='response' then exists(select 1 from response_actions a
-          where a.id=n.subject_id and a.state=n.outcome)
-        when n.kind='provider_stale' then exists(select 1 from inbox_health h join provider_feeds p
-          on md5(p.source)::uuid=h.fingerprint where h.id=n.event_key and p.configured and p.current_scope
-            and coalesce(p.last_ok_at,p.created_at)<=h.since_at)
-        when n.kind='job_failed' then exists(select 1 from inbox_health h where h.id=n.event_key)
-        when n.subject='alert' then exists(select 1 from alerts a where a.id=n.subject_id and a.state<>'closed')
-        when n.subject='case' then exists(select 1 from cases c where c.id=n.subject_id and c.status='open'
-          and (n.kind<>'case_raised' or n.severity=c.severity))
-        when n.subject='finding' then exists(select 1 from findings f where f.id=n.subject_id
-          and f.status in ('open','triaged','awaiting_promotion')
-          and (n.kind<>'finding' or f.severity in ('critical','high')))
-        else n.kind in ('test','digest') end) as relevant
-    from samples n order by n.created_at,n.id`;
+      and ${noticeStillOpen(tx, now)}) as relevant
+    from samples n order by ${noticeRank(tx)} desc,n.created_at,n.id`;
   const send: InboxNotice[] = [],
     skip: string[] = [];
   for (const row of rows) {

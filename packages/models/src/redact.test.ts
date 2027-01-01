@@ -168,6 +168,31 @@ describe('outgoing message redaction', () => {
 });
 
 describe('source-aware audit redaction', () => {
+  it('redacts nonempty short literals, headers and complete query credentials', () => {
+    const longSecret = 'v'.repeat(400);
+    const source = [
+      'const password = "q";',
+      'const token = process.env.TOKEN || "r";',
+      'PASSWORD=s',
+      '  secret: t',
+      'const authorization = "Bearer u";',
+      'const cookie = "v=w";',
+      'const password = `x`;',
+      'secret = """y"""',
+      'https://example.test/login?token=z',
+      `https://example.test/login?authorization=${longSecret}`,
+      `redis://:${longSecret}@example.test/0`,
+    ];
+    for (const line of source) {
+      const result = redactSourceForAudit(line);
+      expect(result.text, line).toContain('[redacted]');
+      expect(result.text, line).not.toContain(longSecret);
+      expect(redactSourceForAudit(result.text).text, line).toBe(result.text);
+    }
+    expect(redactSourceForAudit('{"password":"abc"}').text).toBe('{"password":"[redacted]"}');
+    expect(redactSourceForAudit('token: string;').text).toBe('token: string;');
+  });
+
   it('preserves readable TypeScript, SQL and YAML code above 20,000 characters while scrubbing secrets', () => {
     const jwt = shapes.jwt?.text ?? '';
     const dbPass = 'Sup3rS3cretDbPass!';

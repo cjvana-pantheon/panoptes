@@ -782,19 +782,16 @@ class TrialTests(TempCase):
         self.assertNotIn("panoptes-browser", str(durable))
         default = yaml.safe_load((PROJECT / "compose.yaml").read_text())
         self.assertEqual(
-            default["services"]["db"]["volumes"], ["database:/var/lib/postgresql/data"]
+            default["services"]["db"]["volumes"], ["database:/var/lib/postgresql"]
         )
         temporary = yaml.safe_load((PROJECT / override).read_text())
         self.assertEqual(list(temporary["services"]), ["db"])
         db = temporary["services"]["db"]
-        self.assertEqual(set(db), {"volumes", "environment", "restart", "healthcheck"})
+        self.assertEqual(set(db), {"volumes", "restart", "healthcheck"})
         self.assertEqual(db["restart"], "no")
-        self.assertEqual(
-            db["environment"], {"PGDATA": "/var/lib/postgresql/data/browser"}
-        )
         [volume] = db["volumes"]
         self.assertEqual(volume["type"], "tmpfs")
-        self.assertEqual(volume["target"], "/var/lib/postgresql/data")
+        self.assertEqual(volume["target"], "/var/lib/postgresql")
         self.assertEqual(volume["tmpfs"]["size"], 3 * 1024**3)
 
     def test_diagnose_replays_steps_in_order_without_host_output(self):

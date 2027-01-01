@@ -44,6 +44,9 @@ export function buildManualPromotionCommand({
 }
 
 export function formatPromotionStepSummary(result) {
+  if (result.action === 'skipped_moved_on') {
+    return `The branch has newer commits than the qualified \`${result.commit}\`. The run for them updates the Promotion PR.\n`;
+  }
   if (result.action !== 'manual_required') {
     return `${result.body}\n`;
   }
@@ -92,6 +95,7 @@ export function buildPromotionPrTitle(dateStamp) {
 export function buildPromotionPrBody({
   base = 'main',
   head = 'nightly',
+  commit = '',
   commits = [],
   behindBy = 0,
   versions = null,
@@ -136,13 +140,14 @@ export function buildPromotionPrBody({
     `> **Merge instruction:** Merge using **"Create a merge commit"**; do **NOT** squash-merge \`${head}\` into \`${base}\`, so Git ancestry stays intact and \`${base}..${head}\` resets cleanly to \`0\`.`,
     '',
     divergenceNote,
+    ...(commit ? ['', `Qualified commit: \`${commit}\``] : []),
     ...(runUrl ? ['', `Workflow run: ${runUrl}`] : []),
     '',
     '### Qualification Scorecard',
     '',
     '| Gate | Result |',
     '| --- | --- |',
-    '| Static, lint, typecheck, docs, brand, build, and Postgres 17 tests | PASS |',
+    '| Static, lint, typecheck, docs, brand, build, and Postgres 19 tests | PASS |',
     '| Playwright E2E, WCAG 2.2 AA accessibility, and backup/recovery proof | PASS |',
     `| Buttonmash UI chaos crawl (\`--fail-on info\`) | ${bmSummary} |`,
     `| Live 9-binary scanner compatibility & parser contracts | ${scannerSummary} |`,
@@ -200,6 +205,7 @@ export async function reconcilePromotionPr({
   token,
   base = 'main',
   head = 'nightly',
+  commit = '',
   label = DEFAULT_LABEL,
   versions = null,
   buttonmash = null,
@@ -221,6 +227,7 @@ export async function reconcilePromotionPr({
     const body = buildPromotionPrBody({
       base,
       head,
+      commit,
       commits: [],
       versions,
       buttonmash,
@@ -247,13 +254,30 @@ export async function reconcilePromotionPr({
     );
   }
 
+  // The PR always offers the tip of `head`, so it may only describe a commit that is still there.
+  if (commit) {
+    const tip = await githubJson(fetchImpl, token, `${apiBase}/git/ref/heads/${head}`);
+    if (!tip.ok) {
+      throw new Error(`Failed to read ${head}: HTTP ${tip.status} ${tip.text}`);
+    }
+    if (tip.json?.object?.sha !== commit) {
+      return {
+        action: 'skipped_moved_on',
+        commit,
+        title: buildPromotionPrTitle(dateStamp),
+        body: '',
+      };
+    }
+  }
+
+  const upTo = commit || head;
   const compare = await githubJson(
     fetchImpl,
     token,
-    `${apiBase}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`
+    `${apiBase}/compare/${encodeURIComponent(base)}...${encodeURIComponent(upTo)}`
   );
   if (!compare.ok) {
-    throw new Error(`Failed to compare ${base}...${head}: HTTP ${compare.status} ${compare.text}`);
+    throw new Error(`Failed to compare ${base}...${upTo}: HTTP ${compare.status} ${compare.text}`);
   }
 
   const aheadBy = Number(compare.json?.ahead_by ?? 0);
@@ -269,6 +293,7 @@ export async function reconcilePromotionPr({
   const body = buildPromotionPrBody({
     base,
     head,
+    commit,
     commits,
     behindBy,
     versions,
@@ -383,6 +408,7 @@ function parseCliArgs(argv) {
     repo: process.env.GITHUB_REPOSITORY ?? '',
     base: 'main',
     head: 'nightly',
+    commit: '',
     label: DEFAULT_LABEL,
     versionsFile: '',
     buttonmashFile: '',
@@ -400,6 +426,7 @@ function parseCliArgs(argv) {
     else if (arg === '--repo' && argv[i + 1]) opts.repo = argv[++i];
     else if (arg === '--base' && argv[i + 1]) opts.base = argv[++i];
     else if (arg === '--head' && argv[i + 1]) opts.head = argv[++i];
+    else if (arg === '--commit' && argv[i + 1]) opts.commit = argv[++i];
     else if (arg === '--label' && argv[i + 1]) opts.label = argv[++i];
     else if (arg === '--versions-file' && argv[i + 1]) opts.versionsFile = argv[++i];
     else if (arg === '--buttonmash-file' && argv[i + 1]) opts.buttonmashFile = argv[++i];
@@ -416,7 +443,7 @@ if (isCommand(import.meta)) {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) {
     console.log(
-      'Usage: node scripts/nightly-promo.mjs --repo <owner/repo> [--base main] [--head nightly] [--versions-file <json>] [--buttonmash-file <json>] [--body-out <file>] [--dry-run]'
+      'Usage: node scripts/nightly-promo.mjs --repo <owner/repo> [--base main] [--head nightly] [--commit <sha>] [--versions-file <json>] [--buttonmash-file <json>] [--body-out <file>] [--dry-run]'
     );
   } else {
     void reconcilePromotionPr({
@@ -424,6 +451,7 @@ if (isCommand(import.meta)) {
       token: process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '',
       base: opts.base,
       head: opts.head,
+      commit: opts.commit,
       label: opts.label,
       versions: readJsonIfExists(opts.versionsFile),
       buttonmash: readJsonIfExists(opts.buttonmashFile),
@@ -437,6 +465,10 @@ if (isCommand(import.meta)) {
         if (result.action === 'skipped_up_to_date') {
           console.log(
             `No commits ahead in ${opts.base}..${opts.head}; skipped opening a Promotion PR.`
+          );
+        } else if (result.action === 'skipped_moved_on') {
+          console.log(
+            `::notice title=Promotion PR not changed::${opts.head} has newer commits than ${result.commit}.`
           );
         } else if (result.action === 'dry_run') {
           console.log(result.title);

@@ -75,8 +75,9 @@ RUN pnpm --filter @panoptes/api --filter @panoptes/scanner --filter @panoptes/wo
 # (defaulting to latest, overridable via *_VERSION ARGs) and verifies every download against
 # the release asset's live SHA-256 digest before extracting to /engines/ and writing
 # /engines/versions.json. Only the optional scanner stage copies them; the default runtime
-# image for the API and worker never includes them.
-FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS engines
+# image for the API and worker never includes them. The stage runs on the build machine's own
+# platform, because Node can crash under emulation and nothing here runs a downloaded binary.
+FROM --platform=$BUILDPLATFORM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS engines
 ARG TARGETARCH
 ARG SCANNER_CACHE_BUST=
 ARG OPENGREP_VERSION=latest
@@ -131,12 +132,14 @@ RUN set -eu; \
   printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s bookworm main\ndeb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
     "$snapshot" "$snapshot" > /etc/apt/sources.list; \
   apt-get update; \
-  apt-get install --yes --no-install-recommends git ca-certificates; \
+  apt-get install --yes --no-install-recommends git ca-certificates bubblewrap=0.8.0-2+deb12u1; \
   rm -rf /var/lib/apt/lists/*; \
   rm -f /etc/apt/apt.conf.d/99bootstrap-ca /tmp/node-ca.crt; \
-  test "$(git --version)" = "git version 2.39.5"
+  test "$(git --version)" = "git version 2.39.5"; \
+  test "$(bwrap --version)" = "bubblewrap 0.8.0"
 COPY --from=engines --chown=root:node --chmod=u=rX,g=rX,o= /engines/opengrep /engines/gitleaks /engines/kingfisher /engines/trivy /engines/syft /engines/osv-scanner /engines/zizmor /engines/actionlint /engines/nuclei /usr/local/bin/
 COPY --from=engines --chown=root:node --chmod=u=r,g=r,o= /engines/versions.json /opt/desk/scanner-versions.json
+COPY --from=dependencies --chown=root:node --chmod=u=rX,g=rX,o= /usr/local/lib/pnpm/ /usr/local/lib/pnpm/
 COPY --chown=root:node --chmod=u=rX,g=rX,o= rules/opengrep/ rules/opengrep/
 ENV PANOPTES_SCANNER_OPENGREP_BIN=/usr/local/bin/opengrep \
   PANOPTES_SCANNER_GITLEAKS_BIN=/usr/local/bin/gitleaks \
@@ -153,7 +156,8 @@ COPY --from=build --chown=root:node --chmod=u=rX,g=rX,o= /src/vendor/cloudflare-
 COPY --from=build --chown=root:node --chmod=u=r,g=r,o= /src/LICENSE /src/apps/site/dist/NOTICE.txt ./
 COPY --chown=root:node --chmod=u=r,g=r,o= certs/supabase-ca.crt certs/supabase-ca.crt
 # Ownership and mode carry over when the scanner creates its empty scratch volume.
-RUN install -d -m 0700 -o node -g node /var/lib/panoptes/scratch
+RUN ln -s /usr/local/lib/pnpm/pnpm /usr/local/bin/pnpm && \
+  install -d -m 0700 -o node -g node /var/lib/panoptes/scratch
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD ["node", "-e", "const s=require('node:fs').statSync('/tmp/desk-scanner-ready',{throwIfNoEntry:false});process.exit(s&&Date.now()-s.mtimeMs<150000?0:1)"]
 USER node

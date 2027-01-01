@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SiteAnalytics } from '../analytics.js';
 import type { Account, ApiClient } from '../api.js';
 import { AppContext } from '../ui.js';
-import { RedteamPanel } from './redteam.js';
+import { parseOffensiveSteps, RedteamPanel } from './redteam.js';
 import type { RedteamWorkflowItem } from './redteam-api.js';
 import {
   redteamAgentRunItemSchema,
@@ -148,16 +148,39 @@ describe('red-team browser contracts', () => {
       scopes: [],
       principals: [],
       surfaces: [],
+      surfaces_next_cursor: 'surfaces-page',
       checks: [],
+      checks_next_cursor: 'checks-page',
       evidence: [],
+      evidence_next_cursor: 'evidence-page',
       agent_runs: [],
       agent_runs_next_cursor: 'next-page',
       findings: [],
+      findings_next_cursor: 'findings-page',
       artifacts: [],
+      artifacts_next_cursor: 'artifacts-page',
       metrics: { todo: 0, pass: 0, finding: 0, blocked: 0, na: 0, pending_agents: 0 },
       truncated: false,
     });
     expect(parsed.agent_runs_next_cursor).toBe('next-page');
+    expect(parsed.surfaces_next_cursor).toBe('surfaces-page');
+    expect(parsed.checks_next_cursor).toBe('checks-page');
+    expect(parsed.evidence_next_cursor).toBe('evidence-page');
+    expect(parsed.findings_next_cursor).toBe('findings-page');
+    expect(parsed.artifacts_next_cursor).toBe('artifacts-page');
     expect(parsed.workflow.spent_micros).toBe(maximum);
+  });
+
+  it('accepts the documented exploit-chain method/path input without output wrappers', () => {
+    expect(
+      parseOffensiveSteps('[{"method":"POST","path":"/api/login","body_template":"{}"}]')
+    ).toEqual([{ method: 'POST', path: '/api/login', body_template: '{}' }]);
+    expect(() => parseOffensiveSteps('[]')).toThrow();
+    expect(() => parseOffensiveSteps('[{"method":"TRACE","path":"/api/login"}]')).toThrow();
+    expect(() =>
+      parseOffensiveSteps(
+        JSON.stringify(Array.from({ length: 9 }, () => ({ method: 'GET', path: '/' })))
+      )
+    ).toThrow();
   });
 });

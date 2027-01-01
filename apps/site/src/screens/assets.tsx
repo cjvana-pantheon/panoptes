@@ -23,7 +23,7 @@ import {
   useApp,
 } from '../ui.js';
 import { outside } from './workflow-ui.js';
-import { KpiStrip, StatusPill } from './parity-ui.js';
+import { KpiStrip, StatusPill, kpi } from './parity-ui.js';
 import './parity.css';
 
 export const assetSchema = z.object({
@@ -120,14 +120,14 @@ export function AssetsScreen(): ReactNode {
       <KpiStrip
         label="Assets on this page"
         items={[
-          { term: 'Shown', value: items.length },
-          { term: 'Kinds', value: byKind.size },
-          { term: 'Repositories', value: byKind.get('repo') ?? 0 },
+          { term: 'Shown', ...kpi(state.data !== null, items.length) },
+          { term: 'Kinds', ...kpi(state.data !== null, byKind.size) },
+          { term: 'Repositories', ...kpi(state.data !== null, byKind.get('repo') ?? 0) },
           {
             term: 'Domains & sites',
-            value: (byKind.get('domain') ?? 0) + (byKind.get('site') ?? 0),
+            ...kpi(state.data !== null, (byKind.get('domain') ?? 0) + (byKind.get('site') ?? 0)),
           },
-          { term: 'Edge functions', value: byKind.get('edge_function') ?? 0 },
+          { term: 'Edge functions', ...kpi(state.data !== null, byKind.get('edge_function') ?? 0) },
         ]}
       />
 

@@ -7,6 +7,7 @@ import type { Job } from '@panoptes/core';
 import type { FetchedBranch } from '../inventory/git.js';
 import type { JobContext } from '../loop.js';
 import { importOpenApiDocuments, queueAutomaticWork, redteamMap } from './map.js';
+import { importOpenApiSurface, MAX_OPENAPI_SURFACES } from '../dogfood/surface.js';
 
 const COMMIT_A = 'a'.repeat(40);
 const COMMIT_B = 'b'.repeat(40);
@@ -64,6 +65,153 @@ async function seedSourceWorkflow(owner: Sql) {
 }
 
 describe('red-team deterministic source mapping', () => {
+  it('bounds OpenAPI expansion before operation input allocation', () => {
+    let allocations = 0;
+    const operation = {
+      get requestBody() {
+        allocations += 1;
+        return { content: { 'application/json': { schema: { type: 'string' } } } };
+      },
+    };
+    const result = importOpenApiSurface(
+      {
+        openapi: '3.0.0',
+        servers: Array.from({ length: 100 }, (_, i) => ({ url: `https://host-${i}.example.test` })),
+        paths: { '/first': { get: operation }, '/second': { get: operation } },
+      },
+      [],
+      { maxSurfaces: 3 }
+    );
+    expect(result.surfaces).toHaveLength(3);
+    expect(allocations).toBe(1);
+    expect(result.stats.truncated).toBe(true);
+  });
+
+  it('bounds nested OpenAPI metadata before copying it across servers', () => {
+    let schemas = 0;
+    const parameters = Array.from({ length: 1000 }, (_, index) => ({
+      name: `field-${index}`,
+      in: 'header',
+      get schema() {
+        schemas += 1;
+        return { type: 'string' };
+      },
+    }));
+    Object.defineProperty(parameters, 100, {
+      get() {
+        throw new Error('parameter budget bypassed');
+      },
+    });
+    const tags = Array.from({ length: 1000 }, (_, index) => `tag-${index}`);
+    Object.defineProperty(tags, 40, {
+      get() {
+        throw new Error('tag budget bypassed');
+      },
+    });
+    const document = {
+      openapi: '3.0.0',
+      servers: [{ url: 'https://first.example.test' }, { url: 'https://second.example.test' }],
+      security: Array.from({ length: 1000 }, (_, index) => ({ [`scheme-${index}`]: [] })),
+      paths: { '/bounded': { get: { parameters, tags } } },
+    };
+    const result = importOpenApiSurface(document, [], {
+      maxInputs: 100,
+      maxTags: 40,
+      maxSchemes: 40,
+    });
+    expect(result.surfaces).toHaveLength(2);
+    expect(schemas).toBe(100);
+    for (const entry of result.surfaces) {
+      expect(entry.inputs).toHaveLength(100);
+      expect(entry.tags).toHaveLength(40);
+      expect(entry.securitySchemes).toHaveLength(40);
+    }
+    expect(result.stats.truncated).toBe(true);
+    const generic = importOpenApiSurface(
+      {
+        openapi: '3.0.0',
+        paths: {
+          '/full': {
+            get: {
+              parameters: Array.from({ length: 150 }, (_, index) => ({
+                name: `field-${index}`,
+                in: 'query',
+              })),
+              tags: Array.from({ length: 50 }, (_, index) => `tag-${index}`),
+            },
+          },
+        },
+      },
+      []
+    );
+    expect(generic.surfaces[0]?.inputs).toHaveLength(150);
+    expect(generic.surfaces[0]?.tags).toHaveLength(51);
+    expect(generic.stats.truncated).toBe(false);
+  });
+
+  it('bounds OpenAPI body fields, required arrays and overlong locations honestly', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'redteam-map-nested-'));
+    try {
+      const properties = Object.fromEntries(
+        Array.from({ length: 150 }, (_, index) => [`body-${index}`, { type: 'string' }])
+      );
+      await writeFile(
+        join(directory, 'openapi.json'),
+        JSON.stringify({
+          openapi: '3.0.0',
+          paths: {
+            '/body': {
+              post: {
+                summary: 'Synthetic report note. '.repeat(300),
+                requestBody: {
+                  content: {
+                    'application/json': {
+                      schema: { type: 'object', properties, required: Object.keys(properties) },
+                    },
+                  },
+                },
+              },
+            },
+            [`/${'x'.repeat(2500)}`]: { get: {} },
+          },
+        })
+      );
+      const result = await importOpenApiDocuments(
+        directory,
+        '00000000-0000-4000-8000-000000000001',
+        null,
+        new Date().toISOString()
+      );
+      expect(result.entries).toHaveLength(1);
+      expect(result.entries[0]?.value.params).toHaveLength(100);
+      expect(String(result.entries[0]?.value.note)).toHaveLength(4000);
+      expect(result.truncated).toBe(true);
+      expect(result.skipped).toBeGreaterThan(0);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('applies one OpenAPI expansion cap across source documents', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'redteam-map-bound-'));
+    try {
+      const paths = Object.fromEntries(
+        Array.from({ length: MAX_OPENAPI_SURFACES + 1 }, (_, i) => [`/route-${i}`, { get: {} }])
+      );
+      await writeFile(join(directory, 'openapi.json'), JSON.stringify({ openapi: '3.0.0', paths }));
+      const result = await importOpenApiDocuments(
+        directory,
+        '00000000-0000-4000-8000-000000000001',
+        null,
+        new Date().toISOString()
+      );
+      expect(result.entries).toHaveLength(MAX_OPENAPI_SURFACES);
+      expect(result.truncated).toBe(true);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('imports a synthetic OpenAPI route without executing repository code', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'redteam-map-'));
     try {
@@ -176,6 +324,39 @@ describe('red-team deterministic source mapping', () => {
         expect(
           await scanner`select id from redteam_checks where workflow_id = ${workflowId}`
         ).not.toEqual([]);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }));
+
+  it('publishes no mapped state after the job is cancelled during cleanup', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seedSourceWorkflow(owner);
+      const directory = await mkdtemp(join(tmpdir(), 'redteam-map-cancel-'));
+      const controller = new AbortController();
+      const source = fakeFetch(COMMIT_A);
+      source.cleanup = () => {
+        controller.abort();
+        return Promise.resolve();
+      };
+      try {
+        const handler = redteamMap({
+          scratchDir: directory,
+          fetchBranch: () => Promise.resolve(source),
+        });
+        await expect(
+          handler(mapJob(workflowId), { ...mapContext(scanner), signal: controller.signal })
+        ).rejects.toThrow();
+        expect(
+          await scanner`select id from redteam_surfaces where workflow_id = ${workflowId}`
+        ).toHaveLength(0);
+        expect(
+          await scanner`select id from redteam_evidence where workflow_id = ${workflowId}`
+        ).toHaveLength(0);
+        expect(await scanner`select id from scan_jobs`).toHaveLength(0);
+        expect(await scanner`select stage from redteam_workflows where id = ${workflowId}`).toEqual(
+          [{ stage: 'mapping' }]
+        );
       } finally {
         await rm(directory, { recursive: true, force: true });
       }

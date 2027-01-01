@@ -162,7 +162,7 @@ spec:
     - metadata:
         name: data
         labels:
-          {{- include "panoptes.componentLabels" (dict "root" . "component" "postgresql") | nindent 10 }}
+          {{- include "panoptes.postgresqlClaimLabels" . | nindent 10 }}
       spec:
         accessModes:
           {{- toYaml .Values.postgresql.persistence.accessModes | nindent 10 }}

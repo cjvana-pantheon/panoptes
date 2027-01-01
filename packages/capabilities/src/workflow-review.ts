@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { auditText, writeAudit } from './audit.js';
 import { actingAccountId } from './call-events.js';
 import {
+  type Actor,
   actorAllows,
   CURSOR_TIME_FORMAT,
   cursorSchema,
@@ -37,6 +38,16 @@ export const terms = z.strictObject({
   reason: note,
   days: z.int().min(1).max(EXCEPTION_MAX_DAYS),
 });
+
+/**
+ * The rows of `workflow_exceptions x` that `actor` may read: administrators the whole register,
+ * everyone else and their tokens only what that account asked for.
+ */
+export function readableExceptionsSql(db: TransactionSql, actor: Actor) {
+  return actorAllows(actor, 'admin')
+    ? db`true`
+    : db`x.requested_by_account_id = ${actingAccountId(actor)}::uuid`;
+}
 
 function validateRiskTerms(
   severity: Severity,
@@ -338,8 +349,7 @@ const history = defineCapability({
     const soon14Cutoff = new Date(at.getTime() + 14 * DAY_MS);
 
     const scopeWhere = db`
-      where true
-      ${team ? db`` : db`and x.requested_by_account_id = ${caller}::uuid`}
+      where ${readableExceptionsSql(db, actor)}
       ${q.finding_id ? db`and x.finding_id = ${q.finding_id}::uuid` : db``}`;
 
     const [rows, [counts]] = await Promise.all([

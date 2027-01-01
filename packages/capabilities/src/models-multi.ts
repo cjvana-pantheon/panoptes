@@ -26,6 +26,7 @@ import {
   type ModelRefusal,
   type PreparedModelCall,
   type ModelSettingsRow,
+  type ModelUsage,
   PanoptesError,
   defaultProviderZdrEnforced,
   effectiveModelProfiles,
@@ -389,6 +390,47 @@ function refusalError(refusal: ModelRefusal): ModelCallError {
 export interface MultiModelCallInput<T> extends ModelCallInput<T> {
   /** Throw to abort before send; the transaction rolls back every reservation write. */
   readonly reserve?: (tx: TransactionSql, call: PreparedModelCall<T>) => Promise<void>;
+  /** Persist only billing metadata before settlement, so a workflow can retry a failed write. */
+  readonly persistSettlement?: (settlement: MultiModelSettlement) => Promise<void>;
+}
+
+export interface MultiModelSettlement {
+  readonly callId: string;
+  readonly state: 'settled' | 'released' | 'failed';
+  readonly usage: ModelUsage | null;
+  readonly error: ModelCallError | null;
+  readonly finishedAt: string;
+}
+
+/** Idempotent replay of billing metadata; this never calls a model provider. */
+export async function recordMultiModelSettlement(
+  db: Db,
+  settlement: MultiModelSettlement
+): Promise<unknown> {
+  const finished = new Date(settlement.finishedAt);
+  if (settlement.state === 'settled')
+    return settleModelCall(db, settlement.callId, settlement.usage, finished, settlement.error);
+  if (settlement.error === null) throw new Error('A refused model call requires an error class.');
+  const closed = await (settlement.state === 'released'
+    ? releaseModelCall(db, settlement.callId, settlement.error, finished)
+    : failModelCall(db, settlement.callId, settlement.error, finished));
+  if (closed) return true;
+  // The global reaper may have conservatively charged an older pending reservation at its
+  // bound. A durable unsent/no-charge answer can then replace that abandoned bound with zero.
+  return settleModelCall(
+    db,
+    settlement.callId,
+    {
+      modelUsed: null,
+      tokensIn: null,
+      tokensOut: null,
+      tokensCached: null,
+      costMicros: 0,
+      providerRequestId: null,
+    },
+    finished,
+    settlement.error
+  );
 }
 
 /**
@@ -470,6 +512,23 @@ export async function runMultiModelCallTracked<T>(
       const locked = modelSettingsFromRow(lockedRaw);
       if (!locked.enabled) {
         return { ok: false, refusal: { kind: 'disabled', reason: 'switched_off' }, id: null };
+      }
+      const currentProfile = effectiveModelProfiles(
+        modelProfileOverridesSchema.parse(locked.profiles)
+      )[request.profile];
+      if (JSON.stringify(currentProfile) !== JSON.stringify(profile)) {
+        // A settings save can change models, routing or the per-call cap while the prepared
+        // request waits for the spend lock. Let the next job prepare under that current policy.
+        return {
+          ok: false,
+          refusal: {
+            kind: 'provider_error',
+            class: 'invalid_setting',
+            status: null,
+            retryAfterMs: null,
+          },
+          id: null,
+        };
       }
       if (!(await isProviderZdrEnforced(tx, provider.name, provider))) {
         return { ok: false, refusal: { kind: 'disabled', reason: 'zdr_not_enforced' }, id: null };
@@ -582,13 +641,31 @@ export async function runMultiModelCallTracked<T>(
         ? 'unexpected_model'
         : null;
 
-  const record = async (): Promise<unknown> => {
-    if (outcome.ok) return settleModelCall(db, reservation.id, usage, finished, anomaly);
-    const error = refusalError(outcome.refusal);
-    if (!outcome.charge.sent) return releaseModelCall(db, reservation.id, error, finished);
-    if (outcome.charge.charge === 'none') return failModelCall(db, reservation.id, error, finished);
-    return settleModelCall(db, reservation.id, usage, finished, anomaly ?? error);
+  const settlement: MultiModelSettlement = {
+    callId: reservation.id,
+    state:
+      outcome.ok || (outcome.charge.sent && outcome.charge.charge !== 'none')
+        ? 'settled'
+        : outcome.charge.sent
+          ? 'failed'
+          : 'released',
+    // Do not copy the result object: it also contains untrusted draft output.
+    usage:
+      usage === null
+        ? null
+        : {
+            modelUsed: usage.modelUsed,
+            tokensIn: usage.tokensIn,
+            tokensOut: usage.tokensOut,
+            tokensCached: usage.tokensCached,
+            costMicros: usage.costMicros,
+            providerRequestId: usage.providerRequestId,
+          },
+    error: outcome.ok ? anomaly : (anomaly ?? refusalError(outcome.refusal)),
+    finishedAt: finished.toISOString(),
   };
+  if (input.persistSettlement) await input.persistSettlement(settlement);
+  const record = () => recordMultiModelSettlement(db, settlement);
   await record().catch(() => record().catch(() => undefined));
 
   return { outcome, callId: reservation.id, reserved: true, boundMicros: call.boundMicros };

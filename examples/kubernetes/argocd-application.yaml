@@ -27,7 +27,7 @@ spec:
   project: default
   source:
     repoURL: oci://ghcr.io/eventools-io/charts/panoptes
-    targetRevision: 1.5.0
+    targetRevision: 2.1.0
     path: .
     helm:
       releaseName: panoptes

@@ -124,12 +124,14 @@ function explicitPrivateScope(
     } catch {
       continue;
     }
-    if (rule.cidr !== undefined && isIP(host) !== 0) {
+    if (
+      isIP(host) !== 0 &&
+      (rule.cidr !== undefined || (rule.host !== undefined && isIP(rule.host) !== 0))
+    ) {
       const target = { host, port, path: url.pathname };
       if (redteamScopeAllows([{ pattern: scope.pattern, exclude: false }], target).allowed)
         return true;
     }
-    if (rule.host === host && isIP(host) !== 0) return true;
     if (
       environment === 'local' &&
       (host === 'localhost' || host === '127.0.0.1' || host === '::1') &&
@@ -175,11 +177,13 @@ async function defaultRequest(options: RedteamRequestOptions): Promise<RedteamRe
     const finish = (response: RedteamResponse): void => {
       if (settled) return;
       settled = true;
+      clearTimeout(deadline);
       resolve(response);
     };
     const fail = (error: Error): void => {
       if (settled) return;
       settled = true;
+      clearTimeout(deadline);
       reject(error);
     };
     const common = {
@@ -235,6 +239,12 @@ async function defaultRequest(options: RedteamRequestOptions): Promise<RedteamRe
       : http.request(common, collectResponse);
     request.on('timeout', () => request.destroy(new Error('probe timeout')));
     request.on('error', fail);
+    // Socket timeouts reset on every byte. A total deadline also bounds a target that keeps
+    // the connection alive by sending a slow stream below the body cap.
+    const deadline = setTimeout(
+      () => request.destroy(new Error('probe timeout')),
+      options.timeoutMs
+    );
     request.end(options.body);
   });
 }
@@ -310,6 +320,8 @@ async function updateCheckOutcome(
     update redteam_checks set status = ${status}, note = ${note}, unblock_reason = ${unblockReason},
       updated_at = ${now}
     where id = ${check.id} and status = ${check.status} and review_status = ${check.review_status}
+      and note is not distinct from ${check.note}
+      and unblock_reason is not distinct from ${check.unblock_reason}
     returning status`;
   if (updated) return updated.status;
   const [current] = await db<{ status: string }[]>`
@@ -401,7 +413,7 @@ function sanitizeResponseHeader(name: string, value: string): string {
     }
   }
   return value.replace(
-    /\b((?:token|secret|credential|authorization|code|key|password|passwd|signature|nonce)\s*=\s*)[^\s,;]+/gi,
+    /\b((?:token|secret|credential|authorization|code|key|password|passwd|signature|nonce)\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi,
     '$1[redacted]'
   );
 }
@@ -661,7 +673,13 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
             'The shared per-host request rate limit was exhausted; no request was sent.';
           break;
         }
-        const [finalWorkflowRows, finalScopeRows, finalSurfaceRows] = await Promise.all([
+        const [
+          finalWorkflowRows,
+          finalScopeRows,
+          finalSurfaceRows,
+          finalCheckRows,
+          finalPrincipalRows,
+        ] = await Promise.all([
           ctx.db<z.output<typeof workflowRow>[]>`
             select * from redteam_workflows where id = ${workflow.id}`,
           ctx.db<z.output<typeof scopeRow>[]>`
@@ -669,6 +687,21 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
           ctx.db<{ review_status: string }[]>`
             select review_status from redteam_surfaces
             where id = ${surface.id} and workflow_id = ${workflow.id}`,
+          ctx.db<
+            {
+              status: string;
+              review_status: string;
+              note: string | null;
+              unblock_reason: string | null;
+            }[]
+          >`
+            select status, review_status, note, unblock_reason from redteam_checks
+            where id = ${check.id} and workflow_id = ${workflow.id}`,
+          principal === null
+            ? Promise.resolve([])
+            : ctx.db<{ authorization_fingerprint: string | null }[]>`
+                select authorization_fingerprint from redteam_principals
+                where id = ${principal.id} and workflow_id = ${workflow.id}`,
         ]);
         const finalRawWorkflow = finalWorkflowRows[0];
         if (!finalRawWorkflow) {
@@ -676,6 +709,14 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
           break;
         }
         const finalWorkflow = workflowRow.parse(finalRawWorkflow);
+        if (
+          finalWorkflow.rate_limit !== freshWorkflow.rate_limit ||
+          finalWorkflow.environment !== freshWorkflow.environment
+        ) {
+          blockedReason =
+            'The workflow request policy changed during admission; no request was sent.';
+          break;
+        }
         if (
           !finalWorkflow.write_acknowledged ||
           (finalWorkflow.execution_mode === 'agents' && input.manual !== true) ||
@@ -691,12 +732,18 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
           excluded = true;
           break;
         }
-        const finalAdmission = redteamScopeAllows(
-          finalScopeRows.map((row) => scopeRow.parse(row)),
-          target.toString()
-        );
+        const finalScopes = finalScopeRows.map((row) => scopeRow.parse(row));
+        const finalAdmission = redteamScopeAllows(finalScopes, target.toString());
         if (!finalAdmission.allowed) {
           blockedReason = `Target is ${finalAdmission.reason}; no request was sent.`;
+          break;
+        }
+        if (
+          !explicitPrivateScope(finalScopes, target, finalWorkflow.environment) &&
+          addresses.some((entry) => isPrivateAddress(entry.address))
+        ) {
+          blockedReason =
+            'The private-address scope changed before the request; no request was sent.';
           break;
         }
         const finalSurfaceRow = finalSurfaceRows[0];
@@ -709,6 +756,29 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
           finalSurfaceRow.review_status === 'rejected'
         ) {
           blockedReason = 'The surface review changed before the request; no request was sent.';
+          break;
+        }
+        const finalCheck = finalCheckRows[0];
+        if (
+          finalCheck === undefined ||
+          finalCheck.status !== check.status ||
+          finalCheck.review_status !== check.review_status ||
+          finalCheck.note !== check.note ||
+          finalCheck.unblock_reason !== check.unblock_reason
+        ) {
+          blockedReason = 'The check review changed before the request; no request was sent.';
+          break;
+        }
+        if (
+          principal !== null &&
+          finalPrincipalRows[0]?.authorization_fingerprint !== principal.authorization_fingerprint
+        ) {
+          blockedReason =
+            'The principal authorization changed before the request; no request was sent.';
+          break;
+        }
+        if (ctx.signal.aborted) {
+          blockedReason = 'The probe was cancelled before dispatch; no request was sent.';
           break;
         }
         try {

@@ -2,6 +2,7 @@
 // string or a fragment in the address.
 
 import { captureComputer } from './connection.js';
+import { resolveRoute } from './routes.js';
 import { useSyncExternalStore } from 'react';
 
 const listeners = new Set<() => void>();
@@ -33,6 +34,32 @@ export function navigate(
   if (options.replace === true) window.history.replaceState(state, '', path);
   else window.history.pushState(state, '', path);
   notify();
+}
+
+/**
+ * Shows Sign in in place of this page. With `keepPage`, the page's path (never its query, screen
+ * state or account) rides in this history entry so sign-in can return to it. That keeps it in this
+ * tab and out of the address and browser storage. A second refusal keeps the first page.
+ */
+export function openSignin({ keepPage }: { keepPage: boolean }): void {
+  const { pathname } = window.location;
+  if (keepPage && pathname === '/signin') return;
+  window.history.replaceState(keepPage ? { next: pathname } : null, '', '/signin');
+  notify();
+}
+
+/** The page `openSignin` kept in this history entry. Check it with `returnPath` before use. */
+export function keptPage(): unknown {
+  const state: unknown = window.history.state;
+  return typeof state === 'object' && state !== null && 'next' in state ? state.next : null;
+}
+
+/** Where to go after sign-in: the kept page when this account can open it, otherwise Rundown. */
+export function returnPath(next: unknown, admin: boolean): string {
+  // A second slash would make the browser read the first part as a host.
+  if (typeof next !== 'string' || !/^\/(?!\/)/.test(next)) return '/';
+  const { name } = resolveRoute(next, admin);
+  return name === 'missing' || name === 'denied' ? '/' : next;
 }
 
 /** The current pathname, re-rendering on every navigation. */

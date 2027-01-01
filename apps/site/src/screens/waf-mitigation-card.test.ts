@@ -36,6 +36,7 @@ import {
   validateRetireReason,
   wafSimulateClientSchema,
   wafSuggestClientSchema,
+  withMitigationKind,
   type MitigationTelemetryClient,
   type MitigationViewClient,
   type WafSimulateClient,
@@ -318,6 +319,9 @@ const SAMPLE_RECORDED_MITIGATION: MitigationViewClient = {
   expires_at: '2027-01-03T12:00:00.000Z',
   retired_at: null,
   retirement_reason: null,
+  checked_at: null,
+  checked_by_account_id: null,
+  check_evidence: null,
   expiring_soon: true,
   expired: false,
   waf_cleanup_needed: false,
@@ -763,6 +767,7 @@ describe('Smart WAF Mitigation Card schemas, helpers, and rendering', () => {
     expect(nonApplicableHtml).toContain('Leaked credentials in git history cannot be mitigated');
     expect(nonApplicableHtml).toContain('Create root-cause remediation follow-up');
     expect(nonApplicableHtml).toContain('Copy remediation ticket (Jira / GitHub / Linear)');
+    expect(nonApplicableHtml).toContain('Record a temporary control');
     expect(nonApplicableHtml).not.toContain('Copy rule');
     expect(nonApplicableHtml).not.toContain('Audit / Log first');
 
@@ -787,6 +792,7 @@ describe('Smart WAF Mitigation Card schemas, helpers, and rendering', () => {
         onCopyRule: vi.fn(),
         onCheckTelemetry: vi.fn(),
         onUpdateMode: vi.fn(),
+        onRequestCheck: vi.fn(),
         onRequestRetire: vi.fn(),
       })
     );
@@ -814,6 +820,7 @@ describe('Smart WAF Mitigation Card schemas, helpers, and rendering', () => {
         onCopyRule: vi.fn(),
         onCheckTelemetry: vi.fn(),
         onUpdateMode: vi.fn(),
+        onRequestCheck: vi.fn(),
         onRequestRetire: vi.fn(),
       })
     );
@@ -852,6 +859,80 @@ describe('Smart WAF Mitigation Card schemas, helpers, and rendering', () => {
     expect(cardHtml).toContain('col-start-1');
     expect(cardHtml).toContain('ph-no-capture');
     expect(cardHtml).toContain('Temporary mitigation only -- not a remediation.');
+  });
+
+  it('records and lists a host control without WAF vendors, telemetry or wording', () => {
+    const webDraft = buildMitigationCreateDraft(
+      SAMPLE_APPLICABLE_SUGGESTION,
+      SAMPLE_APPLICABLE_SUGGESTION.rules[0]!,
+      'audit'
+    );
+    // A provider template does not describe a host control. Text that someone typed stays.
+    expect(
+      withMitigationKind(webDraft, 'seccomp_profile', SAMPLE_APPLICABLE_SUGGESTION)
+    ).toMatchObject({
+      mitigation_kind: 'seccomp_profile',
+      provider: 'other',
+      rule_name: '',
+      rule_expression: '',
+      coverage_gaps: [],
+    });
+    const typed = { ...webDraft, rule_name: 'deny-ptrace', rule_expression: 'SCMP_ACT_ERRNO' };
+    expect(
+      withMitigationKind(typed, 'seccomp_profile', SAMPLE_APPLICABLE_SUGGESTION)
+    ).toMatchObject({ provider: 'other', rule_name: 'deny-ptrace' });
+    expect(withMitigationKind(webDraft, 'rate_limit', SAMPLE_APPLICABLE_SUGGESTION)).toEqual({
+      ...webDraft,
+      mitigation_kind: 'rate_limit',
+    });
+    expect(
+      buildMitigationCreateDraft(SAMPLE_NON_APPLICABLE_SUGGESTION, null, 'audit')
+    ).toMatchObject({ mitigation_kind: 'host_firewall', provider: 'other' });
+
+    const control: MitigationViewClient = {
+      ...SAMPLE_RECORDED_MITIGATION,
+      mitigation_kind: 'host_firewall',
+      provider: 'other',
+      rule_name: { untrusted: true, text: 'block-metadata' },
+      coverage_gaps: [],
+      rollout_notes: null,
+    };
+    const list = (item: MitigationViewClient, canWrite = true): string =>
+      renderInApp(
+        createElement(RecordedMitigationsList, {
+          items: [item],
+          findingStatus: 'fixed',
+          canWrite,
+          modeActionBusy: false,
+          activeMitigationId: null,
+          telemetryById: {},
+          telemetryLoadingId: null,
+          telemetryErrorById: {},
+          onCopyRule: vi.fn(),
+          onCheckTelemetry: vi.fn(),
+          onUpdateMode: vi.fn(),
+          onRequestCheck: vi.fn(),
+          onRequestRetire: vi.fn(),
+        })
+      );
+    const unchecked = list(control);
+    expect(unchecked).toContain('Host firewall');
+    expect(unchecked).toContain('Not checked in this mode yet');
+    expect(unchecked).toContain('Record a check');
+    expect(unchecked).toContain('Retire control');
+    expect(unchecked).not.toContain('WAF');
+
+    const checked: MitigationViewClient = {
+      ...control,
+      checked_at: '2026-12-28T09:30:00.000Z',
+      checked_by_account_id: FOLLOWUP_ID,
+      check_evidence: { untrusted: true, text: 'The probe timed out.' },
+    };
+    expect(list(checked)).toContain('28 Dec 2026, 09:30 UTC');
+    expect(list(checked)).toContain('The probe timed out.');
+    expect(list(checked, false)).not.toContain('Record a check');
+    expect(list({ ...checked, expired: true })).not.toContain('Record a check');
+    expect(list({ ...control, rule_mode: 'retired' })).not.toContain('Last check');
   });
 
   it('stays strictly ASCII-only, free of raw hex/rgb colors, keyboard-focusable pre blocks, uses copyTextSafely, and wires findings-detail grid safely', () => {

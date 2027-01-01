@@ -21,12 +21,26 @@ export type MitigationClassification = typeof MITIGATION_CLASSIFICATION;
 export const MITIGATION_DISCLAIMER =
   'Temporary edge mitigation only. A WAF or edge rule reduces immediate external exposure while engineering implements a root-cause fix; it does not remediate underlying code or configuration defects, does not close this finding, and does not pause remediation SLA clocks. Start in audit/log mode, enforce a bounded expiry, and retire the rule after the underlying fix is verified.';
 
+/** Controls on a host or in a cluster. No WAF vendor runs them and no web log shows them. */
+export const HOST_MITIGATION_LABELS = {
+  seccomp_profile: 'Seccomp profile',
+  host_firewall: 'Host firewall',
+  k8s_network_policy: 'Kubernetes network policy',
+} as const;
+export type HostMitigationKind = keyof typeof HOST_MITIGATION_LABELS;
+export function isHostMitigationKind(kind: string): kind is HostMitigationKind {
+  return Object.hasOwn(HOST_MITIGATION_LABELS, kind);
+}
+
 export const MITIGATION_KINDS = [
   'waf_rule',
   'rate_limit',
   'edge_block',
   'feature_flag',
   'network_acl',
+  'seccomp_profile',
+  'host_firewall',
+  'k8s_network_policy',
 ] as const;
 export type MitigationKind = (typeof MITIGATION_KINDS)[number];
 export const mitigationKindSchema = z.enum(MITIGATION_KINDS);
@@ -237,6 +251,9 @@ const findingMitigationRow = z.object({
   expires_at: time,
   retired_at: time.nullable(),
   retirement_reason: text.nullable(),
+  checked_at: time.nullable(),
+  checked_by_account_id: uuid.nullable(),
+  check_evidence: text.nullable(),
   created_by_kind: z.enum(ACTOR_KINDS),
   created_by_id: uuid.nullable(),
   created_at: time,
@@ -251,6 +268,7 @@ export const findingMitigationSchema = findingMitigationRow.extend({
   rollout_notes: optionalOutside,
   deployed_reference: optionalOutside,
   retirement_reason: optionalOutside,
+  check_evidence: optionalOutside,
 });
 export type FindingMitigation = z.output<typeof findingMitigationSchema>;
 
@@ -265,6 +283,7 @@ export function findingMitigationFromRow(this: void, input: unknown): FindingMit
     rollout_notes: mark(row.rollout_notes),
     deployed_reference: mark(row.deployed_reference),
     retirement_reason: mark(row.retirement_reason),
+    check_evidence: mark(row.check_evidence),
   };
 }
 
@@ -281,6 +300,7 @@ export const findingMitigationRecords = {
       'rollout_notes',
       'deployed_reference',
       'retirement_reason',
+      'check_evidence',
     ],
   },
 } as const;
@@ -991,8 +1011,9 @@ export function evaluateMitigationLifecycleAlerts(
         mitigation_id: mitigation.id,
         followup_id: linkedVerified?.id ?? null,
         summary: `Temporary ${mitigation.rule_mode} mitigation is still active even though the underlying finding or remediation follow-up is fixed.`,
-        recommended_action:
-          'Remove the temporary edge rule from the WAF provider and mark this mitigation retired with a retirement reason.',
+        recommended_action: isHostMitigationKind(mitigation.mitigation_kind ?? '')
+          ? 'Remove the temporary control from the host or cluster and mark this mitigation retired with a retirement reason.'
+          : 'Remove the temporary edge rule from the WAF provider and mark this mitigation retired with a retirement reason.',
         due_or_expires_at: expiresAt,
         hours_delta: deltaHours,
       });
@@ -1174,6 +1195,7 @@ export type RemediationTicketTracker = (typeof REMEDIATION_TICKET_TRACKERS)[numb
 
 export interface RemediationTicketMitigationContext {
   readonly provider: WafProvider;
+  readonly mitigation_kind?: MitigationKind | null | undefined;
   readonly rule_name: string | UntrustedText;
   readonly rule_mode?: MitigationRuleMode | null | undefined;
   readonly target_scope?: string | UntrustedText | null | undefined;
@@ -1683,7 +1705,9 @@ export function buildRemediationTicketMarkdown(input: RemediationTicketInput): s
 
   if (input.mitigation) {
     const mit = input.mitigation;
-    const providerLabel = WAF_PROVIDER_DISPLAY_NAMES[mit.provider];
+    const kind = mit.mitigation_kind ?? 'waf_rule';
+    const control = isHostMitigationKind(kind) ? HOST_MITIGATION_LABELS[kind] : null;
+    const providerLabel = control ?? WAF_PROVIDER_DISPLAY_NAMES[mit.provider];
     const mitRuleName = scrubTicketInline(unwrapTicketText(mit.rule_name) || 'temporary-rule', 200);
     const mitMode = mit.rule_mode ?? 'audit_only';
     const mitScope = mit.target_scope
@@ -1700,26 +1724,41 @@ export function buildRemediationTicketMarkdown(input: RemediationTicketInput): s
         : `Bounded TTL required (max ${maxMitigationTtlDaysForSeverity(severity)} days for ${severity} severity)`;
 
     lines.push(
-      '## 4. Temporary WAF Mitigation Context & Post-Fix Retirement Runbook',
+      `## 4. Temporary ${control ? 'Control' : 'WAF Mitigation'} Context & Post-Fix Retirement Runbook`,
       '',
-      `> ${MITIGATION_DISCLAIMER}`,
+      control
+        ? '> Temporary control only. It limits exposure while engineering fixes the root cause. It does not fix the cause, close the finding or pause its SLA clock.'
+        : `> ${MITIGATION_DISCLAIMER}`,
       '',
       '| Mitigation Field | Value |',
       '| --- | --- |',
       `| Classification | \`${MITIGATION_CLASSIFICATION}\` (\`is_remediation: false\`) |`,
-      `| Provider | ${escapeMarkdownTableCell(providerLabel)} (\`${mit.provider}\`) |`,
+      control
+        ? `| Control | ${control} |`
+        : `| Provider | ${escapeMarkdownTableCell(providerLabel)} (\`${mit.provider}\`) |`,
       `| Rule Name | \`${escapeMarkdownTableCell(mitRuleName)}\` |`,
       `| Rule Mode | \`${mitMode}\` |`,
       `| Target Scope | ${escapeMarkdownTableCell(mitScope)} |`,
       `| Deployed Reference | ${escapeMarkdownTableCell(mitRef)} |`,
       `| Bounded Expiry / TTL | ${escapeMarkdownTableCell(mitExpiryText)} |`,
       '',
-      '### Post-Fix WAF Retirement Checklist',
-      '',
-      `1. - [ ] **Verify Root-Cause Fix**: Confirm the underlying fix is deployed to production and verified absent by Panoptes (independent of the temporary ${providerLabel} rule).`,
-      `2. - [ ] **Switch WAF Rule to Audit Mode**: Transition \`${mitRuleName}\` on ${providerLabel} from enforcing back to audit/log mode without deleting logs.`,
-      '3. - [ ] **Confirm Zero Exploitable Hits**: Monitor audit logs and application telemetry for at least 24 hours to verify 0 exploitable origin hits and 0 traffic regressions.',
-      `4. - [ ] **Retire Rule in Panoptes & Provider**: Remove \`${mitRuleName}\` from ${providerLabel}, mark the mitigation \`retired\` with a \`retirement_reason\` in Panoptes, and confirm \`waf_retired_at\` is recorded on this Remediation Follow-Up.`
+      ...(control
+        ? [
+            '### Post-Fix Retirement Checklist',
+            '',
+            '1. - [ ] **Verify Root-Cause Fix**: Confirm the underlying fix is deployed to production and verified absent by Panoptes with the temporary control switched off or bypassed.',
+            `2. - [ ] **Remove the Control**: Remove \`${mitRuleName}\` from every host or cluster in its target scope.`,
+            '3. - [ ] **Confirm Normal Operation**: Monitor the affected services for at least 24 hours.',
+            '4. - [ ] **Retire the Record in Panoptes**: Mark the mitigation `retired` with a `retirement_reason` and confirm `waf_retired_at` is recorded on this Remediation Follow-Up.',
+          ]
+        : [
+            '### Post-Fix WAF Retirement Checklist',
+            '',
+            `1. - [ ] **Verify Root-Cause Fix**: Confirm the underlying fix is deployed to production and verified absent by Panoptes (independent of the temporary ${providerLabel} rule).`,
+            `2. - [ ] **Switch WAF Rule to Audit Mode**: Transition \`${mitRuleName}\` on ${providerLabel} from enforcing back to audit/log mode without deleting logs.`,
+            '3. - [ ] **Confirm Zero Exploitable Hits**: Monitor audit logs and application telemetry for at least 24 hours to verify 0 exploitable origin hits and 0 traffic regressions.',
+            `4. - [ ] **Retire Rule in Panoptes & Provider**: Remove \`${mitRuleName}\` from ${providerLabel}, mark the mitigation \`retired\` with a \`retirement_reason\` in Panoptes, and confirm \`waf_retired_at\` is recorded on this Remediation Follow-Up.`,
+          ])
     );
   } else {
     lines.push(

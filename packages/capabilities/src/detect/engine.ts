@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { EventAction, RuleDocument, Severity } from '@panoptes/core';
 import { SEVERITIES } from '@panoptes/core';
 import { z } from 'zod';
@@ -38,9 +39,30 @@ export function targetSubjectKeyOf(kind: string | null, id: string | null): stri
   bounded = bounded.trim();
   return bounded.length > 0 && bounded.isWellFormed() ? bounded : null;
 }
+/** What trim() removes. SQL btrim() alone removes only spaces, so queries that match a trimmed
+ * user agent pass this set to it. */
+export const TRIMMED_CHARACTERS =
+  '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a' +
+  '\u2028\u2029\u202f\u205f\u3000\ufeff';
+export function userAgentSubjectKeyOf(userAgent: string | null): string | null {
+  const clean = userAgent?.replaceAll(String.fromCharCode(0), '').toWellFormed().trim() ?? '';
+  if (!clean) return null;
+  // '=' cannot appear in target_kind (identifierSchema), preventing collisions with targetSubjectKeyOf,
+  // and distinct prefixes ('ua=' vs 'ua#=') prevent raw values from colliding with hashed tails.
+  const full = `ua=${clean}`;
+  if (full.length <= 300) return full;
+  const hash = createHash('sha256').update(clean, 'utf8').digest('hex').slice(0, 24);
+  let prefix = clean.slice(0, 260);
+  const last = prefix.charCodeAt(prefix.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) prefix = prefix.slice(0, -1);
+  return `ua#=${prefix.trimEnd()}#${hash}`;
+}
 export function asEvent(row: z.infer<typeof eventRow>) {
+  const normalizedUa =
+    row.user_agent?.replaceAll(String.fromCharCode(0), '').toWellFormed().trim() ?? '';
   return {
     ...row,
+    user_agent: normalizedUa || null,
     at: row.at.getTime(),
     identity: identityKeyOf(row.actor_kind, row.actor_id),
     target_identity: identityKeyOf(row.target_kind, row.target_id),

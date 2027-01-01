@@ -2,6 +2,7 @@ import {
   createHmac,
   generateKeyPairSync,
   type KeyObject,
+  randomInt,
   randomUUID,
   sign as cryptoSign,
 } from 'node:crypto';
@@ -117,14 +118,18 @@ function reqInfo(
   };
 }
 
+// Below the range that systems hand out for port 0, so nothing takes it before the server listens.
 async function freePort(): Promise<number> {
-  const srv = createNetServer().listen(0, '127.0.0.1');
-  await once(srv, 'listening');
-  const addr = srv.address();
-  srv.close();
-  await once(srv, 'close');
-  if (!addr || typeof addr === 'string') throw new Error('No free test port');
-  return addr.port;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const port = randomInt(20_000, 30_000);
+    const srv = createNetServer();
+    const free = await new Promise<boolean>((resolve) => {
+      srv.once('error', () => resolve(false));
+      srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)));
+    });
+    if (free) return port;
+  }
+  throw new Error('No free test port');
 }
 
 function sendHttp(

@@ -19,15 +19,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Scheduled runs, and manual ones unless you pick nightly, belong to main. They only start a run on
+  # nightly. There GitHub gives every job the same commit, and the image attestations name it. So no
+  # job may check out a branch name: it would start from whatever was pushed since.
+  start-on-nightly:
+    name: Start the run on nightly
+    if: ${{ github.ref != 'refs/heads/nightly' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start this workflow on nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPEN_PROMO_PR: ${{ github.event_name == 'schedule' || inputs.open_promo_pr }}
+        run: |
+          set -euo pipefail
+          gh workflow run nightly.yml --repo "$GITHUB_REPOSITORY" --ref nightly \
+            -f open_promo_pr="$OPEN_PROMO_PR"
+
   verify:
-    name: Static, build and Postgres 17 tests
+    name: Static, build and Postgres 19 tests
+    if: ${{ github.ref == 'refs/heads/nightly' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
       contents: read
     services:
       postgres:
-        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        image: postgres:19@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: panoptes
@@ -43,7 +64,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: nightly
           fetch-depth: 2
           persist-credentials: false
 
@@ -105,14 +125,20 @@ jobs:
           pnpm build
 
   e2e-and-recovery:
-    name: Playwright E2E, WCAG 2.2 AA and recovery
+    name: Playwright E2E, WCAG 2.2 AA and recovery (${{ matrix.shard }}/4)
+    if: ${{ github.ref == 'refs/heads/nightly' }}
     runs-on: ubuntu-latest
+    # Every spec file runs. The four jobs only divide them.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     timeout-minutes: 40
     permissions:
       contents: read
     services:
       postgres:
-        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        image: postgres:19@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: panoptes
@@ -128,7 +154,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: nightly
           persist-credentials: false
 
       - name: Set up pnpm
@@ -167,34 +192,34 @@ jobs:
           PANOPTES_SCANNER_DB_PASSWORD: panoptes_nightly_e2e_scanner_password
           PANOPTES_DB_PORT: '55432'
           PANOPTES_DB_NAME: panoptes
-        run: >-
-          pnpm e2e
-          e2e/parity-v2.operations.spec.ts
-          e2e/accessibility.operations.spec.ts
-          e2e/shell.operations.spec.ts
-          e2e/controls.operations.spec.ts
-          e2e/welcome.operations.spec.ts
-          e2e/parity-screens.operations.spec.ts
+        run: pnpm e2e --shard=${{ matrix.shard }}/4
 
-      - name: Pull pinned PostgreSQL 17 image for recovery proof
+      # The recovery proof does not depend on the browser tests, so one of the four jobs runs it.
+      - name: Pull pinned PostgreSQL 17 and 19 images for recovery proof
+        if: matrix.shard == 1
         env:
           POSTGRES_PASSWORD: nightly-recovery-owner-password
           PANOPTES_APP_DB_PASSWORD: nightly-recovery-app-password
-        run: docker compose -f compose.yaml pull db
+        run: |
+          docker compose -f compose.yaml pull db
+          docker pull "$(node --input-type=module -e 'import { SOURCE_IMAGE } from "./scripts/db-upgrade.mjs"; console.log(SOURCE_IMAGE)')"
 
       - name: Run backup, interruption and recovery proof
+        if: matrix.shard == 1
         env:
           PANOPTES_TEST_RECOVERY: '1'
-        run: pnpm exec vitest run scripts/recovery.test.ts
+        run: pnpm exec vitest run scripts/recovery.test.ts scripts/db-upgrade.test.ts
 
   buttonmash:
     name: Buttonmash UI chaos crawl
+    if: ${{ github.ref == 'refs/heads/nightly' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: read
     services:
       postgres:
+        # Existing, external and Helm databases can still run PostgreSQL 17, so this crawl keeps using it.
         image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_USER: postgres
@@ -211,7 +236,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: nightly
           persist-credentials: false
 
       - name: Set up pnpm
@@ -265,6 +289,7 @@ jobs:
 
   scanner-live-compat:
     name: Live 9-binary scanner compatibility (upstream latest)
+    if: ${{ github.ref == 'refs/heads/nightly' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -283,7 +308,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: nightly
           persist-credentials: false
 
       - name: Set up Docker Buildx
@@ -369,9 +393,36 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  # A push to nightly starts its own run. Leaving the channel to that run also keeps an old run
+  # that someone starts again from putting an older image back.
+  still-current:
+    name: Check that nightly has not moved on
+    needs: [verify, e2e-and-recovery, buttonmash, scanner-live-compat]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      answer: ${{ steps.compare.outputs.answer }}
+    steps:
+      - name: Compare the qualified commit with the tip of nightly
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/nightly" --jq .object.sha)"
+          if [ "$tip" = "$GITHUB_SHA" ]; then
+            echo "answer=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "answer=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Nothing published::nightly has moved on from $GITHUB_SHA to $tip. The run for the newer commit publishes its images."
+          fi
+
   publish-nightly:
     name: Publish multi-arch ${{ matrix.name }}:nightly
-    needs: [verify, e2e-and-recovery, buttonmash, scanner-live-compat]
+    needs: [verify, e2e-and-recovery, buttonmash, scanner-live-compat, still-current]
+    if: ${{ needs.still-current.outputs.answer == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -397,10 +448,21 @@ jobs:
             target: runtime
             image: ghcr.io/eventools-io/panoptes/edr-sensor
     steps:
+      # "Re-run failed jobs" keeps the answer of still-current from the first attempt.
+      - name: Stop if nightly has moved on since
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/nightly" --jq .object.sha)"
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "::error title=Nothing published::nightly has moved on from $GITHUB_SHA to $tip. Use the run for the newer commit."
+            exit 1
+          fi
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: nightly
           persist-credentials: false
 
       - name: Compute UTC nightly date tag
@@ -505,7 +567,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: nightly
           persist-credentials: false
 
       - name: Set up Node.js 26
@@ -532,6 +593,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --base main \
             --head nightly \
+            --commit "$GITHUB_SHA" \
             --versions-file nightly-artifacts/scanner-versions.json \
             --buttonmash-file nightly-artifacts/results.json \
             --desk-digest "$DESK_DIGEST" \

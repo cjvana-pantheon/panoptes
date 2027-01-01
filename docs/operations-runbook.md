@@ -10,7 +10,7 @@ For a [shared installation](shared-access.md) behind any supported [access gatew
 
 ## Check the installation
 
-Start with the zero-dependency operator diagnostic tool (`install.sh --doctor` or `node scripts/doctor.mjs`), which checks runtime reachability (Docker/Compose v2, Colima, Podman, or bare-metal Node 24 + `psql`), `.env` `0600` permissions and secret hygiene, `PANOPTES_PUBLIC_URL` HTTPS posture, access/trusted-proxy/OIDC completeness (including Authentik's `email_verified` Scope Mapping hint), local `/healthz` readiness and `clientsOnly` bridge alignment, backup freshness (`>24h` / `>7d` warnings), and disk free space (`<10%` or `<2 GiB` warnings) without printing any secrets:
+Start with the zero-dependency operator diagnostic tool (`install.sh --doctor` or `node scripts/doctor.mjs`), which checks runtime reachability (Docker/Compose v2, Colima, Podman, or bare-metal Node 24 + `psql`), `.env` `0600` permissions and secret hygiene, `PANOPTES_PUBLIC_URL` HTTPS posture, access/trusted-proxy/OIDC completeness (including Authentik's `email_verified` Scope Mapping hint), local `/healthz` readiness and `clientsOnly` bridge alignment, Compose service state (a stopped, restarting or unhealthy `worker` fails), backup freshness (`>24h` / `>7d` warnings) and completeness (a cut-short, damaged or unrelated newest archive fails), and disk free space (`<10%` or `<2 GiB` warnings) without printing any secrets:
 
 ```sh
 sh install.sh --doctor --dir "$HOME/.local/share/panoptes"
@@ -108,7 +108,7 @@ docker compose stop api worker
 pnpm backup
 ```
 
-3. Confirm the archive was saved and protected. From the **new release**, keep the same project, database, ports and credentials for an in-place upgrade. Compare the [settings reference](./configuration.md) with any changed defaults. Setup preserves existing files and will not add new keys.
+3. Confirm the archive was saved and protected. From the **new release**, keep the same project, database, ports and credentials for an in-place upgrade. If the database still runs PostgreSQL 17, [move its data](#move-compose-data-to-postgresql-19) before `pnpm start`. Compare the [settings reference](./configuration.md) with any changed defaults. Setup preserves existing files and will not add new keys.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -117,6 +117,51 @@ pnpm start
 ```
 
 4. Repeat [the installation checks](#check-the-installation). Confirm a known case and report, worker progress and expected feed state. Check enabled rules after an update. A changed built-in rule can require fresh validation and activation. Resume inputs and optional delivery in stages.
+
+### Upgrade a pinned installation
+
+`PANOPTES_IMAGE_TAG` in `.env` decides which images Compose downloads. After `install.sh --channel vX.Y.Z` it names that one release. Another run of `install.sh` keeps it, even with a new `--channel`. Set it to the new release yourself, then run:
+
+```sh
+docker compose pull
+docker compose up -d --wait
+```
+
+The value `latest` needs no change.
+
+### Move Compose data to PostgreSQL 19
+
+The Compose files in this release use PostgreSQL 19. An installation created with PostgreSQL 17 needs its data moved once, after the backup in step 2 and before you start the new release in step 3. Until then PostgreSQL 19 refuses to start on that volume, and the installer and [automatic updates](./auto-updates.md) stop before they restart anything. An installation that keeps its existing Compose file stays on PostgreSQL 17, which remains supported. The Helm chart, external databases and native installations are not affected.
+
+Keep a copy of the old Compose file for a rollback. `install.sh` saves it as `docker-compose.postgres17.yml`. To stay on PostgreSQL 17 for now, copy that file back over `docker-compose.yml` before you start anything. With the new release's files in place, run the commands for your installation.
+
+In a git checkout, `pnpm start` also builds the new release. A plain `docker compose up` would start the old image again.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm db:upgrade
+pnpm start
+```
+
+In a folder that `install.sh` made, there is no `package.json`. Run the new `install.sh` again for the same folder first. It asks the setup questions again but keeps your `.env` and `compose.local.yaml`. It replaces the Compose files and the scripts, then stops with a message before it restarts Panoptes. On Linux it can also turn automatic updates on. Then:
+
+```sh
+node scripts/db-upgrade.mjs
+docker compose pull
+docker compose up -d --wait
+```
+
+Add `--check` to either upgrade command to look without changing anything. It ends with exit code 3 when the data still has to move, which `pnpm` prints as a failed command. The [upgrade tool](../scripts/db-upgrade.mjs) needs Node.js 24 or newer on the host and has been tested with Docker Compose only. It stops every service in the project, copies the roles and all databases on the volume, including restored ones, and compares every table before PostgreSQL 19 can use the copy. The volume needs as much free space as the database already uses, plus 1 GiB. If the command stops early, it removes the unfinished copy. PostgreSQL 17 is still in place and you can run the command again.
+
+Edits to `postgresql.conf` or `pg_hba.conf` and settings made with `ALTER SYSTEM` are not copied. The tool lists any `ALTER SYSTEM` settings it finds.
+
+The PostgreSQL 17 files stay on the volume, so it holds two copies of the data. To go back, run the command below, put the old Compose file back and start the previous release. Anything written after the move is only in the PostgreSQL 19 copy, which the tool sets aside on the volume.
+
+```sh
+pnpm db:upgrade --rollback
+```
+
+In a folder that `install.sh` made, use `node scripts/db-upgrade.mjs --rollback`. A backup there is `node scripts/backup.mjs`.
 
 ### If the upgrade stops
 

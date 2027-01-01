@@ -73,7 +73,7 @@ async function guidance(
       await expect(usage.getByText(unavailable, { exact: false })).toBeVisible();
       await expect(usage).not.toContainText('pnpm investigator');
     }
-    expect(await page.evaluate(fits)).toBe(true);
+    await expect.poll(() => page.evaluate(fits)).toBe(true);
     await details.click();
     await expect(usage.locator('details')).not.toHaveAttribute('open');
   }
@@ -110,7 +110,7 @@ async function guidance(
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect(logs).toContainText('No recent OpenTelemetry activity.');
   await expect(instruction).toBeVisible();
-  expect(await page.evaluate(fits)).toBe(true);
+  await expect.poll(() => page.evaluate(fits)).toBe(true);
   await help.click();
   await expect(instruction).not.toBeVisible();
 }

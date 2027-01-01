@@ -39,7 +39,7 @@ const SPECIFIC_SHAPES: readonly RegExp[] = [
   /https:[/][/]hooks[.]zapier[.]com[/]hooks[/]catch[/][^\s"'`<>]+/gi,
   /https:[/][/](?:[\w-]+[.])?(?:webhook[.]office[.]com[/]webhookb2|outlook[.]office[.]com[/]webhook)[/][^\s"'`<>]+/gi,
   // The password of a URL with credentials (postgresql://, redis://:pass@host, https://, etc.).
-  /(?<=:[/][/][^\s/:@"'`]{0,128}:)[^\s/@"'`]{1,256}(?=@)/g,
+  /(?<=:[/][/][^\s/:@"'`]{0,128}:)[^\s/@"'`]+(?=@)/g,
   /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi,
   // Aligned with OPENROUTER_KEY_SHAPE (sk-or-v1-[!-~]{11,247}), stopping at whitespace/quotes/angles.
   /\bsk-or-v1-[A-Za-z0-9!#$%&()*+,./:;=?@[\\\]^_{|}~-]{8,}/g,
@@ -135,11 +135,11 @@ export function scrubKeyShapes(text: string): { text: string; replaced: number }
 }
 
 const SECRET_QUERY_PARAM =
-  /([?&](?:token|key|api_key|apikey|secret|sig|signature|access_token|auth|password|pwd)=)([^\s&"'`<>]{6,256})/gi;
+  /([?&](?:token|key|api_key|apikey|secret|sig|signature|access_token|refresh_token|id_token|client_secret|authorization|auth|password|pwd|code|nonce|credential|credentials|session|session_id)=)([^\s&"'`<>]+)/gi;
 const NON_SECRET_SUFFIX =
   /(?:^|[_.-])(?:label|hint|placeholder|message|msg|error|title|heading|description|field|type|kind|mode|format|param|query|route|path|file|dir|name|id|count|len|length|min|max|limit|ttl|expiry|expires|timeout|interval|budget|cost|status|state|source|present|enabled|required|valid|check|checked|masked|fingerprint|algo|algorithm|version|ref|arn|env|var|prompt|usage|reset)$/;
 const SECRET_KEY_NAME =
-  /(?:^|[_.-])(password|passwd|pwd|passphrase|secret|secret_?key|api_?key|access_?key|signing_?key|auth_?key|auth_?header|client_?key|admin_?key|webhook_?key|hmac_?key|session_?key|cookie_?key|csrf_?key|deploy_?key|ssh_?key|tls_?key|ssl_?key|storage_?key|stripe_?key|supabase_?key|openrouter_?key|openai_?key|anthropic_?key|gemini_?key|ollama_?key|llamacpp_?key|litellm_?key|access_?token|refresh_?token|auth_?token|bearer_?token|session_?token|private_?key|client_?secret|signing_?secret|webhook_?secret|jwt_?secret|service_?role_?key|db_?pass(?:word)?|encryption_?key|master_?key|anon_?key|database_?url|redis_?url|postgres(?:ql)?_?url|mongo(?:db)?_?uri|mysql_?url|dsn|connection_?string|conn_?str|credentials?|token)(?:[_.-][a-z0-9]+){0,3}$/;
+  /(?:^|[_.-])(authorization|proxy_?authorization|cookie|set_?cookie|password|passwd|pwd|passphrase|secret|secret_?key|api_?key|access_?key|signing_?key|auth_?key|auth_?header|client_?key|admin_?key|webhook_?key|hmac_?key|session_?key|cookie_?key|csrf_?key|deploy_?key|ssh_?key|tls_?key|ssl_?key|storage_?key|stripe_?key|supabase_?key|openrouter_?key|openai_?key|anthropic_?key|gemini_?key|ollama_?key|llamacpp_?key|litellm_?key|access_?token|refresh_?token|auth_?token|bearer_?token|session_?token|private_?key|client_?secret|signing_?secret|webhook_?secret|jwt_?secret|service_?role_?key|db_?pass(?:word)?|encryption_?key|master_?key|anon_?key|database_?url|redis_?url|postgres(?:ql)?_?url|mongo(?:db)?_?uri|mysql_?url|dsn|connection_?string|conn_?str|credentials?|token)(?:[_.-][a-z0-9]+){0,3}$/;
 const NON_SECRET_CONFIG_KEY =
   /^(?:public_|primary_key|foreign_key|asset_key|dedupe_key|ingest_key|event_key|sort_key|cache_key|locale_key|theme_key|partition_key|routing_key|idempotency_key|react_key|translation_key)/;
 const SUFFIXED_CONFIG_SECRET_KEY =
@@ -164,19 +164,19 @@ function isSecretConfigKeyName(ident: string): boolean {
 
 const TRAILING_IDENT = /([A-Za-z_][A-Za-z0-9_.-]{1,63})['"`]?$/;
 const UNQUOTED_EQ_ASSIGN =
-  /^((?:[0-9]+\t|[+-])?[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]{2,63})[ \t]*=[ \t]*)([^\s#'"`][^\r\n]{5,})/;
+  /^((?:[0-9]+\t|[+-])?[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]{2,63})[ \t]*=[ \t]*)([^\s#'"`][^\r\n]*)/;
 const UNQUOTED_YAML_ASSIGN =
-  /^((?:[0-9]+\t|[+-])?[ \t]*(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]{2,63})[ \t]*:[ \t]+)([^\s#'"`[{|>][^\r\n]{5,})/;
+  /^((?:[0-9]+\t|[+-])?[ \t]*(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]{2,63})[ \t]*:[ \t]+)([^\s#'"`[{|>][^\r\n]*)/;
 const YAML_BLOCK_SCALAR_START =
   /^(?:[0-9]+\t|[+-])?([ \t]*)(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]{1,63})[ \t]*:[ \t]*[|>][+-]?[1-9]?[+-]?(?:[ \t]*(?:#.*)?)?$/;
 const LINE_PREFIX = /^((?:[0-9]+\t|[+-])?)([ \t]*)(.*)$/;
 const PLACEHOLDER_VALUE =
-  /^(?:\[redacted\]|<[^<>]+>|\$\{\{[^}]+\}\}|\$\{[^}]+\}|\$[A-Z_][A-Z0-9_]*|%(?:s|d)|string|number|boolean|object|function|symbol|bigint|undefined|null|true|false|required|optional|process\.env\.[A-Za-z0-9_]+|Deno\.env\.get\([^)]+\)|your[-_][A-Za-z0-9_-]+|example[-_]?[A-Za-z0-9_-]*|changeme|placeholder|x{6,}|0{6,})$/i;
+  /^(?:\[redacted\]|<[^<>]+>|\$\{\{[^}]+\}\}|\$\{[^}]+\}|\{\{(?:authorization|principal|role|tenant)\}\}|\$[A-Z_][A-Z0-9_]*|%(?:s|d)|string|number|boolean|object|function|symbol|bigint|undefined|null|true|false|required|optional|process\.env\.[A-Za-z0-9_]+|Deno\.env\.get\([^)]+\)|your[-_][A-Za-z0-9_-]+|example[-_]?[A-Za-z0-9_-]*|changeme|placeholder|x{6,}|0{6,})$/i;
 const LIKELY_CODE_EXPR =
   /^(?:(?:await|new|typeof|function|async|readonly)\s+|(?:this|req|res|ctx|env|config|options|opts|props|state|self|process\.env|Deno\.env|import\.meta\.env|os\.environ)\b|[A-Za-z_$][A-Za-z0-9_$.]*\([^)]*\)[,;]?$|(?:string|number|boolean|unknown|any|never|void|null|undefined|Record|Promise|Array|Map|Set)(?:[\s|&<>[\],.?]+(?:string|number|boolean|unknown|any|never|void|null|undefined|Record|Promise|Array|Map|Set))*[,;]?$|[A-Za-z_$][A-Za-z0-9_$]*(?:\??\.[A-Za-z_$][A-Za-z0-9_$]*)*[,;]$)/;
 
 const CREDENTIAL_AUTH_CLAUSE =
-  /\b(Bearer|Basic)([ \t]+)([^\r\n"'`<>]+?)(?=[.!?;,#]+(?:\s|$)|\r?\n|$|\s+to\s+(?:reproduce|verify|test)\b|\s+(?:and|then|but|so)\s+(?:then\s+)?(?:rotate|revoke|change|reset)\s+it\b|\s+(?:and|then|but|so)\s+it\s+(?:was\s+|were\s+)?(?:rotated|revoked|changed|reset)\b)/gi;
+  /\b(Bearer|Basic)([ \t]+)([^\r\n"'`<>]+?)(?=["'`<>]|[.!?;,#]+(?:\s|$)|\r?\n|$|\s+to\s+(?:reproduce|verify|test)\b|\s+(?:and|then|but|so)\s+(?:then\s+)?(?:rotate|revoke|change|reset)\s+it\b|\s+(?:and|then|but|so)\s+it\s+(?:was\s+|were\s+)?(?:rotated|revoked|changed|reset)\b)/gi;
 const CREDENTIAL_LABEL_CLAUSE =
   /(?<![?&])\b(password|passwd|passphrase|secret|token|credential|api[_ -]?key)(\s*[:=]\s*|\s+(?:is|was|equals)\s+)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|`([^`\r\n]*)`|(?!Bearer(?:\s|$)|Basic(?:\s|$))([^\r\n"'`<>=]+?)(?=\s*=|[.!?;,#]+(?:\s|$)|\r?\n|$|\s+to\s+(?:reproduce|verify|test)\b|\s+(?:and|then|but|so)\s+(?:then\s+)?(?:rotate|revoke|change|reset)\s+it\b|\s+(?:and|then|but|so)\s+it\s+(?:was\s+|were\s+)?(?:rotated|revoked|changed|reset)\b))/gi;
 
@@ -420,7 +420,7 @@ function scrubMultilineLiterals(text: string, hide: () => string): string {
     if (closeIdx < 0) unclosed.add(delim);
 
     if (
-      body.trim().length >= 6 &&
+      body.trim().length > 0 &&
       !isPlaceholderLiteral(body) &&
       !isAlreadyRedactedMultiline(body)
     ) {
@@ -516,7 +516,7 @@ function scrubQuotedAssignments(line: string, hide: () => string): string {
           if (unclosed.has(fQuote)) continue;
           const endIdx = findClosingQuote(line, fq, fQuote);
           const val = endIdx < 0 ? line.slice(fq + 1) : line.slice(fq + 1, endIdx);
-          if (val.length >= 6 && !isPlaceholderLiteral(val)) {
+          if (val.length > 0 && !isPlaceholderLiteral(val)) {
             if (endIdx < 0) {
               out += line.slice(lastEmit, fq + 1) + hide();
               lastEmit = len;
@@ -542,7 +542,7 @@ function scrubQuotedAssignments(line: string, hide: () => string): string {
     if (endIdx < 0) {
       const val = line.slice(qIdx + 1);
       const ident = extractAssignedIdent(line, opStart, sep);
-      if (ident !== undefined && val.length >= 6 && !isPlaceholderLiteral(val)) {
+      if (ident !== undefined && val.length > 0 && !isPlaceholderLiteral(val)) {
         out += line.slice(lastEmit, qIdx + 1) + hide();
         lastEmit = len;
         break;
@@ -552,7 +552,7 @@ function scrubQuotedAssignments(line: string, hide: () => string): string {
     }
 
     const val = line.slice(qIdx + 1, endIdx);
-    if (val.length >= 6 && !isPlaceholderLiteral(val)) {
+    if (val.length > 0 && !isPlaceholderLiteral(val)) {
       const ident = extractAssignedIdent(line, opStart, sep);
       if (ident !== undefined) {
         out += line.slice(lastEmit, qIdx + 1) + hide() + quote;
@@ -578,7 +578,7 @@ function scrubLineAssignments(line: string, hide: () => string): string {
     const keyMatches = isAllCaps ? isSecretConfigKeyName(key) : isSecretKeyName(key);
     if (
       keyMatches &&
-      val.length >= 6 &&
+      val.length > 0 &&
       !isPlaceholderLiteral(val) &&
       (isAllCaps || !LIKELY_CODE_EXPR.test(val))
     ) {
@@ -592,7 +592,7 @@ function scrubLineAssignments(line: string, hide: () => string): string {
     const { value: val, suffix } = splitInlineComment(yamlMatch[3]);
     if (
       isSecretConfigKeyName(key) &&
-      val.length >= 6 &&
+      val.length > 0 &&
       !isPlaceholderLiteral(val) &&
       !LIKELY_CODE_EXPR.test(val)
     ) {

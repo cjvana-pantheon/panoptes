@@ -11,6 +11,9 @@ function call(db: Sql, actor: Actor, name: string, input: unknown) {
 }
 
 async function seed(owner: Sql) {
+  await owner`
+    insert into repos (name, url, branches, enabled)
+    values ('demo/api-service', 'https://github.com/example/demo.git', array['main'], true)`;
   const [engagement] = await owner<{ id: string }[]>`
     insert into pentest_engagements (title, vendor_or_team, methodology, scope_summary)
     values ('Synthetic offensive capability', 'Example', 'gray_box', 'example.test') returning id`;
@@ -61,6 +64,156 @@ describe('offensive red-team capabilities', () => {
       );
     }));
 
+  it('admits builds only from enabled watched repositories and branches', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { workflowId } = await seed(owner);
+      const admin: Actor = { kind: 'account', id: await insertAccount(owner), scopes: ['admin'] };
+      const input = {
+        workflow_id: workflowId,
+        action: 'repository_build',
+        command: 'pnpm build',
+        acknowledged: true,
+      };
+      for (const source of [
+        { repo: 'https://example.test/unwatched.git', branch: 'main' },
+        { repo: 'demo/api-service', branch: 'unwatched' },
+      ]) {
+        await owner`update redteam_workflows set source_repo = ${source.repo}, source_branch = ${source.branch}
+          where id = ${workflowId}`;
+        await expectCode(call(app, admin, 'redteam.offensive_queue', input), 'invalid_input');
+      }
+      await owner`update redteam_workflows set source_repo = 'demo/api-service', source_branch = 'main'
+        where id = ${workflowId}`;
+      await owner`update repos set enabled = false where name = 'demo/api-service'`;
+      await expectCode(call(app, admin, 'redteam.offensive_queue', input), 'invalid_input');
+      expect(await app`select count(*)::int as count from scan_jobs`).toEqual([{ count: 0 }]);
+      await owner`update repos set enabled = true where name = 'demo/api-service'`;
+      await expect(call(app, admin, 'redteam.offensive_queue', input)).resolves.toMatchObject({
+        scan_job: { kind: 'redteam.offensive' },
+      });
+      await owner`
+        insert into repos (name, url, branches, enabled)
+        values ('demo/worker-service', 'https://github.com/example/demo.git', array['staging'], true)`;
+      await owner`update redteam_workflows set source_repo = 'https://github.com/example/demo.git',
+        source_branch = 'staging' where id = ${workflowId}`;
+      await expect(call(app, admin, 'redteam.offensive_queue', input)).resolves.toMatchObject({
+        scan_job: { kind: 'redteam.offensive' },
+      });
+    }));
+
+  it('audits only validated action metadata on successful, invalid and denied requests', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { workflowId, surfaceId } = await seed(owner);
+      const admin: Actor = { kind: 'account', id: await insertAccount(owner), scopes: ['admin'] };
+      const reader = tokenActor(randomUUID(), ['read']);
+      const safePath = '/api/action?trace=synthetic-request-marker';
+      const safeBody =
+        '{"authorization":"{{authorization}}","name":"{{principal}}","role":"{{role}}","tenant":"{{tenant}}","data":"synthetic-request-content"}';
+      const input = {
+        workflow_id: workflowId,
+        surface_id: surfaceId,
+        action: 'exploit_chain',
+        acknowledged: true,
+        steps: [{ method: 'POST', path: safePath, body_template: safeBody }],
+      };
+      const queued = (await call(app, admin, 'redteam.offensive_queue', input)) as {
+        scan_job: { id: string };
+      };
+      const [job] = await app<{ payload: unknown }[]>`
+        select payload from scan_jobs where id = ${queued.scan_job.id}`;
+      expect(job?.payload).toEqual(input);
+      const invalid = {
+        ...input,
+        acknowledged: false,
+        steps: [{ method: 'POST', path: '/api/action?token=qz', body_template: 'password=rw' }],
+      };
+      await expectCode(call(app, admin, 'redteam.offensive_queue', invalid), 'invalid_input');
+      await expectCode(call(app, reader, 'redteam.offensive_queue', invalid), 'forbidden');
+      // Invalid metadata fields themselves may contain secrets; allowlisting field names
+      // alone is insufficient when the refused input never passed the operation schema.
+      await expectCode(
+        call(app, admin, 'redteam.offensive_queue', {
+          workflow_id: 'synthetic-invalid-id-secret',
+          action: 'synthetic-invalid-action-secret',
+          command: 'synthetic-invalid-command-secret',
+          principal_ids: ['synthetic-invalid-principal-secret'],
+          body_template: 'synthetic-invalid-body-secret',
+        }),
+        'invalid_input'
+      );
+      const audits = await app<{ args: { input: unknown }; outcome: string }[]>`
+        select args, outcome from audit_log where capability = 'redteam.offensive_queue' order by id`;
+      expect(audits.map((row) => row.outcome)).toEqual(['ok', 'error', 'denied', 'error']);
+      for (const audit of audits.slice(0, 3)) {
+        expect(audit.args.input).toEqual({
+          workflow_id: workflowId,
+          surface_id: surfaceId,
+          action: 'exploit_chain',
+          principal_ids: [],
+          attempts: null,
+          command: null,
+          acknowledged: audit.outcome === 'ok',
+        });
+      }
+      expect(audits[3]?.args.input).toEqual({
+        workflow_id: null,
+        surface_id: null,
+        action: null,
+        principal_ids: [],
+        attempts: null,
+        command: null,
+        acknowledged: false,
+      });
+      const auditText = JSON.stringify(audits);
+      for (const prohibited of [safePath, safeBody, 'qz', 'rw', 'synthetic-invalid-'])
+        expect(auditText).not.toContain(prohibited);
+    }));
+
+  it('rejects literal request credentials before durable enqueue', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { workflowId, surfaceId } = await seed(owner);
+      const admin: Actor = { kind: 'account', id: await insertAccount(owner), scopes: ['admin'] };
+      for (const step of [
+        { method: 'POST', path: '/login', body_template: '{"password":"qz"}' },
+        { method: 'POST', path: '/login', body_template: 'password=rw' },
+        { method: 'POST', path: '/login', body_template: 'Bearer sx' },
+        { method: 'POST', path: '/login?code=ty' },
+        { method: 'POST', path: '/login?token=synthetic-literal-secret' },
+      ]) {
+        const error = await expectCode(
+          call(app, admin, 'redteam.offensive_queue', {
+            workflow_id: workflowId,
+            surface_id: surfaceId,
+            action: 'exploit_chain',
+            acknowledged: true,
+            steps: [step],
+          }),
+          'invalid_input'
+        );
+        expect(error.message).toContain('{{authorization}}');
+      }
+      const bodyError = await expectCode(
+        call(app, admin, 'redteam.offensive_queue', {
+          workflow_id: workflowId,
+          surface_id: surfaceId,
+          action: 'brute_force',
+          acknowledged: true,
+          principal_ids: [randomUUID()],
+          body_template: 'password=vz',
+        }),
+        'invalid_input'
+      );
+      expect(bodyError.message).toContain('{{authorization}}');
+      expect(await app`select count(*)::int as count from scan_jobs`).toEqual([{ count: 0 }]);
+      const audits = await app<{ args: unknown }[]>`
+        select args from audit_log where capability = 'redteam.offensive_queue'`;
+      const stored = JSON.stringify(audits);
+      for (const secret of ['qz', 'rw', 'sx', 'ty', 'vz', 'synthetic-literal-secret'])
+        expect(stored).not.toContain(secret);
+      expect(stored).not.toContain('body_template');
+      expect(stored).not.toContain('steps');
+    }));
+
   it('returns agent offensive drafts as untrusted browser text', () =>
     withRuntimeTestDb(async (app, owner) => {
       const { workflowId, surfaceId } = await seed(owner);
@@ -98,5 +251,6 @@ describe('offensive red-team capabilities', () => {
         untrusted: true,
         text: '{{authorization}}',
       });
+      expect(detail.agent_runs[0]).not.toHaveProperty('pending_settlement');
     }));
 });
