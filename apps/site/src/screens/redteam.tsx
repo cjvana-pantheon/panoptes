@@ -1744,7 +1744,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
               }
             >
               <option value="exploit_chain">Exploit chain</option>
-              <option value="brute_force">Brute force</option>
+              <option value="brute_force">Credential variations</option>
               <option value="credential_stuffing">Credential stuffing</option>
               <option value="repository_build">Repository build</option>
             </select>
@@ -1818,7 +1818,11 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
             </Field>
           ) : null}
           {offensiveForm.action === 'brute_force' ? (
-            <Field label="Attempts (1-100)" htmlFor={`${createId}-offensive-attempts`}>
+            <Field
+              label="Total attempts (1-100)"
+              htmlFor={`${createId}-offensive-attempts`}
+              hint="Maximum total across selected principals in selection order. A blocked or failed dispatch ends the action early."
+            >
               <input
                 disabled={action.busy}
                 id={`${createId}-offensive-attempts`}
@@ -1900,11 +1904,24 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
               </Field>
             </>
           ) : null}
+          {offensiveForm.action === 'brute_force' ? (
+            <p id={`${createId}-credential-variation-help`} className="text-sm text-muted">
+              Attempts rotate through the selected principals. Each principal's first request uses
+              its original sealed authorization value. Later rounds append :1, :2, and so on to the
+              entire value. The varied value is sent in the Authorization header and replaces{' '}
+              {'{{authorization}}'} in body templates. No password list or dictionary is searched.
+            </p>
+          ) : null}
           <label className="flex items-center gap-2 text-sm">
             <input
               disabled={action.busy}
               type="checkbox"
               checked={offensiveForm.acknowledge}
+              aria-describedby={
+                offensiveForm.action === 'brute_force'
+                  ? `${createId}-credential-variation-help`
+                  : undefined
+              }
               onChange={(event) =>
                 setOffensiveForm({ ...offensiveForm, acknowledge: event.target.checked })
               }

@@ -122,6 +122,7 @@ function isHelmAvailable(): boolean {
 function renderHelm(args: string[], dir = chartDir): Record<string, unknown>[] {
   const rendered = execFileSync('helm', ['template', 'panoptes', dir, ...args], {
     encoding: 'utf8',
+    stdio: 'pipe',
     timeout: 20_000,
   });
   return parseAllDocuments(rendered)

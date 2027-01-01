@@ -78,6 +78,12 @@ pnpm dogfood report --format ptaas --out dogfood-ptaas.json
 | `crypto-tls`     | TLS termination, cipher/PQC, and signing boundaries                                                                                                                                                         |
 | `flow`           | Multi-step workflows (invites, ownership transfers, billing transitions, account recovery)                                                                                                                  |
 
+## Bounded OpenAPI imports
+
+The shared OpenAPI importer limits operation/server expansion to 5,000 candidates per import, including combinations refused by scope, and reports `stats.truncated` when the budget is reached. Treat that result as partial coverage. It never authorizes network traffic or changes this CLI's offline defensive boundary.
+
+The [red-team mapper](redteam.md#start-map-and-review) applies the 5,000-surface budget across at most 100 OpenAPI documents and also limits each operation to 100 inputs, 38 source tags, 40 security schemes, 2,000-character locations, and 4,000-character descriptions. Its evidence records truncation and skipped input. These additional metadata limits belong to automatic red-team mapping; sharing the importer does not make the offline CLI an execution runner.
+
 ## Deterministic scope engine
 
 The scope matcher (`apps/scanner/src/dogfood/scope.ts`) evaluates targets with zero DNS or network calls:

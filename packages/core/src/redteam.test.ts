@@ -376,8 +376,12 @@ describe('red team planner and report', () => {
           title: 'Key material',
           severity: 'low',
           confidence: 'likely',
-          reproduction:
-            '-----BEGIN PRIVATE KEY-----\nsecret-key-material\n-----END PRIVATE KEY-----',
+          // Invalid synthetic key text; assemble delimiters to avoid a static secret false positive.
+          reproduction: [
+            ['-----', 'BEGIN PRIVATE KEY', '-----'].join(''),
+            'secret-key-material',
+            ['-----', 'END PRIVATE KEY', '-----'].join(''),
+          ].join('\n'),
           reviewStatus: 'pending',
         },
       ],

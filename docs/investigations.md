@@ -24,6 +24,12 @@ Drafts should explain the strongest supported observation, a competing explanati
 
 To verify prompt framing, normalization, fail-closed guards, latency, and cost metrics completely offline at zero spend, run `pnpm eval:investigator`. For the broader 30-case labeled synthetic triage benchmark (`bench-01` through `bench-30`, separating deterministic zero-LLM fixture invariants from pluggable scripted model profiles tagged `live_model_verified: false` across true positives, benign operations, abstention, duplicate alerts, stale mid-run mutations, and adversarial fail-closed guards), run `pnpm benchmark:triage` (or `npx tsx scripts/benchmark-triage.ts --json`). Scripted profiles measure harness enforcement and benchmark sensitivity offline at zero spend; measuring real provider accuracy still requires an authorized live model evaluation run.
 
+## Red-team drafts use a separate queue
+
+[Red-team agent runs](redteam.md#probe-and-model-safety) use the worker's existing provider credentials, profile/ZDR rules, redaction, and global spend ledger, plus a workflow budget reserved against the exact prepared call. They are separate from case investigation attempts and personal workstation runners. Inspect their workflow in **Pentests -> Red team** and delegated activity in **Jobs**; case investigation counters do not describe that queue.
+
+The worker publishes the redacted draft, evidence, reconciled workflow spend, and job completion together after checking its current lease. A lost lease cannot publish a late draft. If ledger settlement fails, durable billing metadata retains the charge for retry without repeating the model request. Drafts remain untrusted human-review material and never dispatch target requests or execute proposed actions themselves.
+
 ## What a draft includes
 
 The desk prepares a snapshot of one case. It uses activity linked through that case's alerts and retained event samples. It can include personal names, internal service names and the words of a reviewer. Check what your team puts in notes and titles before allowing drafts.

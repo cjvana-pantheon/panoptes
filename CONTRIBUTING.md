@@ -81,7 +81,7 @@ When editing workflows or adding dependencies:
 - Keep `permissions: {}` at workflow root and grant minimal explicit `permissions:` per job.
 - Set `persist-credentials: false` on `actions/checkout` and never use `pull_request_target` for untrusted code.
 - Validate workflows with `actionlint`, shell scripts with `shellcheck`, and quickstart Compose with `docker compose -f docker-compose.yml config -q`.
-- Follow the [MIT License](LICENSE) dependency policy: only MIT, Apache-2.0, BSD, ISC, or unmodified standalone LGPL-2.1 dependencies are permitted (zero AGPL or GPL dependencies). The one exception is Debian's unmodified `libelf1` in the optional EDR sensor image, linked dynamically under LGPL-3.0-or-later. Verify notices with `node scripts/notices.mjs --check`.
+- Follow the [MIT License](LICENSE) dependency policy: only MIT, Apache-2.0, BSD, ISC, or unmodified standalone LGPL-2.1 dependencies are permitted (zero AGPL or GPL dependencies). The one exception is Debian's unmodified `libelf1` in the optional EDR sensor image, linked dynamically under LGPL-3.0-or-later. Verify notices with `node scripts/notices.mjs --check`. Scanner packaging also checks its resolved release manifest against the [reviewed scanner notice registry](docs/agents/scanners.md#scanner-notice-provenance); a new upstream tag needs its exact license/notice review before the image can build.
 - Keep all source files, rulepacks, and docs strictly ASCII-only.
 
 ## Where to make a change

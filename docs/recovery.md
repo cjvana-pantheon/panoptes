@@ -22,6 +22,10 @@ Each backup uses a single read-only [repeatable read transaction](https://www.po
 
 Activity jobs, including `redteam.agent` handoffs, are restored as queued work. Restore marks interrupted agent runs failed and does not resume their model calls. Provider key files and encrypted UI provider keys are not archived; configure the recovery worker's credentials before enabling model agents again. Durable pending red-team model settlements replay the exact billing metadata before fallback reservation reconciliation and remain retryable; settlement retries do not send another model request.
 
+## Unshipped red-team preview databases
+
+Current red-team migrations `0101` through `0107` follow nightly's installed `0100` prefix. An unshipped preview database that applied the earlier `0092` red-team migration names does not have that release history. Stop the upgrade and preserve its database backup and matching preview checkout before planning a separate migration or rebuilding a disposable preview. Do not rename applied migrations or edit `schema_migrations` to bypass prefix verification; the normal upgrade path does not convert that preview history.
+
 ## Restore beside the current database
 
 On an existing installation, leave `db` running. On a new host, install the matching release and its dependencies, then run `pnpm run setup` followed by `docker compose up -d --wait db`. Keep optional feeds and webhooks unset during a drill. Allow enough disk space for the original database, the expanded archive, a fresh database and its indexes.

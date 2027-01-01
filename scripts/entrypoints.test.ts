@@ -11,6 +11,7 @@ it('runs the same commands when the checkout path contains a symlink', async () 
   const link = join(dir, 'linked');
   const commands: [string, string[], number, string][] = [
     ['backup.mjs', ['--help'], 0, 'pnpm backup'],
+    ['scanner-notices.mjs', [], 1, 'Usage: node scripts/scanner-notices.mjs'],
     ['investigator.ts', [], 2, 'Choose --connect'],
     ['reference.ts', ['--invalid'], 1, 'Use pnpm run docs:generate'],
     ['admin-create.ts', [], 1, 'admin:create:'],

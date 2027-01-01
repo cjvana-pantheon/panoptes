@@ -451,7 +451,7 @@ Show check execution outcome and human review separately. Keep `todo`, `queued`,
 
 ### Draft actions
 
-Display the complete model proposal before acceptance. **Review and queue action** opens a prefilled confirmation dialog with a fresh unchecked acknowledgement. Acceptance or opening the dialog never queues execution. State the exact request or build command, scope, and one-attempt behavior; preserve drafts after failed saves.
+Display the complete model proposal before acceptance. **Review and queue action** opens a prefilled confirmation dialog with a fresh unchecked acknowledgement. Acceptance or opening the dialog never queues execution. State the exact request or build command, scope, and one-attempt behavior; preserve drafts after failed saves. Label `brute_force` as **Credential variations** and its bound as **Total attempts (1-100)**. Beside acknowledgement, explain selection-order rotation, the original first authorization value, later whole-value `:1`/`:2` suffixes in both the header and `{{authorization}}` body placeholder, and the absence of password-list or dictionary search.
 
 ### Consent and complete ledgers
 

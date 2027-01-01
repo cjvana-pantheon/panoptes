@@ -41,6 +41,12 @@ jobs:
           fail-on-partial-engine: 'true'
 ```
 
+## CI scans do not authorize offensive jobs
+
+The Action runs its selected static engines and optional budgeted source review. It does not queue red-team HTTP actions or repository builds. Sharing the scanner image, including its npm/pnpm toolchain, grants no execution authority; the Action keeps its read-only workspace and container restrictions.
+
+A CI bearer token cannot satisfy the [red-team account-only boundary](redteam.md#api-and-mcp-boundaries). A signed-in active administrator must separately review scope and acknowledge execution in **Pentests -> Red team**. Keep CI receipts, source-review verdicts, and active-test evidence distinct: a passing static gate does not claim an offensive test ran or that an untested target passed.
+
 ## Action inputs
 
 | Input                        | Default                                                                          | Description                                                                                                                                                                                                       |

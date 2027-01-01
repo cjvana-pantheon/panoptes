@@ -76,6 +76,12 @@ chmod 0400 /etc/panoptes/oidc-client-secret
 4. **Claim enforcement:** Requires exact `iss`, `aud` (plus `azp` when multiple audiences are present), unexpired `exp`, bounded `iat`/`nbf`, constant-time `nonce` match, strict `email_verified === true`, and authorization under the active `PANOPTES_OIDC_TRUST_MODE` (`allowlist`, `existing_accounts`, `idp_groups`, or `issuer`).
 5. **Account resolution and session issuance:** Resolves or auto-provisions (except in `existing_accounts` mode, which strictly refuses unknown emails without creating an account) the active Panoptes account in PostgreSQL, refuses disabled/suspended accounts (`403`), records `auth.signin` (or `auth.failed` with a fixed reason code on refusal) in the append-only `audit_log`, sets the standard `panoptes_session` `HttpOnly; SameSite=Strict` cookie, and redirects to `/`.
 
+## Red-team permissions after SSO
+
+SSO establishes identity; the current Panoptes account role still controls [red-team operations](redteam.md#api-and-mcp-boundaries). Creating or changing execution rules, saving principal authorization, and queuing execution require an active administrator's browser session. Target traffic additionally requires workflow consent and, for offensive actions, a fresh action acknowledgement. Recon drafts remain available without active-testing consent. A member can perform permitted human review with `triage`. An IdP assertion, API token, or MCP grant cannot replace an account-only administrator action.
+
+Review workflow consent separately when changing access. Removing an IdP group is not workflow cancellation. **Revoke execution consent** blocks future dispatches; an in-flight request or build may finish. See [demotion behavior](#demote-an-administrator) before relying on a group change to remove access.
+
 ## Authentik OIDC setup
 
 When connecting **Authentik** as an OAuth2/OpenID Connect provider (either via environment variables or live under **Settings -> Integrations**):

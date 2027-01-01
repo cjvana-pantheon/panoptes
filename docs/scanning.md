@@ -266,6 +266,19 @@ When `PANOPTES_SCANNER_PULLS_ENABLED=true`, `pulls.scan` reads open GitHub pull 
 
 The scanner image holds git from one dated Debian snapshot plus the nine optional scanner binaries (`opengrep`, `gitleaks`, `kingfisher`, `trivy`, `syft`, `osv-scanner`, `zizmor`, `actionlint`, `nuclei`) fetched from official GitHub Releases with live SHA-256 verification (`scripts/install-scanner-tools.mjs`), their exact build manifest (`/opt/desk/scanner-versions.json`), and `rules/opengrep`. Their verbatim notices are included in `NOTICE.txt`. The default image for the API and the worker does not change and holds none of them.
 
+## Read scanner notices
+
+The scanner image's `NOTICE.txt` names the exact resolved release tags and release-asset digests from its verified `scanner-versions.json`. The build checks those tags against [reviewed license provenance](../scripts/scanner-notices-data.mjs) and the hashes of verbatim files under `third-party/scanner/`. An unreviewed tag stops the scanner notice stage with instructions to review that tag's upstream `LICENSE` and `NOTICE` before rebuilding. Resolving latest releases remains unchanged; a version label alone cannot substitute for license review.
+
+Development and desk notices remain deterministic and do not fetch engine releases. For the scanner-specific artifact, use the resolved engine manifest and the normal built notice file:
+
+```sh
+node scripts/scanner-notices.mjs \
+  --manifest /tmp/scanner-versions.json \
+  --input apps/site/dist/NOTICE.txt \
+  --output /tmp/scanner-NOTICE.txt
+```
+
 ## Turn it off
 
 Set an engine to `false` and recreate the scanner to stop that engine. To remove the scanner, take `compose.scanner.yaml` out of `COMPOSE_FILE` and remove the container:

@@ -11,6 +11,12 @@ Panoptes includes four tightly integrated, strictly defensive, deterministic-fir
 
 Every telemetry collector, scanner engine, and external integration starts **off** by default. All four subsystems run 100% deterministically with zero external LLM calls, zero cloud egress, and explicit human ownership over triage and closure decisions.
 
+## Distinguish authorized test activity from detection evidence
+
+These four subsystems remain defensive. The separate [authorized red-team workflow](redteam.md#offensive-actions) can generate real target traffic only after its own opt-in and acknowledgements. Record the authorized scope, workflow ID, test principals, and UTC test window with the test evidence so reviewers can compare resulting WAF, identity, EDR, and SIEM observations with the planned activity. Authorized traffic is not automatically excluded or dismissed by detectors.
+
+Offline `panoptes replay` and WAF simulation send no target traffic; model drafts also cannot dispatch tests. Missing telemetry, sampling, or a rule that did not run is a coverage gap, not a pass. Keep intake tokens separate from browser administrator consent, review each match against its evidence, and preserve the existing human triage, temporary-mitigation, root-cause follow-up, and SLA boundaries.
+
 ## Local zero-egress behavioral ML and pattern intelligence
 
 Panoptes pairs its deterministic detection rules and statistical baselines with an embedded, locally executed multi-head neural ensemble (`panoptes-behavioral-v2.0.0`) documented in the [Behavioral Intelligence Model Card](../scripts/ml/MODEL_CARD.md).

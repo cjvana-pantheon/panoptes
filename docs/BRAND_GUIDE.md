@@ -333,7 +333,7 @@ Public screenshots, demo videos, test fixtures, and documentation examples MUST 
 | Synthetic IPs and secrets | RFC 5737 (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) and clearly synthetic markers (`sk-or-v1-...demo`)                 | Live or rotated keys, real hashes, bearer tokens, or private IPs from production logs. |
 | Privacy capture hygiene   | Apply `.ph-no-capture` on any sensitive pane, secret form, evidence drawer, or operator detail when optional analytics is enabled | Allowing session replay or capture tools to record evidence text or secret inputs.     |
 
-Offensive red-team forms use the same tokens, labels, shared controls, and privacy-capture rules as every other form. Do not add a new color, icon, or warning treatment for offensive actions; make the acknowledgement and consequences visible in the existing dialog.
+Offensive red-team forms use the same tokens, labels, shared controls, and privacy-capture rules as every other form. Do not add a new color, icon, or warning treatment for offensive actions; make the acknowledgement and consequences visible in the existing dialog. Name the controlled authorization-suffix action **Credential variations**, keeping its total attempt bound and exact transformation visible before acknowledgement.
 
 Capture release screenshots from an isolated disposable database seeded solely with synthetic fixtures at `2x` Retina (`1440 px` desktop, plus `375 px` mobile when documenting responsive views) with zero loading spinners, zero error banners, and zero clipped text.
 

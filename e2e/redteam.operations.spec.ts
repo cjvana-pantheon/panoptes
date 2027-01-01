@@ -282,7 +282,36 @@ test('red-team controls create and authorize workflows, queue each action and re
     await button(offensive, 'Queue offensive action').click();
     await expect(offensive.getByRole('alert')).toContainText('sealed principal');
     await offensive.getByRole('checkbox').first().check();
-    if (action === 'brute_force') await offensive.getByLabel('Attempts (1-100)').fill('2');
+    if (action === 'brute_force') {
+      await expect(
+        offensive.getByLabel('Action', { exact: true }).locator('option:checked')
+      ).toHaveText('Credential variations');
+      await offensive.getByLabel('Total attempts (1-100)').fill('2');
+      await expect(
+        offensive.getByText(
+          'Maximum total across selected principals in selection order. A blocked or failed dispatch ends the action early.'
+        )
+      ).toBeVisible();
+      const explanation = offensive.locator('[id$="-credential-variation-help"]');
+      await expect(explanation).toContainText(
+        "Each principal's first request uses its original sealed authorization value."
+      );
+      await expect(explanation).toContainText(
+        'Later rounds append :1, :2, and so on to the entire value.'
+      );
+      await expect(explanation).toContainText('Authorization header');
+      await expect(explanation).toContainText('{{authorization}}');
+      await expect(explanation).toContainText('No password list or dictionary is searched.');
+      await expect(offensive.getByRole('checkbox').last()).toHaveAttribute(
+        'aria-describedby',
+        /credential-variation-help$/
+      );
+      await accessible(page);
+      await page.screenshot({
+        path: `/private/tmp/pr120-credential-variations-${page.viewportSize()?.width ?? 0}.png`,
+        fullPage: true,
+      });
+    }
     await offensive.getByLabel('Body template').fill('{"principal":"{{principal}}"}');
     await offensive.getByLabel('Content type').selectOption('application/json');
     await button(offensive, 'Queue offensive action').click();

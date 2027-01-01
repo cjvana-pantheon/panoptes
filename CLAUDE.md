@@ -15,6 +15,8 @@ Update human and agent documentation in the same change whenever behavior, workf
 
 - **Keep red-team model execution in the worker:** the scanner delegates each agent run through a durable handoff; red-team provider credentials are resolved by the worker. Helm mounts provider keys or gateway identity into the scanner only when its separate deep-audit engine is enabled; repository builds must use the isolated runner described in [the red-team guide](docs/redteam.md).
 
+For scanner builds, follow the [notice provenance gate](docs/agents/scanners.md#scanner-notice-provenance): review each resolved upstream tag against the pinned verbatim license/notice texts before adding it to `scripts/scanner-notices-data.mjs`. Development notices do not resolve scanner releases.
+
 For LiteLLM changes, follow the [gateway rules](docs/agents/models-and-ai.md). Verify the saved address, key source and zero data retention attestation together. Use [synthetic fleet data and simulated Jira](docs/agents/providers-and-integrations.md) when testing policy approvals.
 
 Keep hourly behavioral analysis and job completion in one transaction. In the console, use the insight revision for both review and promotion. See [behavioral review](docs/behavioral-edr-siem.md#capabilities-and-console-views).

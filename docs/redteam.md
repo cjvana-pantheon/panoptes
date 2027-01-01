@@ -4,7 +4,7 @@
 
 Panoptes can run an authorized internal red-team workflow beside an existing PTaaS engagement. The workflow maps attack surface, derives a risk-ordered coverage ledger, runs safe probes, and optionally asks local or cloud-hosted model agents for draft analysis. A person reviews agent output and findings before they become confirmed records.
 
-The default `scans`, `agents`, and `hybrid` modes are defensive and non-destructive. The `offensive` mode adds explicitly acknowledged, admin-only exploit chains, bounded brute-force or credential stuffing, and allowlisted repository build scripts. Automatic probes remain GET/HEAD-only, and agents still return drafts rather than sending target traffic themselves. The optional scanner service must be running to execute queued work. Set `PANOPTES_SCANNER_REDTEAM_ENABLED=true` to register the red-team handlers; it is off by default, like the other scanner engines.
+The default `scans`, `agents`, and `hybrid` modes are defensive and non-destructive. The `offensive` mode adds explicitly acknowledged, admin-only exploit chains, controlled credential variations or credential stuffing, and allowlisted repository build scripts. Automatic probes remain GET/HEAD-only, and agents still return drafts rather than sending target traffic themselves. The optional scanner service must be running to execute queued work. Set `PANOPTES_SCANNER_REDTEAM_ENABLED=true` to register the red-team handlers; it is off by default, like the other scanner engines.
 
 ## Before you start
 
@@ -80,7 +80,7 @@ Model agents have no tool loop and cannot send target requests themselves. They 
 `redteam.offensive_queue` supports four explicit action types:
 
 - `exploit_chain`: up to eight scoped HTTP steps with explicit methods, paths, and optional body templates.
-- `brute_force`: one to one hundred bounded attempts using sealed principals and numeric candidate suffixes after the first attempt for each principal.
+- `brute_force` (**Credential variations** in the console): a configured maximum of one to one hundred attempts across the selected sealed principals, visited in selection order. A blocked or failed dispatch ends the action early. Each principal's first request uses its original authorization value. Subsequent rounds append `:1`, `:2`, and so on to the entire value, including any authorization scheme prefix. That varied value is sent in the `Authorization` header and replaces `{{authorization}}` in body templates. This action does not search a password list or dictionary.
 - `credential_stuffing`: one attempt for each selected sealed principal, with distinct tenant or role metadata retained in the workflow.
 - `repository_build`: `pnpm build`, `npm run build`, or `yarn build` in a disposable checkout of the watched repository and branch. A pinned `source_commit` must match the fetched tip.
 

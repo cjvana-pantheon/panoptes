@@ -72,6 +72,12 @@ See the [operation index](./operations.md) for full request and response schemas
 | `deep_audit.runs`     | `read`                 | Lists audit runs with spend, unit status counts and verdict counts.                                    |
 | `deep_audit.findings` | `read`                 | Lists all candidate findings across every verdict with full model and verification provenance.         |
 
+## Scanner credentials and build isolation
+
+Deep audits still execute model calls in the scanner. Helm therefore mounts provider key files and gateway identity there only when `scanner.engines.deepAudit=true`; its host vault key is mounted only for `deepAudit` or `redteam`. Keep the matching Compose mounts when running deep audits. Red-team model drafts instead delegate to the worker and require no scanner provider-key mount.
+
+A deep audit does not execute audited repository code. The separate [repository-build action](redteam.md#offensive-actions) requires fresh administrator acknowledgement, Linux Bubblewrap isolation, and verified delegated cgroup limits. Its isolated runner exposes no scanner secret mounts, parent processes, or network access; default hardened Compose and Helm deployments block builds without a dedicated delegated runner. Enabling deep audit or installing its credentials does not authorize that action.
+
 ## Enabling deep audit
 
 1. Configure and turn on the active [model provider](./models.md) (OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, local llama.cpp, or a LiteLLM gateway) with an approved monthly cap (at most 100 dollars) and mount either the matching `0400` provider key file (`PANOPTES_*_KEY_FILE`) or `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` (for UI-managed keys) read-only into the scanner process. For a LiteLLM key file on Compose, add this to `compose.local.yaml` beside `compose.litellm.yaml`:

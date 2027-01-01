@@ -464,9 +464,16 @@ describe('license policy from the desk', () => {
   it('writes no policy file when the desk sent none', async () => {
     expect((await fetchPolicy({})).license).toBeNull();
     const out = join(dir, 'license-policy.json');
+    const messages: string[] = [];
     const run = (extra: object) =>
       runCiGateCli(['action-policy', '--repo', 'demo/api-service', '--license-policy-out', out], {
         env: { PANOPTES_URL: 'http://127.0.0.1:9', PANOPTES_TOKEN: 'synthetic-run-token' },
+        stdout: {
+          write: (text: string) => {
+            messages.push(text);
+            return true;
+          },
+        },
         fetch: () =>
           Promise.resolve(new Response(JSON.stringify({ policy: { enabled: true }, ...extra }))),
       });
@@ -477,10 +484,14 @@ describe('license policy from the desk', () => {
       license_policy: { source: 'org' },
       license_ignore_rules: [{ package_pattern: 'k6-runner' }],
     });
+    expect(messages).toEqual([]);
     // The image takes this as a policy it can't judge by, not as the built-in one.
     expect(await run({ license_policy: { ...policy, deny_licenses: ['\u2018GPL\u2019'] } })).toBe(
       0
     );
     expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual({ problem: 'unusable deny list entry' });
+    expect(messages).toEqual([
+      "::warning::The Panoptes desk returned a license policy with an unusable deny list entry. The license gate can't judge by it.\n",
+    ]);
   });
 });

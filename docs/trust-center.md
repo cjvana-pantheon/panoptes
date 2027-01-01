@@ -21,6 +21,12 @@ Every generated portal includes a prominent non-audit-attestation notice stating
 
 Approving [advisory wording](exploitability.md) records a decision inside Panoptes. It does not publish an advisory to the Trust Center. Keep fleet records, Jira tickets and draft text out of public contact and summary fields.
 
+## Red-team evidence stays internal
+
+Keep red-team targets, scope rules, principal metadata, request templates, model drafts, findings, and artifact cleanup records inside the private desk. The Trust Center's aggregate allowlist does not publish those workflow ledgers. Review any public summary independently; absent findings, blocked execution, or an unrun check never supplies a public pass or audit attestation.
+
+Describe the enabled deployment accurately. [Offensive actions](redteam.md#offensive-actions) are a separate acknowledged mode, and repository builds require Linux namespace isolation plus delegated resource limits; default hardened deployments block builds without that runner. Do not turn those implementation controls into a claim that every installation has executed the tests or that every scanner action is read-only. Publishing an internal red-team report remains a separate human disclosure decision.
+
 ## Generate the static Trust Center
 
 Start with a Panoptes `panoptes-compliance-evidence-v2` JSON export (from `compliance.evidence_export` with `format: "json"` -- see [Control evidence](controls.md)) or a structured posture JSON file, then run:

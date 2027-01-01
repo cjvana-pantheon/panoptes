@@ -3,6 +3,8 @@
 !package.json
 !LICENSE
 !scripts/notices.mjs
+!scripts/scanner-notices.mjs
+!scripts/scanner-notices-data.mjs
 !scripts/entrypoint.mjs
 !scripts/backup.mjs
 !scripts/restore.mjs

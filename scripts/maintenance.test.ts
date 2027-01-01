@@ -448,12 +448,13 @@ it('runs every browser spec file on pull requests and before a nightly image', (
 it('locks every Node stage and the database to multi-platform image digests', () => {
   const stages = [...read('Dockerfile').matchAll(/^FROM (?:--platform=(\S+) )?(\S+) AS (\S+)$/gm)];
   const bases = stages.map((m) => m[2]);
-  expect([...read('Dockerfile').matchAll(/^FROM /gm)]).toHaveLength(5);
+  expect([...read('Dockerfile').matchAll(/^FROM /gm)]).toHaveLength(6);
   expect(bases[0]).toMatch(/^node:[^@]+@sha256:[0-9a-f]{64}$/);
   expect(bases[1]).toBe('dependencies');
   expect(bases[2]).toBe(bases[0]);
-  expect(bases[3]).toBe(bases[0]);
+  expect(bases[3]).toBe('build');
   expect(bases[4]).toBe(bases[0]);
+  expect(bases[5]).toBe(bases[0]);
   // Compose builds the last stage for the API and worker. The optional scanner and its engine
   // stage must stay named targets before it, so the default image never gains git, opengrep,
   // gitleaks or a package manager step.
@@ -463,6 +464,7 @@ it('locks every Node stage and the database to multi-platform image digests', ()
     ['dependencies', undefined],
     ['build', undefined],
     ['engines', '$BUILDPLATFORM'],
+    ['scanner-notices', undefined],
     ['scanner', undefined],
     ['runtime', undefined],
   ]);
@@ -506,7 +508,7 @@ it('normalizes only the shipped assets for a non-root runtime under a private um
   const dockerfile = read('Dockerfile');
   expect(dockerfile).not.toContain('http://snapshot.debian.org');
   expect(dockerfile).toContain('https://snapshot.debian.org');
-  const scannerStage = dockerfile.split(' AS scanner')[1]?.split('FROM ')[0] ?? '';
+  const scannerStage = dockerfile.split(' AS scanner\n')[1]?.split('FROM ')[0] ?? '';
   expect(scannerStage).toContain('HEALTHCHECK ');
   const runtime = dockerfile.split(' AS runtime')[1] ?? '';
   for (const tree of ['api', 'worker', 'site', 'rules']) {

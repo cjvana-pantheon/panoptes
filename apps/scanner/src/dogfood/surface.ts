@@ -331,7 +331,7 @@ function parseServerOrigin(rawUrl: string): ParsedServerOrigin {
   return { url: trimmed, basePath: trimmed.startsWith('/') ? trimmed : '/' };
 }
 
-function resolveOpenApiServers(doc: Record<string, unknown>): string[] {
+function resolveOpenApiServersUnbounded(doc: Record<string, unknown>): string[] {
   // OpenAPI 3.x servers
   if (Array.isArray(doc.servers) && doc.servers.length > 0) {
     const urls: string[] = [];
@@ -363,6 +363,148 @@ function resolveOpenApiServers(doc: Record<string, unknown>): string[] {
     return [`${scheme}://${doc.host.trim()}${basePath}`];
   }
   return [];
+}
+
+interface ServerResolutionBudget {
+  readonly maxServers: number;
+  readonly maxVariables: number;
+  readonly maxSchemes: number;
+  readonly maxLocationLength: number;
+}
+
+interface ServerResolution {
+  readonly urls: string[];
+  readonly refusals: { target: string; reason: string }[];
+  readonly truncated: boolean;
+  readonly declared: boolean;
+}
+
+function resolveOpenApiServers(
+  doc: Record<string, unknown>,
+  budget?: ServerResolutionBudget
+): ServerResolution {
+  if (budget === undefined) {
+    const urls = resolveOpenApiServersUnbounded(doc);
+    return { urls, refusals: [], truncated: false, declared: urls.length > 0 };
+  }
+  const urls: string[] = [];
+  const refusals: ServerResolution['refusals'] = [];
+  let truncated = false;
+  let declared = false;
+  const refuse = (reason: string): void => {
+    truncated = true;
+    // No fragment of an oversized credentialed URL or variable value enters evidence.
+    refusals.push({ target: 'Declared OpenAPI server', reason });
+  };
+  const servers: unknown = doc.servers;
+  if (Array.isArray(servers) && servers.length > 0) {
+    const count = Math.min(servers.length, budget.maxServers);
+    if (servers.length > count) {
+      truncated = true;
+      declared = true;
+    }
+    for (let index = 0; index < count; index += 1) {
+      const server = asRecord(servers[index]);
+      const rawUrl = server?.url;
+      if (server === null || typeof rawUrl !== 'string') continue;
+      if (rawUrl.length > budget.maxLocationLength) {
+        declared = true;
+        refuse('The declared server exceeds the mapper location budget.');
+        continue;
+      }
+      let resolved = rawUrl.trim();
+      if (resolved.length === 0) continue;
+      declared = true;
+      const vars = asRecord(server.variables);
+      let invalid = false;
+      let visited = 0;
+      if (vars !== null) {
+        // Enumerate bounded keys without Object.entries allocating every property/value.
+        for (const key in vars) {
+          if (!Object.hasOwn(vars, key)) continue;
+          if (visited >= budget.maxVariables) {
+            refuse('The declared server exceeds the mapper variable budget.');
+            invalid = true;
+            break;
+          }
+          visited += 1;
+          if (key.length + 2 > budget.maxLocationLength) {
+            refuse('A declared server variable exceeds the mapper location budget.');
+            invalid = true;
+            break;
+          }
+          const variable = asRecord(vars[key]);
+          const replacement = variable?.default;
+          if (typeof replacement !== 'string') continue;
+          if (replacement.length > budget.maxLocationLength) {
+            refuse('A declared server variable default exceeds the mapper location budget.');
+            invalid = true;
+            break;
+          }
+          const token = `{${key}}`;
+          let occurrences = 0;
+          let offset = 0;
+          for (;;) {
+            const found = resolved.indexOf(token, offset);
+            if (found < 0) break;
+            occurrences += 1;
+            offset = found + token.length;
+          }
+          const projected = resolved.length + occurrences * (replacement.length - token.length);
+          if (projected > budget.maxLocationLength) {
+            refuse('Expanded server variables exceed the mapper location budget.');
+            invalid = true;
+            break;
+          }
+          // OpenAPI defaults are literal text, never JavaScript replacement directives.
+          if (occurrences > 0) resolved = resolved.replaceAll(token, () => replacement);
+        }
+      }
+      if (!invalid && resolved.length > 0) urls.push(resolved);
+    }
+    return { urls, refusals, truncated, declared };
+  }
+  const rawHost = doc.host;
+  if (typeof rawHost !== 'string' || rawHost.length === 0)
+    return { urls, refusals, truncated, declared };
+  if (rawHost.length > budget.maxLocationLength) {
+    refuse('The Swagger host exceeds the mapper location budget.');
+    return { urls, refusals, truncated, declared: true };
+  }
+  const host = rawHost.trim();
+  if (host.length === 0) return { urls, refusals, truncated, declared };
+  declared = true;
+  if (budget.maxServers === 0) return { urls, refusals, truncated: true, declared };
+  const rawSchemes: unknown = doc.schemes;
+  let scheme = 'https';
+  if (Array.isArray(rawSchemes)) {
+    if (rawSchemes.length > budget.maxSchemes) {
+      refuse('The Swagger server exceeds the mapper scheme budget.');
+      return { urls, refusals, truncated, declared };
+    }
+    let first: string | undefined;
+    let hasHttps = false;
+    for (let index = 0; index < rawSchemes.length; index += 1) {
+      const rawScheme: unknown = rawSchemes[index];
+      if (typeof rawScheme !== 'string') continue;
+      if (rawScheme.length > budget.maxLocationLength) {
+        refuse('A Swagger scheme exceeds the mapper location budget.');
+        return { urls, refusals, truncated, declared };
+      }
+      const lower = rawScheme.toLowerCase();
+      first ??= lower;
+      hasHttps ||= lower === 'https';
+    }
+    scheme = hasHttps ? 'https' : (first ?? 'https');
+  }
+  const rawBasePath = doc.basePath;
+  const basePath = typeof rawBasePath === 'string' ? rawBasePath : '';
+  if (scheme.length + 3 + host.length + basePath.length > budget.maxLocationLength) {
+    refuse('The Swagger server exceeds the mapper location budget.');
+    return { urls, refusals, truncated, declared };
+  }
+  urls.push(`${scheme}://${host}${basePath}`);
+  return { urls, refusals, truncated, declared };
 }
 
 function extractOpenApiInputs(
@@ -553,15 +695,28 @@ export function importOpenApiSurface(
   const maxDescriptionLength = nestedLimit(options.maxDescriptionLength);
   const topSecurityResult = extractSecuritySchemes(doc.security, maxSchemes);
   const topSecurity = topSecurityResult?.schemes ?? [];
-  const rawServers = resolveOpenApiServers(doc);
-  const refusals: ScopeRefusal[] = [];
+  const serverResolution = resolveOpenApiServers(
+    doc,
+    options.maxSurfaces === undefined && options.maxLocationLength === undefined
+      ? undefined
+      : {
+          maxServers: maxSurfaces,
+          maxVariables: Number.isFinite(maxInputs) ? maxInputs : 100,
+          maxSchemes: Number.isFinite(maxSchemes) ? maxSchemes : 40,
+          maxLocationLength: Number.isFinite(maxLocationLength) ? maxLocationLength : 2000,
+        }
+  );
+  const rawServers = serverResolution.urls;
+  const refusals: ScopeRefusal[] = serverResolution.refusals.map((refusal) =>
+    makeRedactedRefusal(now, source, refusal.target, refusal.reason)
+  );
   const enforceNetwork = hasNetworkScopes(scope);
   const enforceBarePath = hasBarePathPrefixScopes(scope);
 
   // Filter declared servers first so malformed, non-HTTP, credentialed, or out-of-scope
   // servers are explicitly refused and logged (redacted).
   const activeServers: ParsedServerOrigin[] = [];
-  let truncated = topSecurityResult?.truncated ?? false;
+  let truncated = (topSecurityResult?.truncated ?? false) || serverResolution.truncated;
   for (const rawUrl of rawServers) {
     if (activeServers.length + refusals.length >= maxSurfaces) {
       truncated = true;
@@ -597,7 +752,7 @@ export function importOpenApiSurface(
   }
 
   // If OpenAPI explicitly declared servers and ALL were refused, drop all operations.
-  const allServersRefused = rawServers.length > 0 && activeServers.length === 0;
+  const allServersRefused = serverResolution.declared && activeServers.length === 0;
   const effectiveServers: ParsedServerOrigin[] =
     activeServers.length > 0
       ? activeServers

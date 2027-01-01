@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SCANNER_NOTICE_PROVENANCE } from './scanner-notices-data.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const check = process.argv[2] === '--check';
@@ -118,115 +119,16 @@ sections.set(
     ),
   ].join('\n\n')
 );
-sections.set(
-  'opengrep@2.2.0',
-  [
-    'opengrep@2.2.0 (LGPL-2.1)',
-    pinnedFile(
-      'scanner',
-      'opengrep-LICENSE',
-      '20c17d8b8c48a600800dfd14f95d5cb9ff47066a9641ddeab48dc54aec96e331'
-    ),
-  ].join('\n\n')
-);
-sections.set(
-  'gitleaks@8.30.1',
-  [
-    'gitleaks@8.30.1 (MIT)',
-    pinnedFile(
-      'scanner',
-      'gitleaks-LICENSE',
-      'e3884b252b3bfc045e55be43a34d1e80da070bc6f804ac95bf4660e97d62ebc6'
-    ),
-  ].join('\n\n')
-);
-sections.set(
-  'kingfisher@2.23.0',
-  [
-    'kingfisher@2.23.0 (Apache-2.0)',
-    pinnedFile(
-      'scanner',
-      'kingfisher-NOTICE',
-      '3ed6dd0cc608a82599b27477e09b28efd9a00667a142d0fd1d63a66ad91ddde7'
-    ),
-    pinnedFile(
-      'scanner',
-      'kingfisher-LICENSE',
-      '43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1'
-    ),
-  ].join('\n\n')
-);
-sections.set(
-  'trivy@0.77.0',
-  [
-    'trivy@0.77.0 (Apache-2.0)',
-    pinnedFile(
-      'scanner',
-      'trivy-NOTICE',
-      'aed9bc6dab87c6f6567d20bf0f5c0433a8ccd3ad7873322cf79b9244eb720a1f'
-    ),
-    pinnedFile(
-      'scanner',
-      'trivy-LICENSE',
-      'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4'
-    ),
-  ].join('\n\n')
-);
-sections.set(
-  'syft@1.58.0',
-  [
-    'syft@1.58.0 (Apache-2.0)',
-    pinnedFile(
-      'scanner',
-      'syft-LICENSE',
-      'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4'
-    ),
-  ].join('\n\n')
-);
-sections.set(
-  'osv-scanner@2.8.0',
-  [
-    'osv-scanner@2.8.0 (Apache-2.0)',
-    pinnedFile(
-      'scanner',
-      'osv-scanner-LICENSE',
-      'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'
-    ),
-  ].join('\n\n')
-);
-sections.set(
-  'zizmor@1.33.1',
-  [
-    'zizmor@1.33.1 (MIT)',
-    pinnedFile(
-      'scanner',
-      'zizmor-LICENSE',
-      'a6fd1bd18da7cec8284639d5b0d351b90934317be1b9f9ea94a077621c6f35af'
-    ),
-  ].join('\n\n')
-);
-sections.set(
-  'actionlint@1.7.12',
-  [
-    'actionlint@1.7.12 (MIT)',
-    pinnedFile(
-      'scanner',
-      'actionlint-LICENSE',
-      '03a26b06d224380a02bf100e05fff3b2dfc71b14d4e2fa685ec9963a87563c22'
-    ),
-  ].join('\n\n')
-);
-sections.set(
-  'nuclei@3.11.1',
-  [
-    'nuclei@3.11.1 (MIT)',
-    pinnedFile(
-      'scanner',
-      'nuclei-LICENSE',
-      '5fa6644d2dd1987a79c06f4af210d2cf8cfc4ee799999029d0f9980c9cf95a2c'
-    ),
-  ].join('\n\n')
-);
+for (const engine of SCANNER_NOTICE_PROVENANCE) {
+  const name = engine.name + '@' + engine.baselineVersion;
+  sections.set(
+    name,
+    [
+      name + ' (' + engine.license + ')',
+      ...engine.files.map((file) => pinnedFile('scanner', file.name, file.sha256)),
+    ].join('\n\n')
+  );
+}
 
 // Vendored Cloudflare security-audit-skill prompts and scripts (MIT).
 const auditSkillCommit = 'ff8913ca900023b4b50b7d0db54fb9c321d7d29f';

@@ -1914,7 +1914,11 @@ describe('LiteLLM gateway setup', () => {
           })
         ),
       })
-      .parse(parse(overlay)).services;
+      .parse(
+        parse(overlay, {
+          customTags: [{ tag: '!override', collection: 'seq', resolve: (sequence) => sequence }],
+        })
+      ).services;
     for (const name of ['worker', 'scanner']) {
       expect(services[name]?.environment.PANOPTES_LITELLM_KEY_FILE, name).toBe(
         '/run/secrets/litellm_key'

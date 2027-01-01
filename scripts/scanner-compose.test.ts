@@ -55,7 +55,7 @@ it('builds the scanner image with integrity-verified upstream engines, as an unp
     '--chown=root:node --chmod=u=rX,g=rX,o= rules/opengrep/ rules/opengrep/',
     '--from=build --chown=root:node --chmod=u=rX,g=rX,o= /src/apps/scanner/dist/ scanner/',
     '--from=build --chown=root:node --chmod=u=rX,g=rX,o= /src/vendor/cloudflare-security-audit-skill/ vendor/cloudflare-security-audit-skill/',
-    '--from=build --chown=root:node --chmod=u=r,g=r,o= /src/LICENSE /src/apps/site/dist/NOTICE.txt ./',
+    '--from=scanner-notices --chown=root:node --chmod=u=r,g=r,o= /src/LICENSE /src/apps/site/dist/NOTICE.txt ./',
     '--chown=root:node --chmod=u=r,g=r,o= certs/supabase-ca.crt certs/supabase-ca.crt',
   ]);
   expect(stage).toContain('PANOPTES_SCANNER_OPENGREP_BIN=/usr/local/bin/opengrep');
@@ -69,6 +69,19 @@ it('builds the scanner image with integrity-verified upstream engines, as an unp
   expect(stage).toContain('PANOPTES_SCANNER_NUCLEI_BIN=/usr/local/bin/nuclei');
   expect(stage).toContain('PANOPTES_SCANNER_OPENGREP_RULES=/opt/desk/rules/opengrep');
   const dockerignore = readFileSync(resolve(root, '.dockerignore'), 'utf8');
+  const noticeStage = docker.split(' AS scanner-notices\n')[1]?.split('\nFROM ')[0] ?? '';
+  expect(noticeStage).toContain(
+    'COPY --from=engines /engines/versions.json /tmp/scanner-versions.json'
+  );
+  expect(noticeStage).toContain(
+    'node scripts/scanner-notices.mjs --manifest /tmp/scanner-versions.json'
+  );
+  expect(noticeStage).toContain(
+    '--input apps/site/dist/NOTICE.txt --output apps/site/dist/NOTICE.txt'
+  );
+  expect(docker).toContain('FROM build AS scanner-notices');
+  expect(dockerignore.split('\n')).toContain('!scripts/scanner-notices.mjs');
+  expect(dockerignore.split('\n')).toContain('!scripts/scanner-notices-data.mjs');
   expect(dockerignore.split('\n')).toContain('!certs/supabase-ca.crt');
   expect(stage).not.toMatch(/curl|wget|(?:^|[^\w/])(?:npm|pnpm)\s|ADD /);
   expect(stage).toContain('install -d -m 0700 -o node -g node /var/lib/panoptes/scratch');

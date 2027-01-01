@@ -1,7 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 // Only replace pnpm's dependency list. Run the real notice command against
@@ -22,6 +32,9 @@ describe.runIf(process.platform !== 'win32')('Codex notices', () => {
     mkdirSync(join(root, 'apps/api'), { recursive: true });
     mkdirSync(join(root, 'vendor/cloudflare-security-audit-skill'), { recursive: true });
     cpSync('scripts/notices.mjs', join(root, 'scripts/notices.mjs'));
+    cpSync('scripts/scanner-notices.mjs', join(root, 'scripts/scanner-notices.mjs'));
+    cpSync('scripts/scanner-notices-data.mjs', join(root, 'scripts/scanner-notices-data.mjs'));
+    cpSync('scripts/entrypoint.mjs', join(root, 'scripts/entrypoint.mjs'));
     cpSync('third-party/codex', join(root, 'third-party/codex'), { recursive: true });
     cpSync('third-party/scanner', join(root, 'third-party/scanner'), { recursive: true });
     cpSync(
@@ -110,6 +123,167 @@ describe.runIf(process.platform !== 'win32')('Codex notices', () => {
     writeFileSync(output, 'existing build');
     expect(run('--check').status).toBe(0);
     expect(readFileSync(output, 'utf8')).toBe('existing build');
+  });
+
+  function scannerExample() {
+    const base = example('0.180.0');
+    mkdirSync(join(root, 'apps/site/dist'));
+    expect(base.run().status).toBe(0);
+    const input = join(root, 'apps/site/dist/NOTICE.txt');
+    const output = join(root, 'scanner-NOTICE.txt');
+    const manifestPath = join(root, 'scanner-versions.json');
+    const tools: Record<string, { repo: string; tag: string; license: string; sha256: string }> =
+      {};
+    for (const [name, repo, tag, license] of [
+      ['opengrep', 'opengrep/opengrep', 'v2.3.0', 'LGPL-2.1'],
+      ['gitleaks', 'gitleaks/gitleaks', 'v8.30.1', 'MIT'],
+      ['kingfisher', 'mongodb/kingfisher', 'v2.25.0', 'Apache-2.0'],
+      ['trivy', 'aquasecurity/trivy', 'v0.77.0', 'Apache-2.0'],
+      ['syft', 'anchore/syft', 'v1.58.0', 'Apache-2.0'],
+      ['osv-scanner', 'google/osv-scanner', 'v2.8.1', 'Apache-2.0'],
+      ['zizmor', 'zizmorcore/zizmor', 'v1.34.0', 'MIT'],
+      ['actionlint', 'rhysd/actionlint', 'v1.7.12', 'MIT'],
+      ['nuclei', 'projectdiscovery/nuclei', 'v3.12.0', 'MIT'],
+    ] as const)
+      tools[name] = { repo, tag, license, sha256: 'a'.repeat(64) };
+    const manifest = { tools };
+    writeFileSync(output, 'preserved artifact');
+    const run = (entry = join(root, 'scripts/scanner-notices.mjs')) => {
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+      return spawnSync(
+        process.execPath,
+        [entry, '--manifest', manifestPath, '--input', input, '--output', output],
+        {
+          encoding: 'utf8',
+          timeout: 10_000,
+        }
+      );
+    };
+    return { ...base, input, output, manifest, run };
+  }
+
+  it.each(['current', 'older'])(
+    'uses exact %s reviewed scanner identities without changing license text',
+    (release) => {
+      const fixture = scannerExample();
+      const original = readFileSync(fixture.input, 'utf8');
+      if (release === 'older') {
+        for (const [name, tag] of Object.entries({
+          opengrep: 'v2.2.0',
+          kingfisher: 'v2.23.0',
+          'osv-scanner': 'v2.8.0',
+          zizmor: 'v1.33.1',
+          nuclei: 'v3.11.1',
+        }))
+          fixture.manifest.tools[name]!.tag = tag;
+      }
+      const result = fixture.run();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('9 reviewed release tags');
+      const notice = readFileSync(fixture.output, 'utf8');
+      for (const [name, tool] of Object.entries(fixture.manifest.tools)) {
+        expect(notice).toContain(`${name}@${tool.tag.slice(1)} (${tool.license})`);
+        expect(notice).toContain(
+          `Reviewed release: https://github.com/${tool.repo}/releases/tag/${tool.tag}`
+        );
+        expect(notice).toContain(`Release asset SHA-256: ${tool.sha256}`);
+        expect(notice).toContain(
+          readFileSync(join(root, 'third-party/scanner', `${name}-LICENSE`), 'utf8').trim()
+        );
+      }
+      for (const name of ['kingfisher', 'trivy'])
+        expect(notice).toContain(
+          readFileSync(join(root, 'third-party/scanner', `${name}-NOTICE`), 'utf8').trim()
+        );
+      expect(readFileSync(fixture.input, 'utf8')).toBe(original);
+      const linked = join(root, 'scanner-notices-linked.mjs');
+      symlinkSync(join(root, 'scripts/scanner-notices.mjs'), linked);
+      expect(fixture.run(linked).status).toBe(0);
+      expect(readFileSync(fixture.output, 'utf8')).toBe(notice);
+    }
+  );
+
+  it.each([
+    'unknown tag',
+    'missing tag',
+    'missing engine',
+    'unexpected engine',
+    'digest',
+    'repository identity',
+    'license identity',
+    'license text',
+    'base section',
+  ])('refuses scanner %s and preserves the existing output', (problem) => {
+    const fixture = scannerExample();
+    if (problem === 'unknown tag') fixture.manifest.tools.opengrep!.tag = 'v999.0.0';
+    if (problem === 'missing tag') delete (fixture.manifest.tools.opengrep as { tag?: string }).tag;
+    if (problem === 'missing engine') delete fixture.manifest.tools.opengrep;
+    if (problem === 'unexpected engine')
+      fixture.manifest.tools.extra = {
+        repo: 'example/tool',
+        tag: 'v1.0.0',
+        license: 'MIT',
+        sha256: 'a'.repeat(64),
+      };
+    if (problem === 'digest') fixture.manifest.tools.opengrep!.sha256 = 'invalid';
+    if (problem === 'repository identity') fixture.manifest.tools.opengrep!.repo = 'example/tool';
+    if (problem === 'license identity') fixture.manifest.tools.opengrep!.license = 'MIT';
+    if (problem === 'license text')
+      fixture.file('third-party/scanner/opengrep-LICENSE', 'tampered');
+    if (problem === 'base section') writeFileSync(fixture.input, 'incomplete');
+    const result = fixture.run();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      problem === 'unknown tag' || problem === 'unexpected engine'
+        ? 'Review the exact upstream LICENSE and NOTICE'
+        : problem === 'missing tag' || problem === 'missing engine'
+          ? 'Missing resolved tag'
+          : ['digest', 'repository identity', 'license identity'].includes(problem)
+            ? 'Invalid resolved release identity or digest'
+            : problem === 'license text'
+              ? 'Review third-party/scanner/opengrep-LICENSE'
+              : 'exactly one verified opengrep license section'
+    );
+    expect(readFileSync(fixture.output, 'utf8')).toBe('preserved artifact');
+  });
+
+  it('imports the scanner renderer without executing CLI work when argv names no real file', () => {
+    example('0.180.0');
+    const url = pathToFileURL(join(root, 'scripts/scanner-notices.mjs')).href;
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `process.argv[1] = '/does-not-exist'; await import(${JSON.stringify(url)});`,
+      ],
+      { encoding: 'utf8', timeout: 10_000 }
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('');
+  });
+
+  it('preserves newly reviewed license text containing replacement metacharacters', () => {
+    const fixture = scannerExample();
+    const file = join(root, 'third-party/scanner/opengrep-LICENSE');
+    const original = readFileSync(file, 'utf8');
+    const updated = original + "\nSynthetic literal values: $& $` $' $$\n";
+    fixture.file('third-party/scanner/opengrep-LICENSE', updated);
+    const metadata = readFileSync(join(root, 'scripts/scanner-notices-data.mjs'), 'utf8');
+    const oldHash = createHash('sha256').update(original).digest('hex');
+    const newHash = createHash('sha256').update(updated).digest('hex');
+    fixture.file('scripts/scanner-notices-data.mjs', metadata.replace(oldHash, newHash));
+    writeFileSync(
+      fixture.input,
+      readFileSync(fixture.input, 'utf8').replace(
+        'opengrep@2.2.0 (LGPL-2.1)\n\n' + original.trim(),
+        () => 'opengrep@2.2.0 (LGPL-2.1)\n\n' + updated.trim()
+      )
+    );
+    const result = fixture.run();
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(fixture.output, 'utf8')).toContain(updated.trim());
   });
 
   it.each([

@@ -55,6 +55,8 @@ For concurrent [behavioral reviews](docs/api.md#query-the-live-rest-contract), s
 
 ## Supply-chain verification and maintenance
 
+Scanner images bind their notice labels to the resolved engine manifest and pinned verbatim license/notice texts. The [scanner notice gate](docs/agents/scanners.md#scanner-notice-provenance) refuses unreviewed upstream tags before generating the artifact. Parser compatibility and a verified release-asset download do not replace that release-specific license review.
+
 The public repository enforces automated security controls on every change:
 
 - **CodeQL** (`.github/workflows/codeql.yml` with `.github/codeql/codeql-config.yml`) scanning JavaScript/TypeScript and GitHub Actions with `security-extended` queries (excluding immutable SHA-256-pinned `vendor/**` bundles).

@@ -8,7 +8,7 @@ Panoptes includes a 100% deterministic, zero-LLM **Remediation Recipe and Patch 
 
 `panoptes fix-preview` is strictly read-only and offline:
 
-- **Zero automatic mutations:** Panoptes never edits source files, lockfiles, Terraform state, Kubernetes manifests, or Git branches automatically. Engineers review and test every command or diff locally before committing.
+- **Zero automatic mutations:** This command never edits source files, lockfiles, Terraform state, Kubernetes manifests, or Git branches automatically. Engineers review and test every command or diff locally before committing.
 - **Zero LLM or network calls:** Every recipe is generated deterministically in-process with zero external runtime dependencies and zero paid model API requests.
 - **Zero shell-injection interpolation:** Package names and fixed versions from untrusted SARIF or JSON reports are checked against strict ecosystem allowlists before entering any command snippet. Any value containing shell metacharacters, flag prefixes (`-`), or path traversal (`..`) is rejected, resulting in zero emitted shell commands and an explicit manual-review step.
 - **Pure ASCII and secret redaction:** All emitted text, JSON fields, and Markdown blocks are scrubbed to printable ASCII and pass through linear-time credential redaction so embedded tokens or private keys are never echoed.
@@ -77,6 +77,12 @@ Every recipe assigns a deterministic `breaking_risk` classification and an hones
 ### Manual verification for secrets and tool drift
 
 Removing a secret literal from the latest commit does not invalidate an exposed credential or erase it from Git history, forks, or CI caches. Secret recipes (`gitleaks:*`, `kingfisher:*`), hardcoded MCP secret findings, unapproved MCP tool-drift findings, and unvalidated dependency inputs always set `auto_closable_after_fix: false` and include an explicit `closure_note` explaining the revocation, rotation, history-purge, and operator verification steps required before closing the finding.
+
+## Red-team evidence and cleanup
+
+An accepted [red-team finding](redteam.md#start-map-and-review) enters the existing PTaaS finding lifecycle. Its reproduction evidence and proposed remediation remain inputs for an engineer to review, not commands that `panoptes fix-preview` executes. Keep the affected revision and fresh verification evidence with the root-cause fix.
+
+Marking a test artifact cleaned up records removal of that artifact; it does not prove the underlying vulnerability is fixed or close its finding. A temporary WAF or edge mitigation likewise cannot replace remediation or pause its SLA. Verify the root cause separately, then record the required [proof-of-fix retest](workflow.md#review-a-report) and any remaining cleanup.
 
 ## Programmatic API (`@panoptes/core`)
 
