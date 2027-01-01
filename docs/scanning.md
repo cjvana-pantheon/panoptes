@@ -264,7 +264,7 @@ When `PANOPTES_SCANNER_PULLS_ENABLED=true`, `pulls.scan` reads open GitHub pull 
 | Transports            | HTTPS, and local paths for a mounted repository. No SSH, no git protocol, no submodules, no tags.                                           |
 | The container         | Read-only root, no added privileges, 2 CPUs, 2 GB of memory, a non-root user.                                                               |
 
-The scanner image holds git from one dated Debian snapshot plus the nine optional scanner binaries (`opengrep`, `gitleaks`, `kingfisher`, `trivy`, `syft`, `osv-scanner`, `zizmor`, `actionlint`, `nuclei`) fetched from official GitHub Releases with live SHA-256 verification (`scripts/install-scanner-tools.mjs`), their exact build manifest (`/opt/desk/scanner-versions.json`), and `rules/opengrep`. Their verbatim notices are included in `NOTICE.txt`. The default image for the API and the worker does not change and holds none of them.
+The scanner image holds git from one dated Debian snapshot plus the nine optional scanner binaries (`opengrep`, `gitleaks`, `kingfisher`, `trivy`, `syft`, `osv-scanner`, `zizmor`, `actionlint`, `nuclei`) fetched from official GitHub Releases with live SHA-256 verification (`scripts/install-scanner-tools.mjs`), their exact build manifest (`/opt/desk/scanner-versions.json`), and `rules/opengrep`. If the latest release of a scanner has no files yet, the build uses the newest earlier release, and the manifest shows which one. Their verbatim notices are included in `NOTICE.txt`. The default image for the API and the worker does not change and holds none of them.
 
 ## Read scanner notices
 

@@ -2,9 +2,10 @@
 // Releases for a target Linux architecture (`amd64` or `arm64`).
 //
 // Each tool defaults to the latest upstream release (`<TOOL>_VERSION=latest`) and can be
-// overridden by environment variable or build ARG. Every download is verified against the
-// release asset's live SHA-256 digest from the GitHub Releases API (or a release checksum
-// file when an older release lacks an API digest) before extraction.
+// overridden by environment variable or build ARG. While the latest release is still without its
+// files, the newest earlier release is used. Every download is verified against the release
+// asset's live SHA-256 digest from the GitHub Releases API (or a release checksum file when an
+// older release lacks an API digest) before extraction.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -152,6 +153,7 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
 
 const ALLOWED_API_HOSTS = new Set(['api.github.com', ...ALLOWED_DOWNLOAD_HOSTS]);
 const MAX_REDIRECTS = 5;
+const UPLOAD_GRACE_MS = 24 * 60 * 60 * 1000;
 
 function assertSafeApiOrReleaseUrl(rawUrl) {
   const parsed = new URL(rawUrl);
@@ -469,6 +471,82 @@ export async function fetchReleaseMetadata(
   }
 }
 
+function uploadedAssets(release) {
+  return (release.assets ?? []).filter(
+    (asset) => asset?.state === undefined || asset.state === 'uploaded'
+  );
+}
+
+function hasEveryArchitecture(tool, release) {
+  const uploaded = uploadedAssets(release);
+  return Object.values(tool.patterns).every((pattern) =>
+    uploaded.some((asset) => pattern.test(asset.name))
+  );
+}
+
+// Some projects publish a release before they upload its files. Such a release is not usable yet:
+// it has no files at all, or it is new and lacks a file for one of the architectures. An older
+// release that has files, but not under the expected names, is a change that needs a maintainer.
+function isStillPublishing(tool, release, now) {
+  if (uploadedAssets(release).length === 0) return true;
+  const isNew = now - Date.parse(release.published_at) < UPLOAD_GRACE_MS;
+  return isNew && !hasEveryArchitecture(tool, release);
+}
+
+function parseStableVersion(tag) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(tag));
+  return match ? match.slice(1).map(Number) : null;
+}
+
+function compareVersions(a, b) {
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+}
+
+function newestEarlierRelease(tool, releases, latestTag) {
+  const latest = parseStableVersion(latestTag);
+  if (!latest || !Array.isArray(releases)) return null;
+  const earlier = releases
+    .filter((release) => !release.draft && !release.prerelease)
+    .filter((release) => hasEveryArchitecture(tool, release))
+    .map((release) => ({ release, version: parseStableVersion(release.tag_name) }))
+    .filter(({ version }) => version && compareVersions(version, latest) < 0)
+    .sort((a, b) => compareVersions(b.version, a.version));
+  return earlier[0]?.release ?? null;
+}
+
+// Only `latest` may resolve to an earlier release. A requested version is installed or fails, so
+// the images are published with exactly the versions that the compatibility check tested.
+export async function fetchToolRelease(
+  tool,
+  requestedVersion,
+  apiHeaders,
+  downloadHeaders,
+  fetchImpl = fetch,
+  now = Date.now()
+) {
+  const release = await fetchReleaseMetadata(
+    tool.repo,
+    requestedVersion,
+    apiHeaders,
+    downloadHeaders,
+    fetchImpl
+  );
+  if (requestedVersion !== 'latest' || !isStillPublishing(tool, release, now)) return release;
+
+  const listUrl = `https://api.github.com/repos/${tool.repo}/releases?per_page=30`;
+  const listResp = await fetchWithRetry(listUrl, { headers: apiHeaders }, 3, fetchImpl);
+  const earlier = newestEarlierRelease(tool, await listResp.json(), release.tag_name);
+  if (!earlier) {
+    throw new Error(
+      `${tool.name} ${release.tag_name} has no usable files yet, and neither does an earlier release.`
+    );
+  }
+  console.warn(
+    `${tool.name} ${release.tag_name} has no usable files yet, using ${earlier.tag_name} instead.`
+  );
+  return earlier;
+}
+
 export async function installAllScannerTools({ arch, outDir, env = process.env }) {
   const normalizedArch = normalizeArch(arch);
   const targetDir = resolve(outDir);
@@ -497,12 +575,7 @@ export async function installAllScannerTools({ arch, outDir, env = process.env }
     const installed = await Promise.all(
       SCANNER_TOOLS.map(async (tool) => {
         const requestedVersion = resolveToolVersion(tool, env);
-        const release = await fetchReleaseMetadata(
-          tool.repo,
-          requestedVersion,
-          apiHeaders,
-          downloadHeaders
-        );
+        const release = await fetchToolRelease(tool, requestedVersion, apiHeaders, downloadHeaders);
         const tag = String(release.tag_name ?? '');
         if (!tag) throw new Error(`Missing tag_name in release metadata for ${tool.repo}`);
 
