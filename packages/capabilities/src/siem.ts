@@ -51,6 +51,7 @@ import {
   type SiemOutcome,
   type SiemParserFormat,
   type SiemQueryClause,
+  type SiemRuleCondition,
   type SiemRuleMatch,
   type SiemSourceType,
   type SiemWafAction,
@@ -551,101 +552,227 @@ function computeRuleGroupKey(event: NormalizedSiemEvent, fields: readonly string
   return parts.join('|');
 }
 
-const FAST_GROUP_COLUMNS = new Set(['host', 'actor', 'src_ip', 'dest_ip', 'target', 'source_name']);
+const ADDRESS_COLUMNS = new Set(['src_ip', 'dest_ip']);
+/** A CHECK keeps these in lower case, so SQL can compare them without `lower()` and use an index. */
+const KEYWORD_COLUMNS = new Set(['source_type', 'outcome', 'severity']);
+const TEXT_COLUMNS = new Set([
+  ...KEYWORD_COLUMNS,
+  'source_name',
+  'category',
+  'action',
+  'host',
+  'actor',
+  'target',
+  'src_country',
+  'http_method',
+  'http_path',
+  'waf_action',
+  'waf_rule_id',
+  'user_agent',
+  'message',
+]);
+const LIST_COLUMNS = new Set(['tags', 'indicators', 'mitre_techniques']);
+const ATTRS = 'attrs.';
 
-async function loadHistoricalCorrelationEvents(
+const isAscii = (text: string) => Buffer.byteLength(text) === text.length;
+
+/**
+ * Text that is the same apart from letter case. PostgreSQL's `lower()` and JavaScript can differ
+ * outside ASCII, so a search for such text lets all of it through for the rule to compare.
+ */
+function sameTextSql(
   db: TransactionSql,
-  newlyInsertedEvents: readonly NormalizedSiemEvent[],
-  statefulRules: readonly CompiledSiemRule[],
+  value: SqlFragment,
+  wanted: readonly string[]
+): SqlFragment {
+  const plain = wanted.filter(isAscii).map((text) => text.toLowerCase());
+  // A list as one constant is looked up by hash. As a subquery it can be compared row by row.
+  const same: SqlFragment = db`lower(${value}) = any(${plain}::text[])`;
+  return plain.length === wanted.length
+    ? same
+    : db`(${same} or octet_length(${value}) > char_length(${value}))`;
+}
+
+/** The comparison of a condition with text, or null when it has none. */
+function textSql(
+  db: TransactionSql,
+  value: SqlFragment,
+  cond: SiemRuleCondition
+): SqlFragment | null {
+  const texts = wantedTexts(cond);
+  if (texts) return sameTextSql(db, value, texts);
+  const pattern = cond.prefix ?? cond.suffix ?? cond.contains;
+  if (pattern === undefined) return null;
+  if (!isAscii(pattern)) return db`octet_length(${value}) > char_length(${value})`;
+  const text = pattern.toLowerCase();
+  if (cond.prefix !== undefined) return db`starts_with(lower(${value}), ${text}::text)`;
+  if (cond.suffix !== undefined) return db`right(lower(${value}), ${text.length}::int) = ${text}`;
+  return db`strpos(lower(${value}), ${text}::text) > 0`;
+}
+
+function wantedTexts(cond: SiemRuleCondition): string[] | null {
+  const wanted = cond.in ?? (cond.equals === undefined ? [] : [cond.equals]);
+  const texts = wanted.filter((value) => typeof value === 'string');
+  return texts.length > 0 && texts.length === wanted.length ? texts : null;
+}
+
+/** The comparison of a condition with numbers, or null when it has none. */
+function numberSql(
+  db: TransactionSql,
+  value: SqlFragment,
+  cond: SiemRuleCondition
+): SqlFragment | null {
+  const wanted = cond.in ?? (cond.equals === undefined ? [] : [cond.equals]);
+  const numbers = wanted.filter((item) => typeof item === 'number');
+  if (wanted.length > 0) {
+    return numbers.length === wanted.length ? db`${value} = any(${numbers}::numeric[])` : null;
+  }
+  if (cond.gt !== undefined) return db`${value} > ${cond.gt}::numeric`;
+  if (cond.gte !== undefined) return db`${value} >= ${cond.gte}::numeric`;
+  if (cond.lt !== undefined) return db`${value} < ${cond.lt}::numeric`;
+  if (cond.lte !== undefined) return db`${value} <= ${cond.lte}::numeric`;
+  return null;
+}
+
+/** SQL that is true for every event that meets the condition, or null when there is none. */
+function conditionSql(db: TransactionSql, cond: SiemRuleCondition): SqlFragment | null {
+  const { field } = cond;
+  if (cond.negate) return null;
+  if (field === 'http_status') return numberSql(db, db`http_status`, cond);
+  if (field.startsWith(ATTRS)) {
+    const key = field.slice(ATTRS.length);
+    const value: SqlFragment = db`(attrs ->> ${key}::text)`;
+    const test =
+      textSql(db, value, cond) ??
+      // JSON can hold numbers that are too large for `float8`, and the cast would stop ingest.
+      numberSql(
+        db,
+        db`(case when jsonb_typeof(attrs -> ${key}::text) = 'number' then ${value}::numeric end)`,
+        cond
+      );
+    // A list meets a condition when one of its items does.
+    return test && db`(jsonb_typeof(attrs -> ${key}::text) = 'array' or ${test})`;
+  }
+  const texts = wantedTexts(cond);
+  if (texts && KEYWORD_COLUMNS.has(field)) {
+    return db`${db(field)} = any(${texts.map((text) => text.toLowerCase())}::text[])`;
+  }
+  if (TEXT_COLUMNS.has(field)) return textSql(db, db`${db(field)}`, cond);
+  if (!LIST_COLUMNS.has(field)) return null;
+  const tags = texts?.map((text) => text.toLowerCase());
+  // Parsers write their own tags in lower case, so those can use the index. Only the name of a
+  // Kubernetes namespace keeps its letter case.
+  if (field === 'tags' && tags?.every((tag) => isAscii(tag) && !tag.startsWith('ns:'))) {
+    return db`tags && ${tags}::text[]`;
+  }
+  const item = textSql(db, db`item`, cond);
+  return item && db`exists (select 1 from unnest(${db(field)}) as item where ${item})`;
+}
+
+function allSql(db: TransactionSql, conditions: readonly SiemRuleCondition[]): SqlFragment | null {
+  return conditions
+    .map((cond) => conditionSql(db, cond))
+    .reduce((all, next) => (all && next ? db`${all} and ${next}` : (all ?? next)), null);
+}
+
+interface RuleBlock {
+  readonly where: readonly SiemRuleCondition[];
+  readonly any_of?: readonly (readonly SiemRuleCondition[])[] | undefined;
+}
+
+/**
+ * The part of a rule block that SQL can check. It may let through events that the rule then
+ * refuses, but doesn't leave out one that the rule would count.
+ */
+function blockSql(db: TransactionSql, block: RuleBlock): SqlFragment {
+  const where = allSql(db, block.where);
+  const groups = (block.any_of ?? []).map((group) => allSql(db, group));
+  // One group that SQL can't check could match anything, so then none of them narrows.
+  const anyOf = groups.every((group) => group !== null)
+    ? groups.reduce<SqlFragment | null>(
+        (any, next) => (any ? db`${any} or (${next})` : db`(${next})`),
+        null
+      )
+    : null;
+  return db`${where ? db`and ${where}` : db``} ${anyOf ? db`and (${anyOf})` : db``}`;
+}
+
+/** Limits stored events to the groups of these events, by the group fields that SQL can compare. */
+function groupKeySql(
+  db: TransactionSql,
+  events: readonly NormalizedSiemEvent[],
+  groupBy: readonly string[]
+): SqlFragment {
+  let sql: SqlFragment = db``;
+  for (const field of groupBy) {
+    const values = events.map((event) => getCorrelationEventFieldValue(event, field));
+    if (ADDRESS_COLUMNS.has(field)) {
+      const addresses = values.flatMap((value) =>
+        typeof value === 'string' ? (normalizeIpAddress(value) ?? []) : []
+      );
+      sql = db`${sql} and ${db(field)} = any(${[...new Set(addresses)]}::inet[])`;
+      continue;
+    }
+    // JSON can write other numbers in another way than JavaScript does.
+    if (!values.every((value) => typeof value === 'string' || Number.isSafeInteger(value)))
+      continue;
+    const keys = [...new Set(values.map(String))];
+    if (TEXT_COLUMNS.has(field)) {
+      sql = db`${sql} and ${sameTextSql(db, db`${db(field)}`, keys)}`;
+    } else if (field.startsWith(ATTRS)) {
+      const key = field.slice(ATTRS.length);
+      sql = db`${sql} and (
+        jsonb_typeof(attrs -> ${key}::text) = 'array'
+        or ${sameTextSql(db, db`(attrs ->> ${key}::text)`, keys)}
+      )`;
+    }
+  }
+  return sql;
+}
+
+/**
+ * Stored events that can complete a match with the new ones. Each rule, and each step of a
+ * sequence, has its own limit, so a busy host or account can't push out the few events that count.
+ */
+async function loadRuleHistory(
+  db: TransactionSql,
+  { rule }: CompiledSiemRule,
+  newEvents: readonly NormalizedSiemEvent[],
   excludedIds: readonly string[]
 ): Promise<NormalizedSiemEvent[]> {
-  if (newlyInsertedEvents.length === 0 || statefulRules.length === 0) return [];
+  const def = rule.definition;
+  if (def.mode === 'single') return [];
+  const times = newEvents.map((event) => Date.parse(event.observed_at));
+  const windowMs = def.window_seconds * 1000;
+  // Two windows back: a match that an earlier batch already reported can have started before the
+  // first one, and has to be recognized.
+  const since = new Date(times.reduce((min, ms) => Math.min(min, ms), Infinity) - 2 * windowMs);
+  const until = new Date(times.reduce((max, ms) => Math.max(max, ms), -Infinity) + windowMs);
+  const groups = groupKeySql(db, newEvents, def.group_by);
 
-  let maxWindowSeconds = 0;
-  let allRulesHaveFastColumn = true;
-  const usedFastColumns = new Set<string>();
-
-  for (const compiled of statefulRules) {
-    const def = compiled.rule.definition;
-    if (def.mode === 'single') continue;
-    if (def.window_seconds > maxWindowSeconds) maxWindowSeconds = def.window_seconds;
-    let hasFast = false;
-    for (const field of def.group_by) {
-      if (FAST_GROUP_COLUMNS.has(field)) {
-        hasFast = true;
-        usedFastColumns.add(field);
-      }
-    }
-    if (!hasFast) allRulesHaveFastColumn = false;
+  const found = new Map<string, NormalizedSiemEvent>();
+  const blocks: readonly RuleBlock[] = def.mode === 'threshold' ? [def] : def.steps;
+  for (const block of blocks) {
+    const rows = await db<(RawSiemStoryRow & { id: string })[]>`
+      select id::text as id, observed_at, source_type, source_name, category, action, outcome,
+             severity, host, actor, target, host(src_ip) as src_ip, host(dest_ip) as dest_ip,
+             src_country, http_method, http_path, http_status, waf_action, waf_rule_id,
+             user_agent, message, tags, indicators, mitre_techniques, attrs, raw_digest
+      from public.siem_events
+      where observed_at >= ${since}
+        and observed_at <= ${until}
+        and not (id = any(${[...excludedIds]}::bigint[]))
+        ${groups}
+        ${blockSql(db, block)}
+      order by observed_at desc, siem_events.id desc
+      limit ${SIEM_CORRELATION_HISTORY_LIMIT}`;
+    for (const row of rows) found.set(row.id, storedEvent(row));
   }
-  if (maxWindowSeconds <= 0) return [];
+  return [...found.values()];
+}
 
-  let minMs = Number.POSITIVE_INFINITY;
-  let maxMs = Number.NEGATIVE_INFINITY;
-  const hosts = new Set<string>();
-  const actors = new Set<string>();
-  const srcIps = new Set<string>();
-  const destIps = new Set<string>();
-  const targets = new Set<string>();
-  const sourceNames = new Set<string>();
-
-  for (const ev of newlyInsertedEvents) {
-    const ms = Date.parse(ev.observed_at);
-    if (!Number.isNaN(ms)) {
-      if (ms < minMs) minMs = ms;
-      if (ms > maxMs) maxMs = ms;
-    }
-    if (usedFastColumns.has('host') && ev.host) hosts.add(ev.host.toLowerCase());
-    if (usedFastColumns.has('actor') && ev.actor) actors.add(ev.actor.toLowerCase());
-    if (usedFastColumns.has('src_ip') && ev.src_ip) {
-      const norm = normalizeIpAddress(ev.src_ip);
-      if (norm) srcIps.add(norm);
-    }
-    if (usedFastColumns.has('dest_ip') && ev.dest_ip) {
-      const norm = normalizeIpAddress(ev.dest_ip);
-      if (norm) destIps.add(norm);
-    }
-    if (usedFastColumns.has('target') && ev.target) targets.add(ev.target.toLowerCase());
-    if (usedFastColumns.has('source_name') && ev.source_name) {
-      sourceNames.add(ev.source_name.toLowerCase());
-    }
-  }
-  if (!Number.isFinite(minMs) || !Number.isFinite(maxMs)) return [];
-
-  let keyFilterSql: SqlFragment = db``;
-  if (allRulesHaveFastColumn) {
-    const clauses: SqlFragment[] = [];
-    if (hosts.size > 0) clauses.push(db`lower(host) = any(${[...hosts]}::text[])`);
-    if (actors.size > 0) clauses.push(db`lower(actor) = any(${[...actors]}::text[])`);
-    if (srcIps.size > 0) clauses.push(db`src_ip = any(${[...srcIps]}::inet[])`);
-    if (destIps.size > 0) clauses.push(db`dest_ip = any(${[...destIps]}::inet[])`);
-    if (targets.size > 0) clauses.push(db`lower(target) = any(${[...targets]}::text[])`);
-    if (sourceNames.size > 0) {
-      clauses.push(db`lower(source_name) = any(${[...sourceNames]}::text[])`);
-    }
-    if (clauses.length === 0) return [];
-    const combined = clauses.reduce((acc, frag) => db`${acc} or ${frag}`);
-    keyFilterSql = db`and (${combined})`;
-  }
-
-  const windowMs = Math.min(maxWindowSeconds, 86_400) * 1000;
-  const since = new Date(minMs - windowMs);
-  const until = new Date(maxMs + windowMs);
-
-  const rows = await db<RawSiemStoryRow[]>`
-    select observed_at, source_type, source_name, category, action, outcome, severity,
-           host, actor, target, host(src_ip) as src_ip, host(dest_ip) as dest_ip,
-           src_country, http_method, http_path, http_status, waf_action, waf_rule_id,
-           user_agent, message, tags, indicators, mitre_techniques, attrs, raw_digest
-    from public.siem_events
-    where observed_at >= ${since}
-      and observed_at <= ${until}
-      ${excludedIds.length > 0 ? db`and not (id = any(${[...excludedIds]}::bigint[]))` : db``}
-      ${keyFilterSql}
-    order by observed_at desc, id desc
-    limit ${SIEM_CORRELATION_HISTORY_LIMIT}`;
-
-  return rows.map((row) => ({
+function storedEvent(row: RawSiemStoryRow): NormalizedSiemEvent {
+  return {
     observed_at: row.observed_at.toISOString(),
     source_type: row.source_type,
     source_name: row.source_name,
@@ -671,7 +798,45 @@ async function loadHistoricalCorrelationEvents(
     mitre_techniques: row.mitre_techniques,
     attrs: row.attrs,
     raw_digest: row.raw_digest,
-  }));
+  };
+}
+
+/** Matches of one threshold or sequence rule that the new events completed. */
+async function matchStatefulRule(
+  db: TransactionSql,
+  compiled: CompiledSiemRule,
+  events: readonly NormalizedSiemEvent[],
+  insertedIds: readonly string[]
+): Promise<SiemRuleMatch[]> {
+  const def = compiled.rule.definition;
+  if (def.mode === 'single') return [];
+  const counted = events.filter(
+    (event) =>
+      (compiled.matchSingle?.(event) ??
+        compiled.matchSteps?.some((step) => step.predicate(event)) ??
+        false) &&
+      computeRuleGroupKey(event, def.group_by) !== null
+  );
+  if (counted.length === 0) return [];
+
+  const history = await loadRuleHistory(db, compiled, counted, insertedIds);
+  const matches = evaluateSiemRules([...history, ...counted], [compiled]);
+  if (matches.length === 0) return [];
+  const known = new Set(evaluateSiemRules(history, [compiled]).map((match) => match.fingerprint));
+  const newDigests = new Set(counted.map((event) => event.raw_digest));
+  return matches.filter((match) => {
+    if (known.has(match.fingerprint)) return false;
+    if (match.matched_digests.some((digest) => newDigests.has(digest))) return true;
+    // `matched_digests` holds 25 at most, so look for a new event in the matched group and time.
+    const first = Date.parse(match.first_seen_at);
+    const last = Date.parse(match.last_seen_at);
+    return counted.some((event) => {
+      const ms = Date.parse(event.observed_at);
+      return (
+        ms >= first && ms <= last && computeRuleGroupKey(event, def.group_by) === match.group_key
+      );
+    });
+  });
 }
 
 async function loadActiveCompiledRules(db: TransactionSql): Promise<{
@@ -1165,42 +1330,11 @@ export async function ingestSiemRecords(
       const singleMatches =
         singleRules.length > 0 ? evaluateSiemRules(evalEvents, singleRules) : [];
 
-      let statefulMatches = [] as ReturnType<typeof evaluateSiemRules>;
-      if (statefulRules.length > 0) {
-        const historicalEvents = await loadHistoricalCorrelationEvents(
-          db,
-          evalEvents,
-          statefulRules,
-          insertedIds
-        );
-        const combinedEvents =
-          historicalEvents.length > 0 ? [...historicalEvents, ...evalEvents] : evalEvents;
-        const combinedMatches = evaluateSiemRules(combinedEvents, statefulRules);
-        if (combinedMatches.length > 0) {
-          const historicalMatches =
-            historicalEvents.length > 0 ? evaluateSiemRules(historicalEvents, statefulRules) : [];
-          const historicalFingerprints = new Set(historicalMatches.map((m) => m.fingerprint));
-          const newDigests = new Set(evalEvents.map((ev) => ev.raw_digest));
-          const ruleByKey = new Map(statefulRules.map((c) => [c.rule.rule_key, c.rule]));
-
-          statefulMatches = combinedMatches.filter((match) => {
-            if (historicalFingerprints.has(match.fingerprint)) return false;
-            if (match.matched_digests.some((digest) => newDigests.has(digest))) return true;
-            // Fallback when matched_digests is truncated at 25: confirm a newly inserted event
-            // belongs to the matched group inside [first_seen_at, last_seen_at].
-            const rule = ruleByKey.get(match.rule_key);
-            if (!rule) return false;
-            const ruleDef = rule.definition;
-            if (ruleDef.mode === 'single') return false;
-            const firstMs = Date.parse(match.first_seen_at);
-            const lastMs = Date.parse(match.last_seen_at);
-            return evalEvents.some((ev) => {
-              const ms = Date.parse(ev.observed_at);
-              if (Number.isNaN(ms) || ms < firstMs || ms > lastMs) return false;
-              return computeRuleGroupKey(ev, ruleDef.group_by) === match.group_key;
-            });
-          });
-        }
+      const statefulMatches: SiemRuleMatch[] = [];
+      // A reused generic plan compares every stored row with each of up to 10,000 keys in turn.
+      await db`select set_config('plan_cache_mode', 'force_custom_plan', true)`;
+      for (const rule of statefulRules) {
+        statefulMatches.push(...(await matchStatefulRule(db, rule, evalEvents, insertedIds)));
       }
 
       const ruleMatches = [...singleMatches, ...statefulMatches];

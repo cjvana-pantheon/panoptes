@@ -31,6 +31,7 @@ import {
   siemRecords,
   siemRollupHourlyFromRow,
   type NormalizedSiemEvent,
+  type SiemCorrelationRule,
   type SiemIocEntry,
 } from './siem.js';
 
@@ -2158,6 +2159,107 @@ describe('siemRecords TableRecords & fuzz/ReDoS resilience', () => {
     const iocElapsedMs = performance.now() - iocStart;
     expect(bulkHits).toHaveLength(1);
     expect(iocElapsedMs).toBeLessThan(150);
+  });
+
+  it('reports one match per hour of the first event for each group', () => {
+    const event = (at: string, action: string): NormalizedSiemEvent => ({
+      observed_at: `2026-12-15T${at}.000Z`,
+      source_type: 'app_activity',
+      source_name: 'demo',
+      category: 'demo',
+      action,
+      outcome: 'success',
+      severity: 'info',
+      actor: 'ops@example.com',
+      tags: [],
+      indicators: [],
+      mitre_techniques: [],
+      attrs: {},
+      raw_digest: createHash('sha256').update(`${at} ${action}`).digest('hex'),
+    });
+    const rule = (definition: SiemCorrelationRule['definition']): SiemCorrelationRule => ({
+      rule_key: 'custom:per_hour',
+      title: 'Per hour',
+      description: 'Per hour.',
+      severity: 'low',
+      enabled: true,
+      builtin: false,
+      mitre_techniques: [],
+      definition,
+    });
+    const starts = (events: NormalizedSiemEvent[], definition: SiemCorrelationRule['definition']) =>
+      evaluateSiemRules(events, [compileSiemRule(rule(definition))])
+        .map((match) => match.first_seen_at.slice(11, 19))
+        .sort();
+    const threshold = {
+      mode: 'threshold' as const,
+      where: [{ field: 'action', equals: 'read' }],
+      group_by: ['actor'],
+      window_seconds: 300,
+      threshold: 2,
+    };
+    const reads = [
+      '10:50:00',
+      '10:50:10',
+      '10:50:20',
+      '10:55:30',
+      '10:55:40',
+      '11:20:00',
+      '11:20:10',
+    ];
+    expect(
+      starts(
+        reads.map((at) => event(at, 'read')),
+        threshold
+      )
+    ).toEqual(['10:50:00', '11:20:00']);
+
+    const hourly = { ...threshold, window_seconds: 3600, threshold: 1 };
+    const steady = ['10:05:00', '10:55:00', '11:45:00', '11:50:00', '12:40:00'];
+    const matched = starts(
+      steady.map((at) => event(at, 'read')),
+      hourly
+    );
+    expect(matched.map((at) => at.slice(0, 2))).toEqual(['10', '11', '12']);
+    const distinct = {
+      ...threshold,
+      window_seconds: 3600,
+      distinct_field: 'target',
+      distinct_threshold: 2,
+    };
+    const targets = ['a', 'b', 'c', 'c', 'd'];
+    const acrossHour = ['10:58:00', '10:59:00', '11:01:00', '11:02:00', '11:03:00'];
+    const seen = acrossHour.map((at, i) => ({ ...event(at, 'read'), target: targets[i] }));
+    expect(starts(seen.slice(0, 4), distinct)).toEqual(['10:58:00']);
+    expect(starts(seen, distinct)).toEqual(['10:58:00', '11:01:00']);
+    const twoHours = { ...distinct, window_seconds: 7200 };
+    const spread = ['10:45:00', '10:50:00', '11:30:00', '12:30:00'];
+    const visits = spread.map((at, i) => ({ ...event(at, 'read'), target: `host-${i}` }));
+    expect(starts(visits, twoHours)).toEqual(['10:45:00', '11:30:00']);
+
+    const sequence = {
+      mode: 'sequence' as const,
+      group_by: ['actor'],
+      window_seconds: 300,
+      steps: [
+        { where: [{ field: 'action', equals: 'probe' }], min_count: 1 },
+        { where: [{ field: 'action', equals: 'hit' }], min_count: 1 },
+      ],
+    };
+    expect(
+      starts(
+        [
+          event('10:50:00', 'probe'),
+          event('10:51:00', 'hit'),
+          event('10:52:00', 'probe'),
+          event('10:53:00', 'hit'),
+          event('11:20:00', 'probe'),
+          event('11:21:00', 'hit'),
+          event('11:40:00', 'hit'),
+        ],
+        sequence
+      )
+    ).toEqual(['10:50:00', '11:20:00']);
   });
 
   it('evaluates SIEM sequence rules in O(N) linear time against 10,000 adversarial events without CPU DoS', () => {

@@ -3987,20 +3987,29 @@ export function evaluateSiemRules(
       for (const [gKey, bucket] of byGroup) {
         let left = 0;
         const distinctCounts = new Map<string, number>();
-        let bestWindow: {
-          start: number;
-          end: number;
-          count: number;
-          distinct: number;
-        } | null = null;
+        // One match per hour of the first event, like the fingerprint. With one per group, a large
+        // burst would hide a smaller one that follows it.
+        const bestByHour = new Map<
+          number,
+          { start: number; end: number; count: number; distinct: number }
+        >();
+        let hour = NaN;
+        /** The first event of each hour that began within the window, and the distinct values since. */
+        const hours: { start: number; distinct: Set<string> }[] = [];
 
         for (let right = 0; right < bucket.length; right += 1) {
           const rightEntry = bucket[right];
           if (!rightEntry) continue;
+          const rightHour = Math.floor(rightEntry.ms / 3_600_000);
+          if (rightHour !== hour) {
+            hour = rightHour;
+            hours.push({ start: right, distinct: new Set() });
+          }
           if (def.distinct_field) {
             const ds = fieldValueToKey(getEventField(rightEntry.event, def.distinct_field));
             if (ds !== null) {
               distinctCounts.set(ds, (distinctCounts.get(ds) ?? 0) + 1);
+              for (const { distinct } of hours) distinct.add(ds);
             }
           }
           while (left < right) {
@@ -4017,24 +4026,23 @@ export function evaluateSiemRules(
             left += 1;
           }
 
-          const count = right - left + 1;
-          const distinct = def.distinct_field ? distinctCounts.size : count;
-          const countMet = count >= def.threshold;
-          const distinctMet =
-            def.distinct_threshold === undefined || distinct >= def.distinct_threshold;
-
-          if (countMet && distinctMet) {
-            if (
-              !bestWindow ||
-              count > bestWindow.count ||
-              (count === bestWindow.count && distinct > bestWindow.distinct)
-            ) {
-              bestWindow = { start: left, end: right, count, distinct };
+          const consider = (start: number, distinctValues: number) => {
+            const count = right - start + 1;
+            const distinct = def.distinct_field ? distinctValues : count;
+            if (count < def.threshold || distinct < (def.distinct_threshold ?? 0)) return;
+            const startHour = Math.floor((bucket[start] ?? rightEntry).ms / 3_600_000);
+            const best = bestByHour.get(startHour);
+            if (!best || count > best.count || (count === best.count && distinct > best.distinct)) {
+              bestByHour.set(startHour, { start, end: right, count, distinct });
             }
-          }
+          };
+          consider(left, distinctCounts.size);
+          // The widest window can start in an hour that was already reported.
+          while (hours[0] && hours[0].start <= left) hours.shift();
+          for (const { start, distinct } of hours) consider(start, distinct.size);
         }
 
-        if (bestWindow) {
+        for (const bestWindow of bestByHour.values()) {
           const slice = bucket.slice(bestWindow.start, bestWindow.end + 1);
           const first = slice[0]?.event;
           const last = slice[slice.length - 1]?.event;
@@ -4134,10 +4142,9 @@ export function evaluateSiemRules(
         const bestCompleted: (StepCompletion | null)[] = new Array<StepCompletion | null>(
           numSteps
         ).fill(null);
-        let finalCompletion: StepCompletion | null = null;
+        const completionByHour = new Map<number, StepCompletion>();
 
-        for (let i = 0; i < bucket.entries.length && !finalCompletion; i += 1) {
-          const item = bucket.entries[i]!;
+        for (const item of bucket.entries) {
           for (let s = numSteps - 1; s >= 0; s -= 1) {
             if ((item.stepMask & (1 << s)) === 0) continue;
             const prevBest = s === 0 ? null : (bestCompleted[s - 1] ?? null);
@@ -4163,18 +4170,21 @@ export function evaluateSiemRules(
                 prev: firstOfBlock.prevBest,
               };
               bestCompleted[s] = completion;
-              if (s === numSteps - 1 && item.ms - completion.startMs <= windowMs) {
-                finalCompletion = completion;
-                break;
+              const hour = Math.floor(completion.startMs / 3_600_000);
+              if (
+                s === numSteps - 1 &&
+                item.ms - completion.startMs <= windowMs &&
+                !completionByHour.has(hour)
+              ) {
+                completionByHour.set(hour, completion);
               }
             }
           }
         }
 
-        let matchedEvents: { event: NormalizedSiemEvent; ms: number }[] | null = null;
-        if (finalCompletion) {
+        for (const completion of completionByHour.values()) {
           const stageSlices: { event: NormalizedSiemEvent; ms: number }[][] = [];
-          let cur: StepCompletion | null = finalCompletion;
+          let cur: StepCompletion | null = completion;
           while (cur !== null) {
             const minCount = steps[cur.step]!.minCount;
             const matchesForStep = stepMatches[cur.step]!;
@@ -4188,10 +4198,7 @@ export function evaluateSiemRules(
             cur = cur.prev;
           }
           stageSlices.reverse();
-          matchedEvents = stageSlices.flat();
-        }
-
-        if (matchedEvents && matchedEvents.length > 0) {
+          const matchedEvents = stageSlices.flat();
           const first = matchedEvents[0]?.event;
           const last = matchedEvents[matchedEvents.length - 1]?.event;
           if (!first || !last) continue;

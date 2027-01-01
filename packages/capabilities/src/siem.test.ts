@@ -1653,6 +1653,287 @@ describe('SIEM capabilities', () => {
       ).toBe(1);
     }));
 
+  describe('when other events from the same host or account are in between', () => {
+    const at = (secondsAgo: number) => new Date(NOW.getTime() - secondsAgo * 1000).toISOString();
+    const ingestAs = (db: Parameters<typeof ctxFor>[0]) => {
+      const ctx = ctxFor(db, tokenActor('00000000-0000-4000-8000-000000000071', ['run']), NOW);
+      return async (format: string, records: unknown[]) =>
+        siemIngestOutputSchema.parse(
+          await invokeWith(siemCapabilities, ctx, 'siem.ingest', { format, records })
+        ).rule_hits;
+    };
+    const ruleHits = (db: Parameters<typeof ctxFor>[0], key: string) =>
+      db<{ hits_24h: number }[]>`
+        select hits_24h from public.siem_correlation_rules where rule_key = ${key}`;
+    const k8s = (secondsAgo: number, resource: string, name: string, id: string) => ({
+      apiVersion: 'audit.k8s.io/v1',
+      kind: 'Event',
+      auditID: id,
+      requestReceivedTimestamp: at(secondsAgo),
+      verb: 'get',
+      user: { username: 'system:serviceaccount:demo:ledger-sync' },
+      sourceIPs: ['192.0.2.50'],
+      objectRef: { resource, namespace: 'demo', name, apiVersion: 'v1' },
+      responseStatus: { code: 200 },
+    });
+    const web = (secondsAgo: number, uri: string, status: number, ray: string) => ({
+      RayID: ray,
+      EdgeStartTimestamp: at(secondsAgo),
+      ClientIP: '198.51.100.77',
+      ClientRequestHost: 'shop.example.com',
+      ClientRequestMethod: 'GET',
+      ClientRequestURI: uri,
+      EdgeResponseStatus: status,
+    });
+    const BUSY = 5_100;
+
+    it('still counts the earlier events of a threshold rule', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        expect(
+          await ingest(
+            'k8s_audit',
+            ['a', 'b', 'c'].map((name) => k8s(200, 'secrets', name, `early-${name}`))
+          )
+        ).toBe(0);
+        expect(
+          await ingest(
+            'k8s_audit',
+            Array.from({ length: BUSY }, (_, i) => k8s(100, 'pods', `web-${i}`, `busy-${i}`))
+          )
+        ).toBe(0);
+        expect(
+          await ingest(
+            'k8s_audit',
+            ['d', 'e'].map((name) => k8s(20, 'secrets', name, `late-${name}`))
+          )
+        ).toBe(1);
+        expect(await ruleHits(db, 'siem:k8s_bulk_secret_enumeration')).toEqual([{ hits_24h: 1 }]);
+      }));
+
+    it('still sees the first step of a sequence rule', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        const probe = (i: number) =>
+          web(200 + i, `/item?id=${i}%20union%20select%20name`, 200, `probe-${i}`);
+        await ingest('waf_http', [1, 2, 3].map(probe));
+        await ingest(
+          'waf_http',
+          Array.from({ length: BUSY }, (_, i) => web(100, `/page/${i}`, 200, `busy-${i}`))
+        );
+        expect(await ruleHits(db, 'siem:waf_probe_to_origin_5xx')).toEqual([]);
+        await ingest(
+          'waf_http',
+          [1, 2, 3].map((i) => web(20 + i, '/checkout', 503, `error-${i}`))
+        );
+        expect(await ruleHits(db, 'siem:waf_probe_to_origin_5xx')).toEqual([{ hits_24h: 1 }]);
+      }));
+
+    it('still counts earlier events of the last step, and of steps with alternatives', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        const probe = (i: number) =>
+          web(220 + i, `/?q=${i}%20union%20select%20a`, 200, `probe-${i}`);
+        const metadata = web(220, '/fetch?url=http://169.254.169.254/latest', 200, 'metadata');
+        await ingest('waf_http', [...[1, 2, 3].map(probe), metadata]);
+        await ingest('waf_http', [web(150, '/a', 503, 'error-1'), web(149, '/b', 502, 'error-2')]);
+        await ingest(
+          'waf_http',
+          Array.from({ length: BUSY }, (_, i) => web(100, `/page/${i}`, 200, `busy-${i}`))
+        );
+        await ingest('waf_http', [web(20, '/c', 500, 'error-3')]);
+        await ingest('cloud_audit', [
+          {
+            eventTime: at(10),
+            eventSource: 'sts.amazonaws.com',
+            eventName: 'AssumeRole',
+            sourceIPAddress: '198.51.100.77',
+            userIdentity: { type: 'AssumedRole', arn: 'arn:aws:sts::000000000000:role/demo' },
+          },
+        ]);
+        expect(await ruleHits(db, 'siem:waf_probe_to_origin_5xx')).toEqual([{ hits_24h: 1 }]);
+        expect(await ruleHits(db, 'siem:imds_ssrf_followed_by_cloud_iam_abuse')).toEqual([
+          { hits_24h: 1 },
+        ]);
+      }));
+
+    it('still counts earlier events that only their path tells apart', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        const as = (secondsAgo: number, uri: string) => ({
+          time_iso8601: at(secondsAgo),
+          remote_addr: '198.51.100.77',
+          remote_user: 'system:serviceaccount:demo:ledger-sync',
+          host: 'tools.northwind.example',
+          request_method: 'GET',
+          request_uri: uri,
+          status: 200,
+        });
+        await ingest(
+          'waf_http',
+          Array.from({ length: 5 }, (_, i) => as(200 + i, '/mcp/call'))
+        );
+        await ingest(
+          'waf_http',
+          Array.from({ length: BUSY }, (_, i) => as(100, `/health?${i}`))
+        );
+        await ingest('k8s_audit', [k8s(20, 'secrets', 'ledger-db', 'read')]);
+        expect(await ruleHits(db, 'siem:mcp_tool_burst_and_secret_access')).toEqual([
+          { hits_24h: 1 },
+        ]);
+      }));
+
+    it('reports a burst once an hour, however long it goes on', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        const hour = Math.floor(NOW.getTime() / 3_600_000) * 3_600_000 - 3_600_000;
+        const hits: number[] = [];
+        for (let i = 0; i < 20; i += 1) {
+          const record = k8s(0, 'secrets', `secret-${i}`, `burst-${i}`);
+          record.requestReceivedTimestamp = new Date(hour + i * 70_000).toISOString();
+          hits.push(await ingest('k8s_audit', [record]));
+        }
+        expect(hits).toEqual(Array.from({ length: 20 }, (_, i) => (i === 4 ? 1 : 0)));
+      }));
+
+    it('reports each hour of activity that goes on with long pauses', () =>
+      withRuntimeTestDb(async (db) => {
+        const accountId = await insertAccount(db, { role: 'admin' });
+        await invokeWith(
+          siemCapabilities,
+          ctxFor(
+            db,
+            { kind: 'account', id: accountId, scopes: ['read', 'triage', 'run', 'admin'] },
+            NOW
+          ),
+          'siem.rule_save',
+          {
+            rule_key: 'custom:any_read',
+            title: 'Any read',
+            description: 'Once an hour.',
+            severity: 'low',
+            definition: {
+              mode: 'threshold',
+              group_by: ['actor'],
+              window_seconds: 3600,
+              threshold: 1,
+              where: [{ field: 'source_type', equals: 'k8s_audit' }],
+            },
+          }
+        );
+        const ingest = ingestAs(db);
+        const hour = Math.floor(NOW.getTime() / 3_600_000) * 3_600_000 - 3 * 3_600_000;
+        const hits: number[] = [];
+        for (const minute of [5, 55, 105, 110, 160]) {
+          const record = k8s(0, 'pods', `pod-${minute}`, `pod-${minute}`);
+          record.requestReceivedTimestamp = new Date(hour + minute * 60_000).toISOString();
+          hits.push(await ingest('k8s_audit', [record]));
+        }
+        expect(hits).toEqual([1, 0, 1, 0, 1]);
+      }));
+
+    it('reports a smaller burst in the hour after a larger one', () =>
+      withRuntimeTestDb(async (db) => {
+        const ingest = ingestAs(db);
+        const hour = Math.floor(NOW.getTime() / 3_600_000) * 3_600_000 - 3_600_000;
+        const read = (seconds: number, id: string) => {
+          const record = k8s(0, 'secrets', `secret-${id}`, id);
+          record.requestReceivedTimestamp = new Date(hour + seconds * 1_000).toISOString();
+          return record;
+        };
+        const burst = (from: number, count: number, id: string) =>
+          Array.from({ length: count }, (_, i) => read(from + i, `${id}-${i}`));
+        expect(await ingest('k8s_audit', burst(-60, 9, 'first'))).toBe(1);
+        expect(await ingest('k8s_audit', burst(400, 5, 'second'))).toBe(1);
+        expect(await ingest('k8s_audit', [read(420, 'late')])).toBe(0);
+      }));
+
+    it('compares conditions without regard to case, as the rule does', () =>
+      withRuntimeTestDb(async (db) => {
+        const accountId = await insertAccount(db, { role: 'admin' });
+        const admin = ctxFor(
+          db,
+          { kind: 'account', id: accountId, scopes: ['read', 'triage', 'run', 'admin'] },
+          NOW
+        );
+        await invokeWith(siemCapabilities, admin, 'siem.rule_save', {
+          rule_key: 'custom:mixed_case',
+          title: 'Mixed case conditions',
+          description: 'Two reads of the same pod.',
+          severity: 'low',
+          definition: {
+            mode: 'threshold',
+            group_by: ['target', 'src_ip'],
+            window_seconds: 300,
+            threshold: 2,
+            where: [
+              { field: 'source_type', equals: 'K8S_Audit' },
+              { field: 'tags', in: ['K8S_Audit'] },
+              { field: 'action', equals: 'GET:Pods' },
+              { field: 'outcome', equals: 'denied', negate: true },
+            ],
+          },
+        });
+        const ingest = ingestAs(db);
+        expect(await ingest('k8s_audit', [k8s(60, 'pods', 'web-1', 'first')])).toBe(0);
+        expect(await ingest('k8s_audit', [k8s(50, 'pods', 'web-2', 'other')])).toBe(0);
+        expect(await ingest('k8s_audit', [k8s(40, 'pods', 'web-1', 'second')])).toBe(1);
+      }));
+
+    it('finds stored tags, actions and groups in the letter case they arrived in', () =>
+      withRuntimeTestDb(async (db) => {
+        const accountId = await insertAccount(db, { role: 'admin' });
+        const admin = ctxFor(
+          db,
+          { kind: 'account', id: accountId, scopes: ['read', 'triage', 'run', 'admin'] },
+          NOW
+        );
+        const save = (key: string, groupBy: string[], where: Record<string, unknown>[]) =>
+          invokeWith(siemCapabilities, admin, 'siem.rule_save', {
+            rule_key: `custom:${key}`,
+            title: key,
+            description: 'Two events.',
+            severity: 'low',
+            definition: {
+              mode: 'threshold',
+              group_by: groupBy,
+              window_seconds: 300,
+              threshold: 2,
+              where,
+            },
+          });
+        await save('any_case', ['actor'], [{ field: 'tags', equals: 'ns:demo' }]);
+        await save(
+          'exact_case',
+          ['actor'],
+          [{ field: 'tags', equals: 'ns:Demo', case_insensitive: false }]
+        );
+        await save('accents', ['host', 'actor'], [{ field: 'action', equals: '\u00c9chec' }]);
+        const ingest = ingestAs(db);
+        const pod = (secondsAgo: number, id: string) => {
+          const record = k8s(secondsAgo, 'pods', id, id);
+          record.objectRef.namespace = 'Demo';
+          return record;
+        };
+        expect(await ingest('k8s_audit', [pod(60, 'one')])).toBe(0);
+        expect(await ingest('k8s_audit', [pod(50, 'two')])).toBe(2);
+        const audit = (secondsAgo: number) => ({
+          '@timestamp': at(secondsAgo),
+          action: '\u00c9chec',
+          actor: 'J\u00d6RG',
+          org: 'acme',
+          repo: 'acme/api',
+        });
+        expect(await ingest('scm_audit', [audit(60)])).toBe(0);
+        expect(await ingest('scm_audit', [audit(50)])).toBe(1);
+        // PostgreSQL may not fold these letters, so the rule has to see the stored event and compare.
+        const ana = { ...audit(40), actor: 'ANA\u00cfS' };
+        expect(await ingest('scm_audit', [ana])).toBe(0);
+        const other = { ...audit(30), action: '\u00e9CHEC', actor: 'ana\u00efs' };
+        expect(await ingest('scm_audit', [other])).toBe(1);
+      }));
+  });
+
   it('tracks rolling 24h hits_24h in siem.rules_list and excludes matches older than 24 hours for custom and built-in rules', () =>
     withRuntimeTestDb(async (db) => {
       const accountId = await insertAccount(db, { role: 'admin' });
